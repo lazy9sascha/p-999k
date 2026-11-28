@@ -43,7 +43,9 @@ The plugin uses them to find your workspace and run setup in a terminal.
      [private Secure MCP Tunnel](configuration.md#dot-through-a-private-secure-mcp-tunnel).
      If you manage the domain, [configure Dot's OAuth endpoint](configuration.md#dot-and-codex-cloud-through-direct-oauth).
 
-3. In **Setup target**, select your peer. Choose **I’ll do it myself → Open setup terminal**.
+3. In **Setup target**, select your peer, then choose **I’ll do it myself**.
+   To attach the peer to your hosted address, select **Set up hosted address**.
+   For your own domain or Dot, select **Open setup terminal**.
    If Orca asks you to create or approve the relay, follow the prompt.
    Run any resume command in the same workspace.
 4. Finish setup in the app you already use.
