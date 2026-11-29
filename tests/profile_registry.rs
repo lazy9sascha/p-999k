@@ -1272,10 +1272,15 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
     };
     let dot_token = token_path("dot.key", "test-dot");
     let muse_token = token_path("muse.key", "test-muse");
-    let run = |mailbox: &str, token: &Path, inputs: &[Value]| {
-        let mut child = Command::new(BIN)
+    let run = |mailbox: &str, token: &Path, peer: Option<&str>, inputs: &[Value]| {
+        let mut command = Command::new(BIN);
+        command.arg("stdio-mcp");
+        if let Some(peer) = peer {
+            command.args(["--peer", peer]);
+        }
+        let mut child = command
             .env_clear()
-            .args(["stdio-mcp", "--mailbox", mailbox, "--home"])
+            .args(["--mailbox", mailbox, "--home"])
             .arg(fixture.home.path())
             .arg("--bearer-file")
             .arg(token)
@@ -1301,7 +1306,7 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
             .collect::<Vec<_>>()
     };
     let ping = json!({"jsonrpc":"2.0","id":"ping-before-init","method":"ping"});
-    let reply = run("unmounted", &dot_token, &[ping]);
+    let reply = run("unmounted", &dot_token, None, &[ping]);
     assert_eq!(
         reply,
         [json!({"jsonrpc":"2.0","id":"ping-before-init","result":{}})]
@@ -1310,12 +1315,24 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
         "protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
     }});
     assert_eq!(
-        run("dot", &muse_token, std::slice::from_ref(&init))[0]["error"]["code"],
+        run(
+            "dot",
+            &muse_token,
+            Some("muse"),
+            std::slice::from_ref(&init)
+        )[0]["error"]["code"],
         -32000
     );
     assert_eq!(
-        run("unmounted", &dot_token, std::slice::from_ref(&init))[0]["error"]["code"],
+        run("unmounted", &dot_token, None, std::slice::from_ref(&init))[0]["error"]["code"],
         -32000
+    );
+    let scoped = run("dot", &dot_token, Some("muse"), std::slice::from_ref(&init));
+    assert!(
+        scoped[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("999K relay for muse.")
     );
     let rpc = |id, name, args| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
     let extract = |reply: &Value| {
@@ -1346,6 +1363,7 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
     let frames = run(
         "dot",
         &dot_token,
+        None,
         &[
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             init.clone(),
@@ -1362,6 +1380,12 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
         ],
     );
     assert_eq!(frames.len(), 6);
+    assert!(
+        !frames[0]["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("999K relay for")
+    );
     assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
     assert!(frames[0]["result"]["capabilities"]["events"].is_null());
     assert_eq!(frames[1]["id"], "early");
@@ -1417,7 +1441,10 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
     fs::remove_file(&socket).unwrap();
     let impostor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     impostor.set_nonblocking(true).unwrap();
-    assert_eq!(run("dot", &dot_token, &[init])[0]["error"]["code"], -32000);
+    assert_eq!(
+        run("dot", &dot_token, None, &[init])[0]["error"]["code"],
+        -32000
+    );
     match impostor.accept() {
         Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock),
         Ok((mut stream, _)) => {

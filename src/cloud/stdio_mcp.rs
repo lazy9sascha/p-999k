@@ -366,6 +366,9 @@ fn serve(
                                     if value["protocolVersion"] != PROTOCOL {
                                         error(id, -32000, "Unsupported local MCP protocol")
                                     } else {
+                                        if let Some(scope) = scope {
+                                            scope.add_relay_instructions(value);
+                                        }
                                         session = Session::AwaitInitialized;
                                         if let Some(capabilities) = value
                                             .get_mut("capabilities")

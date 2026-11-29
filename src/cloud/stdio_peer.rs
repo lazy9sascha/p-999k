@@ -21,6 +21,15 @@ impl<'a> Scope<'a> {
         Ok(Self { sender, peer })
     }
 
+    pub(super) fn add_relay_instructions(self, result: &mut Value) {
+        let relay = crate::orca_onboard::relay_instructions(self.peer);
+        let instructions = match result["instructions"].as_str() {
+            Some(hub) if !hub.is_empty() => format!("{hub}\n\n{relay}"),
+            _ => relay,
+        };
+        result["instructions"] = json!(instructions);
+    }
+
     pub(super) fn exchange(
         self,
         method: &str,
@@ -46,6 +55,10 @@ impl<'a> Scope<'a> {
                         }
                     }
                     Some(WAIT) => {
+                        let guidance = "An empty result means the question is pending. Check the same original later. Return only its linked peer answer.";
+                        let description = tool["description"].as_str().unwrap_or_default();
+                        tool["description"] =
+                            json!(format!("{description} {guidance}").trim_start());
                         let schema = &mut tool["inputSchema"];
                         let mut required =
                             schema["required"].as_array().cloned().unwrap_or_default();
@@ -166,12 +179,26 @@ mod tests {
     }
 
     #[test]
+    fn relay_instructions_keep_the_hub_guidance_and_name_the_selected_peer() {
+        let scope = Scope::new("codex-cloud", "instinct").unwrap();
+        for mut result in [json!({}), json!({"instructions":"Hub guidance."})] {
+            let has_guidance = result.get("instructions").is_some();
+            scope.add_relay_instructions(&mut result);
+            let text = result["instructions"].as_str().unwrap();
+            assert_eq!(text.starts_with("Hub guidance.\n\n"), has_guidance);
+            assert!(text.contains("999K relay for instinct."));
+            assert!(text.contains("p-999k_wait"));
+            assert!(text.contains("linked peer answer"));
+        }
+    }
+
+    #[test]
     fn scoped_listing_and_recipient_discovery_hide_other_tools_and_peers() {
         let scope = Scope::new("codex-cloud", "dot").unwrap();
         let tools = json!([
             {"name":RECIPIENTS},
             {"name":SEND,"inputSchema":{"properties":{"recipient":{},(CONTINUE):{}}}},
-            {"name":WAIT,"inputSchema":{"properties":{},"required":["timeout_ms"]}},
+            {"name":WAIT,"description":"Wait for a message.","inputSchema":{"properties":{},"required":["timeout_ms"]}},
             {"name":"p-999k_read_thread"},
         ]);
         let list = scope
@@ -181,6 +208,12 @@ mod tests {
             .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 3);
+        assert!(
+            tools[2]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Wait for a message. An empty result")
+        );
         assert_eq!(
             tools[1]["inputSchema"]["properties"]["recipient"]["const"],
             "dot"

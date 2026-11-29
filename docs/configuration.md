@@ -797,7 +797,7 @@ mailbox with its default route, and its existing owner-private bearer file:
 999k stdio-mcp --home <hub-home> --mailbox <name> --bearer-file <private-file>
 ```
 
-Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. Each wait must include the original request ID as `in_reply_to`. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
+Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. At initialization, the client receives instructions for the selected relay. Each wait must include the original request ID as `in_reply_to`. An empty result means the question is still pending. The relay can check that ID again. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
 
 For the default Orca sender, `codex-cloud`, `p-999k_wait` accepts whole milliseconds from 0 through 10000. Both `10000` and `10000.0` request a ten-second wait.
 

@@ -129,7 +129,7 @@ struct Inventory {
     inherited: Vec<Value>,
 }
 
-fn purpose(peer: &str) -> String {
+pub(crate) fn relay_instructions(peer: &str) -> String {
     format!(
         "999K relay for {peer}. \
          For an incoming Orca question, call p-999k_send once on the local MCP connector for {peer}, \
@@ -142,7 +142,7 @@ fn purpose(peer: &str) -> String {
          check count in the private automation prompt. Schedule up to three checks, one at a time. \
          Each check reads only the same 999K original, and schedules the next check only if still pending. \
          On a matching answer, use orca orchestration reply on the original Orca question once, \
-         passing the answer as data. On ambiguous delivery, recover the receipt before retrying. \
+         passing the linked peer answer as data. Never compose a substitute answer. On ambiguous delivery, recover the receipt before retrying. \
          Do not enqueue again, post a preliminary orchestration reply, or show IDs in chat. \
          For requests directly in this bot chat, send once and show the matching peer answer here."
     )
@@ -383,7 +383,7 @@ impl Setup<'_> {
                 "--name",
                 name,
                 "--purpose",
-                &purpose(peer),
+                &relay_instructions(peer),
             ]) {
                 if err.to_string() != BOT_CHAT_REQUIRED {
                     return Err(format!("{err} Inspect the approval card for {name}. If none exists, repeat with --retry-orca-offer {peer}.").into());
@@ -724,7 +724,7 @@ mod tests {
         let bot = Bot {
             id: "local-id".into(),
             name: "Dot".into(),
-            specialty: Some(purpose("dot")),
+            specialty: Some(relay_instructions("dot")),
             server: None,
         };
         for (tool, path) in [
@@ -767,7 +767,7 @@ mod tests {
         let bot = Bot {
             id: "local-id".into(),
             name: "Dot".into(),
-            specialty: Some(purpose("dot")),
+            specialty: Some(relay_instructions("dot")),
             server: None,
         };
         let command = "/bin/999k stdio-mcp --peer dot";
@@ -869,8 +869,8 @@ mod tests {
         let run = |args: &[&str]| -> Result<Value> {
             match args {
                 ["bot", "list"] => Ok(json!({"bots":[
-                    {"id":"dot","name":"Dot","specialty":purpose("dot")},
-                    {"id":"cue","name":"Cue","specialty":purpose("cue")},
+                    {"id":"dot","name":"Dot","specialty":relay_instructions("dot")},
+                    {"id":"cue","name":"Cue","specialty":relay_instructions("cue")},
                 ]})),
                 ["bot", "tools", "--bot", "Dot"] => Ok(
                     json!({"own":[{"name":TOOL,"remote":false,"detail":command}],"inherited":[]}),
