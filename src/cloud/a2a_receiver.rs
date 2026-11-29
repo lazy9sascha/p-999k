@@ -38,6 +38,8 @@ pub(crate) struct Options {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mailbox: Option<String>,
     endpoint: String,
     hub_port: u16,
     hub_token_file: PathBuf,
@@ -55,8 +57,27 @@ impl Binding {
         if bytes.len() as u64 > MAX_PRIVATE_CONFIG_BYTES {
             return Err("invalid_a2a_binding");
         }
-        serde_json::from_value(mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_binding")?)
-            .map_err(|_| "invalid_a2a_binding")
+        let mut binding: Self = serde_json::from_value(
+            mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_binding")?,
+        )
+        .map_err(|_| "invalid_a2a_binding")?;
+        let mailbox = binding.mailbox();
+        if !radio999k::grok_wake::valid_id(mailbox)
+            || !mailbox
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        {
+            return Err("invalid_a2a_binding");
+        }
+        // An explicit default must resume tasks with the legacy profile digest.
+        if mailbox == MAILBOX {
+            binding.mailbox = None;
+        }
+        Ok(binding)
+    }
+
+    fn mailbox(&self) -> &str {
+        self.mailbox.as_deref().unwrap_or(MAILBOX)
     }
 }
 
@@ -245,6 +266,7 @@ impl Agent {
 
 struct Receiver<'a> {
     hub: &'a dyn Transport,
+    mailbox: &'a str,
     profile: String,
 }
 
@@ -256,11 +278,19 @@ fn digest(value: &impl Serialize) -> Result<String> {
         .collect())
 }
 
-impl Receiver<'_> {
+impl<'a> Receiver<'a> {
+    fn new(hub: &'a dyn Transport, binding: &'a Binding) -> Result<Self> {
+        Ok(Self {
+            hub,
+            mailbox: binding.mailbox(),
+            profile: digest(binding)?,
+        })
+    }
+
     fn call<T: DeserializeOwned>(&self, action: Action) -> Result<T> {
         let value = self.hub.call(Request {
-            recipient: MAILBOX.into(),
-            session_id: MAILBOX.into(),
+            recipient: self.mailbox.into(),
+            session_id: self.mailbox.into(),
             profile_id: self.profile.clone(),
             action,
         })?;
@@ -371,10 +401,7 @@ pub(crate) fn run(options: &Options) -> Result<()> {
     let binding = Binding::read(&options.binding)?;
     let agent = Agent::new(&binding)?;
     let hub = HubClient::new(binding.hub_port, binding.hub_token_file.clone())?;
-    let receiver = Receiver {
-        hub: &hub,
-        profile: digest(&binding)?,
-    };
+    let receiver = Receiver::new(&hub, &binding)?;
     loop {
         let worked = receiver.process(&agent)?;
         if options.once {
@@ -382,6 +409,138 @@ pub(crate) fn run(options: &Options) -> Result<()> {
         }
         if !worked {
             thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radio999k::{Envelope, Queue, private_file::replace_private, receiver_api};
+
+    fn private_home() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
+    fn binding(mailbox: Option<&str>) -> Result<Binding> {
+        let home = private_home();
+        let path = home.path().join("binding.json");
+        let mut config =
+            json!({"endpoint":"http://127.0.0.1", "hub_port":1, "hub_token_file":"/test/token"});
+        if let Some(name) = mailbox {
+            config["mailbox"] = json!(name);
+        }
+        replace_private(&path, config.to_string().as_bytes()).unwrap();
+        Binding::read(&path)
+    }
+
+    #[test]
+    fn default_mailbox_preserves_existing_profile() {
+        let legacy = br#"{"endpoint":"http://127.0.0.1","hub_port":1,"hub_token_file":"/test/token","agent_token_file":null}"#;
+        for name in [None, Some("a2a")] {
+            let binding = binding(name).unwrap();
+            assert_eq!(binding.mailbox(), "a2a");
+            assert_eq!(serde_json::to_vec(&binding).unwrap(), legacy);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_mailboxes() {
+        for name in [
+            "",
+            "../evil",
+            "A2A",
+            "bad name",
+            "a:b",
+            "a.b",
+            "é",
+            "a\nb",
+            &"a".repeat(129),
+        ] {
+            assert_eq!(binding(Some(name)).err(), Some("invalid_a2a_binding"));
+        }
+        assert!(binding(Some(&"a".repeat(128))).is_ok());
+    }
+
+    struct LocalHub {
+        db: PathBuf,
+        registry: PathBuf,
+    }
+
+    impl Transport for LocalHub {
+        fn call(&self, request: Request) -> Result<Value> {
+            receiver_api::execute(&self.db, &self.registry, "test-worker", request, || Ok(()))
+                .map_err(|_| "receiver_rejected")
+        }
+    }
+
+    #[test]
+    fn custom_mailboxes_claim_and_load_independent_tasks() {
+        let home = private_home();
+        let hub = LocalHub {
+            db: home.path().join("queue"),
+            registry: home.path().join("registration.json"),
+        };
+        let names = ["a2a-review", "a2a_research"];
+        let mut registry = json!({});
+        for name in ["peer", names[0], names[1]] {
+            registry[name] = json!({"mailbox":name,"revoked":false});
+        }
+        replace_private(&hub.registry, registry.to_string().as_bytes()).unwrap();
+        let mut queue = Queue::open(&hub.db).unwrap();
+        let mut loads = Vec::new();
+        for name in names {
+            queue
+                .send(Envelope {
+                    sender: "peer".into(),
+                    recipient: name.into(),
+                    body: "fixture".into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: None,
+                })
+                .unwrap();
+            let config = binding(Some(name)).unwrap();
+            let receiver = Receiver::new(&hub, &config).unwrap();
+            let delivery: Delivery = receiver
+                .call(Action::Claim {
+                    lease_seconds: LEASE_SECONDS,
+                })
+                .unwrap();
+            let message_id = delivery.message.id;
+            let receipt = delivery.receipt;
+            let mut record: Record = receiver
+                .call(Action::Begin {
+                    message_id: message_id.clone(),
+                    receipt: receipt.clone(),
+                    payload_digest: digest(&"fixture").unwrap(),
+                })
+                .unwrap();
+            assert_eq!(record.recipient, name);
+            assert_eq!(record.session_id, name);
+            record.admission_id = Some(format!("task-{name}"));
+            record.stage = "admitted".into();
+            receiver
+                .call::<Record>(Action::Update {
+                    receipt: receipt.clone(),
+                    record: Box::new(record),
+                })
+                .unwrap();
+            loads.push(Action::Load {
+                message_id,
+                receipt,
+            });
+        }
+        for (i, name) in names.into_iter().enumerate() {
+            let config = binding(Some(name)).unwrap();
+            let receiver = Receiver::new(&hub, &config).unwrap();
+            let record: Record = receiver.call(loads[i].clone()).unwrap();
+            assert_eq!(record.admission_id, Some(format!("task-{name}")));
+            assert!(receiver.call::<Record>(loads[1 - i].clone()).is_err());
         }
     }
 }

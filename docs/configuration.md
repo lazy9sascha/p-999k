@@ -477,7 +477,7 @@ The command does not install a background service. Synthetic receiver fixtures d
 
 ## A2A receiver
 
-The foreground receiver forwards queued text from the `a2a` mailbox to one
+The foreground receiver forwards queued text from a mailbox to one
 configured [A2A 1.0 JSON-RPC agent](https://a2a-protocol.org/latest/specification/#9-json-rpc-protocol-binding).
 
 Use the Agent Card to find the agent's JSON-RPC URL and authentication
@@ -499,6 +499,10 @@ cargo build --locked --release --bin 999k &&
    manifest. Give the worker's token `receive` and `reply` for `a2a`.
 3. Save an owner-private binding file with mode `0600`. Use absolute paths
    for token files. Omit `agent_token_file` if the agent requires no token.
+   The optional `mailbox` field defaults to `a2a`. Use 1 to 128 lowercase ASCII
+   letters, digits, hyphens, or underscores. For each additional agent, register
+   a distinct mailbox, grant the permissions above for that name, and run a
+   receiver with its own binding file. The hub keeps their task records separate.
    Use HTTPS for remote endpoints. Local tests can use an HTTP loopback IP.
 
    ```json
