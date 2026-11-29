@@ -16,8 +16,8 @@
       "releases": [
         {
           "version": "0.2.4",
-          "commit": "a29e8094f0b4a7f7acc7bb82d7fc88006891c11e",
-          "contentHash": "17042bfdebf1134a5fd03ca2d7589504149a32e2973cd9d92254e9e5a4eb70db",
+          "commit": "13693739a1a06245e266766e9c738c5622a757ec",
+          "contentHash": "11a6e3535498a2776cc5bf773814de5d0806ad952d515d026a03197544ffc94d",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.268",
           "name": "P-999K",
