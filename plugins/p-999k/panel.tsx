@@ -78,7 +78,7 @@ export default function Panel() {
           <Button icon="terminal" disabled={read(opening)} onPress={() => openSetup()}>Open setup terminal</Button>
           {hosted && (
             <Stack gap="sm">
-              <Text>{isInitial ? 'Approve the address in your browser with your email and verification code.' : 'Install cloudflared on this Mac and follow the terminal instructions.'}</Text>
+              <Text>{isInitial ? 'Approve the address in your browser with your email and verification code.' : 'Use the hosted address you reserved to publish this peer’s route.'}</Text>
               <Button disabled={read(opening)} onPress={() => openSetup('hosted')}>{isInitial ? 'Reserve hosted address' : 'Set up hosted address'}</Button>
             </Stack>
           )}
@@ -111,6 +111,7 @@ export default function Panel() {
           <Text>Copy this request to your own assistant if it has Computer Use. You can still choose guided setup at any time.</Text>
           <CodeView label="Computer Use request" code={[
             `Help me connect the selected P-999K peer. Start with ${setup.command} on my Mac.`,
+            ...(hosted ? [`If I chose a hosted address, run ${hosted.command} to attach this peer’s route to the saved address.`] : []),
             'Follow the printed handoff in the existing peer app. Use its private input fields for the saved address and setup code. Pause if private input is unavailable or the app requires my approval. Keep credentials out of logs and ordinary chat.',
             ...(isCue ? [cueSetupPrompt] : []),
             pairing ? `When the peer's HTTPS route is ready, use ${pairing.command} in an owner-controlled terminal. Use the code only in the peer’s private setup fields.` : 'In the Dot workspace, use the configured OAuth endpoint or your existing private Secure MCP Tunnel.',
