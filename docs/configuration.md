@@ -37,6 +37,7 @@ Run `999k <command> --help` for exact flags.
 | `doctor [--home DIR] [--probe-public]` | Report hub, private MCP socket, queue backlog, tunnel and saved registration as JSON. Exit 0 if the checks pass. Add `--probe-public` to check configured public routes. |
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
+| `relay-wait [--home DIR \| --queue PATH] --original-id ID [--timeout-secs N] [--orca-question-id QID] [--orca-bin PATH]` | Check now or wait for a linked reply. Exit 0 when answered, 2 when pending, or 1 on error. With a question ID, deliver the reply to Orca. |
 
 ### Lower level
 

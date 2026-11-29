@@ -47,6 +47,8 @@ mod mailbox_startup;
 mod orca_handoff;
 #[path = "cloud/orca_onboard.rs"]
 mod orca_onboard;
+#[path = "cloud/orca_relay_wait.rs"]
+mod orca_relay_wait;
 #[path = "cloud/pairing.rs"]
 mod pairing;
 #[path = "cloud/pairing_cli.rs"]
@@ -170,6 +172,8 @@ enum Command {
         #[arg(long)]
         id: String,
     },
+    /// Wait for a linked reply and optionally deliver it to an Orca question.
+    RelayWait(orca_relay_wait::Options),
     /// Trace one message ID and its linked replies in an owner-private queue without reading bodies.
     Trace {
         #[arg(long, conflicts_with = "queue")]
@@ -712,6 +716,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }
+        Command::RelayWait(options) => std::process::exit(orca_relay_wait::run(options)?),
         Command::Trace { home, queue, id } => {
             let queue_path = match queue {
                 Some(path) => path.clone(),
