@@ -9,7 +9,10 @@ mod hosted_registration_http;
 #[path = "../cloud/hosted_registration_lifecycle.rs"]
 mod hosted_registration_lifecycle;
 
-use clap::{ArgGroup, Parser};
+#[path = "../cloud/operator_preflight.rs"]
+mod operator_preflight;
+
+use clap::{ArgGroup, Parser, Subcommand};
 use enrollment_store::{
     DEFAULT_HOSTED_CAPACITY, Enrollment, EnrollmentState, LifecycleRecord, Registry, RegistryError,
 };
@@ -46,11 +49,15 @@ use uuid::Uuid;
 #[command(
     name = "999k-registration",
     about = "Serve and manage hosted 999K registration",
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true,
     group(ArgGroup::new("operation").args(["list", "status", "revoke", "reissue", "track_dot_access"]))
 )]
 struct Options {
-    #[arg(long)]
-    home: PathBuf,
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[arg(long, required = true)]
+    home: Option<PathBuf>,
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..), required_unless_present = "operation", conflicts_with = "operation")]
     port: Option<u16>,
     /// List registrations and the recorded Cloudflare lifecycle state.
@@ -74,6 +81,15 @@ struct Options {
     /// Let a revoked installation resume with a new tunnel at its assigned URL.
     #[arg(long)]
     reissue: Option<Uuid>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check private settings and registration counts without changing the home.
+    Preflight {
+        #[arg(long)]
+        home: PathBuf,
+    },
 }
 
 #[derive(Deserialize)]
@@ -572,7 +588,17 @@ async fn inspect_cloudflare(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     let options = Options::parse();
-    let home = options.home.canonicalize().map_err(|_| unavailable())?;
+    if let Some(Command::Preflight { home }) = options.command {
+        if operator_preflight::run(&home) {
+            return Ok(());
+        }
+        std::process::exit(1);
+    }
+    let home = options
+        .home
+        .ok_or_else(unavailable)?
+        .canonicalize()
+        .map_err(|_| unavailable())?;
     if options.list || options.status.is_some() {
         let registry = Registry::open_for_inspection(&home.join("enrollments.sqlite3"))
             .map_err(|_| unavailable())?;
