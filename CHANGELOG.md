@@ -2,13 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.2.3
+## 0.2.3 - 2026-11-30
 
 The native CLI uses version `0.2.3` and the P-999K Orca plugin uses version `0.2.4`.
 
 - Add hosted setup buttons and terminal handoffs for all four pairing peers (`muse`, `grok-bot`, `cue`, and `instinct`) in the P-999K Orca plugin (`0.2.4`).
 - Reload the managed hub when an attached hosted route cannot prove its requested private socket scope.
 - Fit the first-bot relay identity in Orca's New bot dialog and send full relay reply instructions in the peer-scoped MCP handshake.
+- Add read-only operator diagnostics: `999k doctor`, `999k trace`, `999k relay-wait`, and `999k-registration preflight` (all redacted, without printing message bodies or secrets).
+- Add `install.sh --upgrade` for verified in-place binary upgrades with automatic `.bak` backup and rollback on failure.
+- Fix `999k quickstart` so `999k run --local-only` starts immediately on a fresh home.
 - Add release consistency and public-hygiene integration tests (`tests/release_consistency.rs`).
 
 ## 0.2.2
