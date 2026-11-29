@@ -20,13 +20,13 @@ If an existing connector has an older tool list,
 
 ## 1. Install the CLI
 
-Open the [0.2.2 downloads](https://github.com/lazy9sascha/p-999k/releases/tag/0.2.2). Download `install.sh` and the native archive for your computer into the same empty directory.
+Open the [0.2.3 downloads](https://github.com/lazy9sascha/p-999k/releases/tag/0.2.3). Download `install.sh` and the native archive for your computer into the same empty directory.
 
 | Computer | Native archive |
 | --- | --- |
-| Apple Silicon Mac | `999k-0.2.2-aarch64-apple-darwin.tar.gz` |
-| Linux x86-64 | `999k-0.2.2-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 | `999k-0.2.2-aarch64-unknown-linux-gnu.tar.gz` |
+| Apple Silicon Mac | `999k-0.2.3-aarch64-apple-darwin.tar.gz` |
+| Linux x86-64 | `999k-0.2.3-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 | `999k-0.2.3-aarch64-unknown-linux-gnu.tar.gz` |
 
 From that directory, run:
 
@@ -39,7 +39,7 @@ The installer verifies the archive and installs `999k` and `999k-dot-resolve` in
 If an archive is not available for your machine, build this checkout with stable Rust and 2024 edition support. Use a new directory so the source build does not replace an existing installation.
 
 ```sh
-source_bin="$HOME/.local/libexec/999k/0.2.2/bin"
+source_bin="$HOME/.local/libexec/999k/0.2.3/bin"
 cargo build --locked --release --bin 999k --bin 999k-dot-resolve &&
 mkdir -p "$(dirname "$source_bin")" &&
 mkdir -m 700 "$source_bin" &&
@@ -136,9 +136,9 @@ You need Python 3 for this optional test. It does not require Rust or a source c
 Use the smoke script from the tag you installed.
 
 ```sh
-version=0.2.2
+version=0.2.3
 curl -q --proto '=https' -fLsS -o 999k-smoke.sh \
-	"https://raw.githubusercontent.com/lazy9sascha/p-999k/0.2.2/scripts/smoke-release.sh" &&
+	"https://raw.githubusercontent.com/lazy9sascha/p-999k/0.2.3/scripts/smoke-release.sh" &&
 sh ./999k-smoke.sh --installed "$(dirname "$RADIO999K_BIN")" "$version"
 ```
 

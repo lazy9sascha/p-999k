@@ -129,7 +129,7 @@ struct Inventory {
     inherited: Vec<Value>,
 }
 
-fn purpose(peer: &str) -> String {
+pub(crate) fn relay_instructions(peer: &str) -> String {
     format!(
         "999K relay for {peer}. \
          For an incoming Orca question, call p-999k_send once on the local MCP connector for {peer}, \
@@ -142,9 +142,17 @@ fn purpose(peer: &str) -> String {
          check count in the private automation prompt. Schedule up to three checks, one at a time. \
          Each check reads only the same 999K original, and schedules the next check only if still pending. \
          On a matching answer, use orca orchestration reply on the original Orca question once, \
-         passing the answer as data. On ambiguous delivery, recover the receipt before retrying. \
+         passing the linked peer answer as data. Never compose a substitute answer. On ambiguous delivery, recover the receipt before retrying. \
          Do not enqueue again, post a preliminary orchestration reply, or show IDs in chat. \
          For requests directly in this bot chat, send once and show the matching peer answer here."
+    )
+}
+
+fn manual_purpose(peer: &str) -> String {
+    format!(
+        "999K relay for {peer}. Send once with question ID as key. Wait by original message ID. \
+         If pending, schedule up to 3 same-ID checks here. Reply once to the original question. \
+         Keep IDs private."
     )
 }
 
@@ -263,7 +271,7 @@ fn attach(
         return Err(format!(
             "Review the existing {} bot in Orca. To use it as this relay, set its identity to: {}",
             bot.name,
-            purpose(peer)
+            manual_purpose(peer)
         )
         .into());
     }
@@ -359,8 +367,8 @@ impl Setup<'_> {
             return Ok((
                 false,
                 format!(
-                    "Open Bots → New bot. Keep the default agent and select Create.\n\nName: {name}\nIdentity: {}\n\n{next}",
-                    purpose(peer)
+                    "Open Bots → New bot. Choose an installed, working agent (change the default if Orca reports hostUnsupported or no active login) and select Create.\n\nName: {name}\nIdentity: {}\n\n{next}",
+                    manual_purpose(peer)
                 ),
             ));
         }
@@ -375,7 +383,7 @@ impl Setup<'_> {
                 "--name",
                 name,
                 "--purpose",
-                &purpose(peer),
+                &relay_instructions(peer),
             ]) {
                 if err.to_string() != BOT_CHAT_REQUIRED {
                     return Err(format!("{err} Inspect the approval card for {name}. If none exists, repeat with --retry-orca-offer {peer}.").into());
@@ -646,6 +654,37 @@ mod tests {
     }
 
     #[test]
+    fn first_bot_identity_fits_orca_form() {
+        let home = scratch();
+        let state = home.path().join("pending.json");
+        let run = |args: &[&str]| -> Result<Value> {
+            assert_eq!(args, ["bot", "list"]);
+            Ok(json!({"bots": []}))
+        };
+        for (peer, name) in PEERS {
+            let setup = Setup {
+                peer: (peer, name),
+                ..setup()
+            };
+            let (_, summary) = setup.pass(&state, false, &run).unwrap();
+            let identity = summary
+                .lines()
+                .find_map(|line| line.strip_prefix("Identity: "))
+                .unwrap();
+            assert!(identity.encode_utf16().count() <= 200, "{peer}");
+            assert!(relay_matches(
+                &Bot {
+                    id: name.into(),
+                    name: name.into(),
+                    specialty: Some(identity.into()),
+                    server: None,
+                },
+                peer
+            ));
+        }
+    }
+
+    #[test]
     fn ambiguous_offer_is_not_repeated_and_recovery_targets_one_peer() {
         let home = scratch();
         let state = home.path().join("pending.json");
@@ -685,7 +724,7 @@ mod tests {
         let bot = Bot {
             id: "local-id".into(),
             name: "Dot".into(),
-            specialty: Some(purpose("dot")),
+            specialty: Some(relay_instructions("dot")),
             server: None,
         };
         for (tool, path) in [
@@ -728,7 +767,7 @@ mod tests {
         let bot = Bot {
             id: "local-id".into(),
             name: "Dot".into(),
-            specialty: Some(purpose("dot")),
+            specialty: Some(relay_instructions("dot")),
             server: None,
         };
         let command = "/bin/999k stdio-mcp --peer dot";
@@ -830,8 +869,8 @@ mod tests {
         let run = |args: &[&str]| -> Result<Value> {
             match args {
                 ["bot", "list"] => Ok(json!({"bots":[
-                    {"id":"dot","name":"Dot","specialty":purpose("dot")},
-                    {"id":"cue","name":"Cue","specialty":purpose("cue")},
+                    {"id":"dot","name":"Dot","specialty":relay_instructions("dot")},
+                    {"id":"cue","name":"Cue","specialty":relay_instructions("cue")},
                 ]})),
                 ["bot", "tools", "--bot", "Dot"] => Ok(
                     json!({"own":[{"name":TOOL,"remote":false,"detail":command}],"inherited":[]}),

@@ -3,9 +3,10 @@ use crate::conversation::{
     ThreadMessage, ThreadPage, ThreadRead, ThreadScope, VISIBLE, identifier,
 };
 use crate::{
-    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error,
-    MAX_ORDINARY_REQUEST_BYTES, Message, NeverClaimedBacklog, Queue, Result, nonempty, now_ms,
-    private_file, read_message, runtime_admission, validate_queue_journal, validate_schema,
+    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
+    MAX_ORDINARY_REQUEST_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
+    nonempty, now_ms, private_file, read_message, runtime_admission, validate_queue_journal,
+    validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{io::Read, path::Path, time::Duration};
@@ -299,6 +300,109 @@ impl Queue {
             count,
             oldest_age_ms: oldest.map(|created| now.saturating_sub(created).max(0)),
         })
+    }
+
+    /// Trace one message ID and its linked replies without reading message bodies or writing.
+    pub fn trace_message(path: &Path, id: &str) -> Result<Option<MessageTrace>> {
+        nonempty(id)?;
+        if id.len() > 128 {
+            return Err(Error::Invalid("message ID too long"));
+        }
+        let connection = Self::open_inspection_queue(path)?;
+        type RowTuple = (
+            String,
+            String,
+            String,
+            Option<String>,
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+        );
+        let row: Option<RowTuple> = connection
+            .query_row(
+                "SELECT id,sender,recipient,in_reply_to,attempts,created_at_ms,\
+                 lease_until_ms,acknowledged_at_ms,dead_lettered_at_ms \
+                 FROM messages WHERE id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            sender,
+            recipient,
+            in_reply_to,
+            attempts,
+            created_at_ms,
+            lease_until_ms,
+            acknowledged_at_ms,
+            dead_lettered_at_ms,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let mut stmt = connection.prepare(
+            "SELECT id,sender,recipient,created_at_ms,acknowledged_at_ms \
+             FROM messages WHERE in_reply_to=?1 ORDER BY seq ASC LIMIT 50",
+        )?;
+        let linked_replies = stmt
+            .query_map([id.as_str()], |r| {
+                let ack: Option<i64> = r.get(4)?;
+                Ok(LinkedReplyTrace {
+                    id: r.get(0)?,
+                    sender: r.get(1)?,
+                    recipient: r.get(2)?,
+                    created_at_ms: r.get(3)?,
+                    acknowledged: ack.is_some(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let now = now_ms()?;
+        let state = if dead_lettered_at_ms.is_some() {
+            "dead_lettered"
+        } else if acknowledged_at_ms.is_some() && !linked_replies.is_empty() {
+            "answered_and_acked"
+        } else if acknowledged_at_ms.is_some() {
+            "acknowledged_without_reply"
+        } else if !linked_replies.is_empty() {
+            "replied_without_ack"
+        } else if lease_until_ms.is_some_and(|until| until > now) {
+            "leased_waiting_reply"
+        } else if attempts == 0 {
+            "pending_never_leased"
+        } else {
+            "pending_after_attempt"
+        };
+
+        Ok(Some(MessageTrace {
+            id,
+            sender,
+            recipient,
+            in_reply_to,
+            attempts,
+            created_at_ms,
+            lease_until_ms,
+            acknowledged_at_ms,
+            dead_lettered_at_ms,
+            linked_replies,
+            state,
+        }))
     }
 
     fn open_inspection_queue(path: &Path) -> Result<Connection> {

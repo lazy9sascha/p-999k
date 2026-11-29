@@ -42,7 +42,7 @@ check_destinations() {
                 999k) expected=$main_sha ;;
                 *) expected=$resolver_sha ;;
             esac
-            matches "$path" "$expected" || fail "Existing file differs: $path. Choose a new --bin-dir."
+            matches "$path" "$expected" || fail "Existing file differs: $path. To upgrade an existing installation, see packaging/README.md#upgrade-an-existing-installation, or choose a new --bin-dir."
             [ -x "$path" ] || fail "Existing file is not executable: $path. Choose a new --bin-dir."
         fi
     done

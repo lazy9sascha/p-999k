@@ -15,6 +15,24 @@
       "description": "Connect the agents you use outside the terminal to Orca. Ask Dot, Muse, GrokBot, Cue, or Instinct and get replies in your project chat.",
       "releases": [
         {
+          "version": "0.2.4",
+          "commit": "13693739a1a06245e266766e9c738c5622a757ec",
+          "contentHash": "11a6e3535498a2776cc5bf773814de5d0806ad952d515d026a03197544ffc94d",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.268",
+          "name": "P-999K",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "P-999K"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "terminal:send"
+          ]
+        },
+        {
           "version": "0.2.3",
           "commit": "91eafbcf2ebc3dd5877a38fb1c0a615993341e3a",
           "contentHash": "2f7dac058a99bc307dd6b58e76f986e8fe6bff798519113125129d642bc4a46e",

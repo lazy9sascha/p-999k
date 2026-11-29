@@ -453,6 +453,10 @@ pub(crate) fn quickstart(home: &Path) -> Result<(), Box<dyn std::error::Error>> 
         return Err("quickstart_home_exists".into());
     }
     let (home, _) = initialize_home(home)?;
+    radio999k::private_file::replace_private(
+        &home.join(REGISTRY),
+        br#"{"instinct":{"mailbox":"instinct","revoked":false}}"#,
+    )?;
     let result = crate::reply_mailbox_setup::stage(&home, "instinct")?;
     println!("quickstart_home={}", home.display());
     println!("mcp_url=http://127.0.0.1:54843/instinct/mcp");

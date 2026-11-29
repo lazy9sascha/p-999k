@@ -145,6 +145,14 @@ enum Command {
         #[arg(long)]
         probe_public: bool,
     },
+    /// Diagnose the hub, private MCP socket, queue and hosted connection as JSON.
+    Doctor {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Check configured public HTTPS routes without credentials.
+        #[arg(long)]
+        probe_public: bool,
+    },
     /// Show the current lifecycle state of your hosted registration.
     HostedStatus {
         #[arg(long)]
@@ -159,6 +167,15 @@ enum Command {
     DlqInspect {
         #[arg(long)]
         queue: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
+    /// Trace one message ID and its linked replies in an owner-private queue without reading bodies.
+    Trace {
+        #[arg(long, conflicts_with = "queue")]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        queue: Option<PathBuf>,
         #[arg(long)]
         id: String,
     },
@@ -632,6 +649,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &cloud_setup::resolve_home(home.clone()),
             *probe_public,
         )),
+        Command::Doctor { home, probe_public } => std::process::exit(cloud_service::doctor(
+            &cloud_setup::resolve_home(home.clone()),
+            *probe_public,
+        )),
         Command::HostedStatus { home } => {
             hosted_enrollment::print_status(&cloud_setup::resolve_home(home.clone()))
                 .map_err(Into::into)
@@ -690,6 +711,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })?;
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
+        }
+        Command::Trace { home, queue, id } => {
+            let queue_path = match queue {
+                Some(path) => path.clone(),
+                None => {
+                    cloud_setup::resolve_home(home.clone()).join("pigeonmq-cloud-queue.sqlite3")
+                }
+            };
+            let result = Queue::trace_message(&queue_path, id).map_err(|error| match error {
+                radio999k::Error::Database(_) => {
+                    radio999k::Error::Invalid("queue_read_unavailable")
+                }
+                other => other,
+            })?;
+            match result {
+                Some(trace) => {
+                    println!("{}", serde_json::to_string(&trace)?);
+                    Ok(())
+                }
+                None => Err(radio999k::Error::NotFound.into()),
+            }
         }
         Command::CodexPrepare {
             queue,

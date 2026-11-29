@@ -34,7 +34,9 @@ Run `999k <command> --help` for exact flags.
 | `dot-tunnel-status --home DIR` | Show the local Dot tunnel state. |
 | `quickstart --home DIR` | Stage Instinct in a new local-only demo home. The command prints the loopback URL, the token file path, and how to start the hub. Use a new directory. |
 | `health --home DIR` | Check whether the supervised loopback hub answers. |
+| `doctor [--home DIR] [--probe-public]` | Report hub, private MCP socket, queue backlog, tunnel and saved registration as JSON. Exit 0 if the checks pass. Add `--probe-public` to check configured public routes. |
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
+| `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 
 ### Lower level
 
@@ -797,7 +799,7 @@ mailbox with its default route, and its existing owner-private bearer file:
 999k stdio-mcp --home <hub-home> --mailbox <name> --bearer-file <private-file>
 ```
 
-Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. Each wait must include the original request ID as `in_reply_to`. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
+Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. At initialization, the client receives instructions for the selected relay. Each wait must include the original request ID as `in_reply_to`. An empty result means the question is still pending. The relay can check that ID again. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
 
 For the default Orca sender, `codex-cloud`, `p-999k_wait` accepts whole milliseconds from 0 through 10000. Both `10000` and `10000.0` request a ten-second wait.
 

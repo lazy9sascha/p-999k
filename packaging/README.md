@@ -5,7 +5,7 @@ To build for hosted setup, set `RADIO999K_RELEASE_REGISTRATION_URL` to the appro
 Build and smoke-test each native archive before rendering its installers.
 
 ```sh
-python3 packaging/render.py 0.2.2 target/artifacts target/distribution
+python3 packaging/render.py 0.2.3 target/artifacts target/distribution
 ```
 
 The archive directory must contain `SHA256SUMS` and the archives it lists.
@@ -53,10 +53,10 @@ and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 
 ## Orca plugin archive
 
-Install the [0.2.2 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
+Install the [0.2.3 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
 The plugin runs `$HOME/.local/bin/999k` and requires Orca 1.4.268 or later.
-Download `p-999k-0.2.2.tar.gz` and `SHA256SUMS-orca` from the
-[0.2.2 release](https://github.com/lazy9sascha/p-999k/releases/tag/0.2.2).
+Download `p-999k-0.2.4.tar.gz` and `SHA256SUMS-orca` from the
+[0.2.3 release](https://github.com/lazy9sascha/p-999k/releases/tag/0.2.3).
 Run these commands in the download directory.
 
 ```sh
@@ -64,9 +64,9 @@ Run these commands in the download directory.
 	set -e
 	orca_bin=$(command -v orca || printf "%s" /Applications/Orca.app/Contents/Resources/bin/orca)
 	shasum -a 256 --check SHA256SUMS-orca
-	tar -xzf p-999k-0.2.2.tar.gz
-	"$orca_bin" plugin validate ./p-999k-0.2.2
-	"$orca_bin" plugin install ./p-999k-0.2.2
+	tar -xzf p-999k-0.2.4.tar.gz
+	"$orca_bin" plugin validate ./p-999k-0.2.4
+	"$orca_bin" plugin install ./p-999k-0.2.4
 )
 ```
 

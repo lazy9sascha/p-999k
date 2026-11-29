@@ -1248,6 +1248,71 @@ pub(crate) fn serve_hosted_connector(_: &Path) -> io::Result<()> {
     Err(error("999K hosted LaunchAgents require macOS"))
 }
 
+pub(crate) struct ManagedDiagnostics {
+    pub(crate) hub_ready: bool,
+    pub(crate) stdio_required: bool,
+    pub(crate) tunnel: Value,
+}
+
+pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagnostics>> {
+    let directory = home.join(DIRECTORY);
+    if absent(&directory)? {
+        return Ok(None);
+    }
+    let path = private_dir(&directory)?.join(STATE);
+    if absent(&path)? {
+        return Ok(None);
+    }
+    let state: Registry = read_json(&path)?;
+    let routes = active_routes(&state);
+    let hub_ready = (|| -> io::Result<bool> {
+        if routes.is_empty() {
+            return Ok(false);
+        }
+        let (directory, executable, installation) = system_jobs()?;
+        let jobs = Jobs {
+            directory: &directory,
+            executable: &executable,
+            installation: Some(&installation),
+            service: &SystemLaunchctl,
+        };
+        let job = managed_hub_job(&jobs, home)?;
+        if !job.loaded {
+            return Ok(false);
+        }
+        jobs.service.hub_ready(&job.path, state.port, &routes)?;
+        Ok(true)
+    })()
+    .unwrap_or(false);
+    let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
+        Some((_, scope, origin)) if scope_matches(&state, &scope) => {
+            let paths: BTreeMap<_, _> = state
+                .profiles
+                .iter()
+                .filter(|(_, p)| {
+                    p.phase == Phase::Active && scope.mcp_paths.contains(&p.source.route)
+                })
+                .map(|(name, p)| (name, &p.source.route))
+                .collect();
+            json!({"state":"local_ready","tunnel":"externally_managed","tunnel_mode":"external",
+                "public_origin_source":"configured","public_origin":origin,"health_public_paths":paths})
+        }
+        Some(_) => return Err(error("managed hosted scope mismatch")),
+        None => match crate::hosted_connector::load_connection(home).map_err(io::Error::other)? {
+            Some((origin, _)) => {
+                json!({"state":"local_ready","tunnel":"externally_managed","tunnel_mode":"external",
+                "public_origin_source":"configured","public_origin":origin})
+            }
+            None => json!({"tunnel_mode":"local_only"}),
+        },
+    };
+    Ok(Some(ManagedDiagnostics {
+        hub_ready,
+        stdio_required: state.local_stdio && !routes.is_empty(),
+        tunnel,
+    }))
+}
+
 /// Return the existing managed hub queue path without opening it.
 #[allow(dead_code)]
 pub(crate) fn managed_hub_queue(home: &Path) -> Option<PathBuf> {

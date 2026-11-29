@@ -33,7 +33,7 @@ pub(crate) fn instructions(peer: &str) -> String {
         );
     }
     if peer == "cue" {
-        return "After the setup terminal reports authenticated MCP access, open P-999K → Cue → I’ll do it myself. Copy the setup message into your own existing Cue chat. For the same message with the RC3 plugin or CLI alone, see ‘Connect your existing Cue chat’ at https://github.com/lazy9sascha/p-999k/releases/tag/0.2.1-rc.3. For this Mac’s connection, wait for its private form before running `999k pair offer cue` in your local terminal. Enter the displayed address and code privately. Send a question from your Orca project chat after Cue confirms tool discovery at this Mac’s address.".into();
+        return "After the setup terminal reports authenticated MCP access, open P-999K → Cue → I’ll do it myself. Copy the setup message into your own existing Cue chat. For the same message without the panel, see docs/orca.md#connect-a-peer. For this Mac’s connection, wait for its private form before running `999k pair offer cue` in your local terminal. Enter the displayed address and code privately. Send a question from your Orca project chat after Cue confirms tool discovery at this Mac’s address.".into();
     }
     let app = match peer {
         "muse" => "Muse",
@@ -79,7 +79,7 @@ mod tests {
         let cue = instructions("cue");
         assert!(
             cue.contains("your own existing Cue chat")
-                && cue.contains("Connect your existing Cue chat")
+                && cue.contains("docs/orca.md#connect-a-peer")
         );
         assert!(cue.contains("wait for its private form before running `999k pair offer cue`"));
         assert!(cue.contains("after Cue confirms tool discovery"));

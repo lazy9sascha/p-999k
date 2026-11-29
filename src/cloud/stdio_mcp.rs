@@ -65,6 +65,37 @@ pub(crate) fn socket_path(home: &Path) -> std::path::PathBuf {
     home.join(SOCKET)
 }
 
+pub(crate) async fn socket_state(home: &Path) -> &'static str {
+    let path = socket_path(home);
+    let socket = match metadata(&path) {
+        Ok(socket) => socket,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return "absent",
+        Err(_) => return "invalid",
+    };
+    let owner = read_private(&home.join(OWNER))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Owner>(&bytes).ok());
+    let Some(owner) = owner.filter(|o| (o.device, o.inode) == (socket.dev(), socket.ino())) else {
+        return "invalid";
+    };
+    let Ok(Ok(stream)) = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::UnixStream::connect(&path),
+    )
+    .await
+    else {
+        return "unreachable";
+    };
+    if stream
+        .into_std()
+        .is_ok_and(|stream| verified_socket_peer(&path, &stream, &owner))
+    {
+        "ready"
+    } else {
+        "invalid"
+    }
+}
+
 pub(crate) fn bind(home: &Path, routes: &[String]) -> io::Result<LocalSocket> {
     let home = crate::cloud_setup::require_home(home)?;
     let socket = socket_path(&home);
@@ -171,6 +202,11 @@ fn peer_matches(stream: &UnixStream, expected: u32) -> bool {
     }
 }
 
+fn verified_socket_peer(path: &Path, stream: &UnixStream, owner: &Owner) -> bool {
+    metadata(path).is_ok_and(|meta| (meta.dev(), meta.ino()) == (owner.device, owner.inode))
+        && peer_matches(stream, owner.pid)
+}
+
 fn connect(home: &Path, route: &str) -> io::Result<UnixStream> {
     let owner: Owner = serde_json::from_slice(&read_private(&home.join(OWNER))?)
         .map_err(|_| fail("invalid local MCP socket owner"))?;
@@ -186,8 +222,7 @@ fn connect(home: &Path, route: &str) -> io::Result<UnixStream> {
         return Err(fail("local MCP socket identity changed"));
     }
     let stream = UnixStream::connect(&socket)?;
-    let checked = metadata(&socket)?;
-    if (checked.dev(), checked.ino()) != pinned || !peer_matches(&stream, owner.pid) {
+    if !verified_socket_peer(&socket, &stream, &owner) {
         return Err(fail("local MCP socket peer does not match the hub"));
     }
     Ok(stream)
@@ -366,6 +401,9 @@ fn serve(
                                     if value["protocolVersion"] != PROTOCOL {
                                         error(id, -32000, "Unsupported local MCP protocol")
                                     } else {
+                                        if let Some(scope) = scope {
+                                            scope.add_relay_instructions(value);
+                                        }
                                         session = Session::AwaitInitialized;
                                         if let Some(capabilities) = value
                                             .get_mut("capabilities")

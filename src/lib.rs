@@ -154,6 +154,32 @@ pub struct NeverClaimedBacklog {
     pub oldest_age_ms: Option<i64>,
 }
 
+/// Metadata-only summary of a linked reply in a read-only message trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkedReplyTrace {
+    pub id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub created_at_ms: i64,
+    pub acknowledged: bool,
+}
+
+/// Metadata-only read-only lifecycle trace for one message ID (never includes message bodies).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageTrace {
+    pub id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub in_reply_to: Option<String>,
+    pub attempts: i64,
+    pub created_at_ms: i64,
+    pub lease_until_ms: Option<i64>,
+    pub acknowledged_at_ms: Option<i64>,
+    pub dead_lettered_at_ms: Option<i64>,
+    pub linked_replies: Vec<LinkedReplyTrace>,
+    pub state: &'static str,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AckResult {
