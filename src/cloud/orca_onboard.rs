@@ -129,30 +129,26 @@ struct Inventory {
     inherited: Vec<Value>,
 }
 
+const RELAY_WAIT: &str = "999k relay-wait --home <connector-home> --original-id <original-id> --orca-question-id <question-id> --timeout-secs 180";
+
 pub(crate) fn relay_instructions(peer: &str) -> String {
     format!(
         "999K relay for {peer}. \
          For an incoming Orca question, call p-999k_send once on the local MCP connector for {peer}, \
-         using the Orca question ID as the idempotency key. Keep the accepted 999K original ID and \
-         check p-999k_wait with in_reply_to set to that ID. \
-         If empty, leave the question pending. Use orca bot chats --json to find this chat and \
-         orca automations create --bot <your-name> --once --by <ISO time about one minute from now> \
-         --runs-in chat:<this-chat-id> to schedule a follow-up. Check for an existing pending \
-         follow-up for this original before scheduling. Include both original IDs and the remaining \
-         check count in the private automation prompt. Schedule up to three checks, one at a time. \
-         Each check reads only the same 999K original, and schedules the next check only if still pending. \
-         On a matching answer, use orca orchestration reply on the original Orca question once, \
-         passing the linked peer answer as data. Never compose a substitute answer. On ambiguous delivery, recover the receipt before retrying. \
+         using the Orca question ID as the idempotency key. Run {RELAY_WAIT} with the connector's \
+         home, the accepted 999K message ID and the exact Orca question ID. The command waits for \
+         the linked peer answer and posts it once via orca orchestration reply. Stop on success. \
+         On exit 2 (pending), repeat only the wait with the same IDs. \
+         On ambiguous delivery, recover the receipt before retrying. Never compose a substitute answer. \
          Do not enqueue again, post a preliminary orchestration reply, or show IDs in chat. \
-         For requests directly in this bot chat, send once and show the matching peer answer here."
+         For a direct bot chat request, send once and use p-999k_wait with in_reply_to set to \
+         the accepted message ID. Show the matching peer answer in this chat."
     )
 }
 
 fn manual_purpose(peer: &str) -> String {
     format!(
-        "999K relay for {peer}. Send once with question ID as key. Wait by original message ID. \
-         If pending, schedule up to 3 same-ID checks here. Reply once to the original question. \
-         Keep IDs private."
+        "999K relay for {peer}. Send once, key on question ID. Run {RELAY_WAIT}. Keep IDs private."
     )
 }
 
@@ -681,6 +677,18 @@ mod tests {
                 },
                 peer
             ));
+        }
+    }
+
+    #[test]
+    fn relay_prompts_use_the_linked_reply_command() {
+        for (peer, _) in PEERS {
+            for prompt in [relay_instructions(peer), manual_purpose(peer)] {
+                assert!(prompt.starts_with(&format!("999K relay for {peer}.")));
+                assert!(prompt.contains("999k relay-wait --home <connector-home> --original-id <original-id> --orca-question-id <question-id> --timeout-secs 180"));
+                assert!(!prompt.contains("orca automations create"));
+                assert!(!prompt.contains("orca bot chats"));
+            }
         }
     }
 
