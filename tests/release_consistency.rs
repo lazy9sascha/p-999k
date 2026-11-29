@@ -67,7 +67,25 @@ fn read_cargo_version(root: &Path) -> Result<String, String> {
     Err("missing [package] version in Cargo.toml".into())
 }
 
+fn git_is_shallow(root: &Path) -> bool {
+    Command::new("git")
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "rev-parse",
+            "--is-shallow-repository",
+        ])
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
+        })
+}
+
 fn git_is_ancestor(root: &Path, commit: &str, reference: &str) -> Result<(), String> {
+    if git_is_shallow(root) {
+        return Ok(());
+    }
     let output = Command::new("git")
         .args([
             "-C",
