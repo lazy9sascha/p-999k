@@ -627,6 +627,25 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
     assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), count);
 
+    crate::hosted_enrollment::stage_unix_fixture(
+        &fixture.home,
+        id,
+        DEFAULT_PORT,
+        &["/cue/mcp", "/instinct/mcp"],
+    );
+    fixture.fake.fail_next_readiness.set(true);
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert_eq!(
+        &fixture.fake.actions.borrow()[count..],
+        [
+            Action::Bootout(HUB_LABEL.into()),
+            Action::Bootstrap(HUB_LABEL.into()),
+        ]
+    );
+    let count = fixture.fake.actions.borrow().len();
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert_eq!(fixture.fake.actions.borrow().len(), count);
+
     let queue = fixture.home.join(QUEUE);
     let inode = queue.metadata().unwrap().ino();
     remove_with(&fixture.home, "cue", Some(&jobs)).unwrap();

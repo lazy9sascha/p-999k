@@ -1181,13 +1181,12 @@ fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io:
     };
     if !hub.loaded {
         hub.start(jobs)?;
-    } else if !was_hosted || (!hosted.loaded && readiness().is_err()) {
-        // An interrupted first apply may have saved the receipt before restarting
-        // the former TCP-only hub. Reload only the verified hub job.
+        readiness()?;
+    } else if !was_hosted || readiness().is_err() {
         jobs.service.bootout(HUB_LABEL)?;
         hub.start(jobs)?;
+        readiness()?;
     }
-    readiness()?;
     if !hosted.loaded {
         hosted.start(jobs)?;
     }

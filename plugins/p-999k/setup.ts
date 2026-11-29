@@ -12,6 +12,7 @@ export const setupTargets = [
 
 const setupCommand = '"$HOME/.local/bin/999k" init --orca'
 const setupTitle = 'P-999K setup'
+const pairingPeers = ['muse', 'grok-bot', 'cue', 'instinct']
 
 export const previewNotice = 'P-999K is experimental. P-999K resets its hosted tunnel addresses every 5 days. Peers using those addresses lose access at each reset. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
 export const ownDomainSetupGuide = [
@@ -24,7 +25,7 @@ const peerIds = setupTargets.filter(({ value }) => value !== initialTarget).map(
 export const allPeersSetupRequest = [
   'Set up P-999K on this Mac from this Orca workspace. Use Computer Use for the existing peer apps.',
   'For hosted setup, start with "$HOME/.local/bin/999k" init --reserve-address. Let me approve the email verification in the browser if prompted. If I choose my own HTTPS domain, use my private ingress configuration and skip address reservation.',
-  `Then run ${setupCommand} --orca-peer <id> for each of ${peerIds.join(', ')}. Keep the same hub home and reuse the saved address, existing conversations and matching relays.`,
+  `Then run ${setupCommand} --orca-peer <id> for each of ${peerIds.join(', ')}. For a hosted address, add --orca-reserve-address for ${pairingPeers.join(', ')} to attach their paths to the saved address. Keep the same hub home, existing conversations and matching relays.`,
   'For Dot, use the configured OAuth endpoint or its existing private Secure MCP Tunnel. For Cue, Muse, GrokBot and Instinct, follow the terminal handoff in each existing app. Open its private setup form before requesting a one-time code. Transfer the saved address and code directly into the form. Keep both out of chat.',
   'Ask me only for an approval or a step that needs me. If one app is blocked, continue with the others.',
   'Check that each peer returns a linked answer to this Orca project chat. Report which peers answered and what is still pending.'
@@ -35,6 +36,7 @@ export const managementBotPurpose = [
   previewNotice,
   `When asked to list peers, run ${setupCommand}.`,
   `When asked to connect one peer, run ${setupCommand} --orca-peer <id>. Use one of these IDs: ${peerIds.join(', ')}.`,
+  `If the owner chose hosted setup, add --orca-reserve-address for ${pairingPeers.join(', ')} to attach their paths to the saved address.`,
   'To reserve a hosted address before connecting peers, run "$HOME/.local/bin/999k" init --reserve-address. The owner approves registration in their browser.',
   'When asked “Use my own domain” or “Switch to my own domain”, explain these steps before running setup. Let the owner configure their own DNS and proxy, and keep live endpoints and credentials out of chat.',
   ...ownDomainSetupGuide,
@@ -48,13 +50,13 @@ export function setupFor(target: unknown, action: unknown = 'setup') {
   if (action === 'hosted' && option.value === initialTarget) {
     return { command: '"$HOME/.local/bin/999k" init --reserve-address', title: 'P-999K hosted address' }
   }
-  if (action === 'hosted' && option.value === 'cue') {
+  if (action === 'hosted' && pairingPeers.includes(option.value)) {
     return {
       command: `${setupCommand} --orca-peer ${option.value} --orca-reserve-address`,
       title: `P-999K hosted setup · ${option.label}`
     }
   }
-  if (action === 'pair' && ['muse', 'grok-bot', 'cue', 'instinct'].includes(option.value)) {
+  if (action === 'pair' && pairingPeers.includes(option.value)) {
     return {
       command: `"$HOME/.local/bin/999k" pair offer ${option.value}`,
       title: `P-999K pairing · ${option.label}`

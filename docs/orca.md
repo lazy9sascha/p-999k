@@ -43,7 +43,10 @@ The plugin uses them to find your workspace and run setup in a terminal.
      [private Secure MCP Tunnel](configuration.md#dot-through-a-private-secure-mcp-tunnel).
      If you manage the domain, [configure Dot's OAuth endpoint](configuration.md#dot-and-codex-cloud-through-direct-oauth).
 
-3. In **Setup target**, select your peer. Choose **I’ll do it myself → Open setup terminal**.
+3. In **Setup target**, select your peer and choose **I’ll do it myself**.
+   For a hosted address, choose **Set up hosted address**. If your plugin has
+   no hosted setup button for that peer, use the [terminal command below](#attach-a-peer-from-the-orca-terminal).
+   For your own domain or Dot, choose **Open setup terminal**.
    If Orca asks you to create or approve the relay, follow the prompt.
    Run any resume command in the same workspace.
 4. Finish setup in the app you already use.
@@ -110,6 +113,22 @@ From an owner terminal, you can reserve with the same hub home as Orca.
 
 When the command reports `hosted_connector=staged`, return to Orca and
 select a peer. [Check a hosted address](troubleshooting.md#check-a-hosted-address)
+
+### Attach a peer from the Orca terminal
+
+The 0.2.2 plugin shows **Set up hosted address** for Cue only. If you already
+reserved an address, open the setup terminal in the same Orca workspace.
+Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
+`muse` with `grok-bot`, `cue`, or `instinct`.
+
+```sh
+"$HOME/.local/bin/999k" init --orca --orca-peer muse --orca-reserve-address
+```
+
+If you reserved the address with an explicit `--home`, pass the same
+`--home` here. The command attaches the selected route to that reservation.
+Continue with pairing when the terminal reports **authenticated MCP route ready**.
+If the route stays unverified, [check the saved address](troubleshooting.md#check-a-hosted-address).
 
 ## Verify the first reply
 
