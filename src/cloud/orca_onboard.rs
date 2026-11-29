@@ -367,7 +367,7 @@ impl Setup<'_> {
             return Ok((
                 false,
                 format!(
-                    "Open Bots → New bot. Keep the default agent and select Create.\n\nName: {name}\nIdentity: {}\n\n{next}",
+                    "Open Bots → New bot. Choose an installed, working agent (change the default if Orca reports hostUnsupported or no active login) and select Create.\n\nName: {name}\nIdentity: {}\n\n{next}",
                     manual_purpose(peer)
                 ),
             ));

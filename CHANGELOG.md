@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.3
+
+The native CLI uses version `0.2.3` and the P-999K Orca plugin uses version `0.2.4`.
+
+- Add hosted setup buttons and terminal handoffs for all four pairing peers (`muse`, `grok-bot`, `cue`, and `instinct`) in the P-999K Orca plugin (`0.2.4`).
+- Reload the managed hub when an attached hosted route cannot prove its requested private socket scope.
+- Fit the first-bot relay identity in Orca's New bot dialog and send full relay reply instructions in the peer-scoped MCP handshake.
+- Add release consistency and public-hygiene integration tests (`tests/release_consistency.rs`).
+
 ## 0.2.2
 
 - Explain that P-999K is experimental before hosted registration. Describe what Cloudflare and Supabase handle, which data stays on the Mac, and when public access can expire.

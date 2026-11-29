@@ -16,13 +16,13 @@ For a new installation, run the 999K CLI installer in an empty directory.
 (
 	set -e
 	curl -q --proto '=https' --proto-redir '=https' -fLsS -o install.sh \
-		https://github.com/lazy9sascha/p-999k/releases/download/0.2.2/install.sh
+		https://github.com/lazy9sascha/p-999k/releases/download/0.2.3/install.sh
 	sh ./install.sh
 	"$HOME/.local/bin/999k" --version
 )
 ```
 
-Check that the CLI prints `999k 0.2.2`. In Orca, open **Settings → Plugins**.
+Check that the CLI prints `999k 0.2.3`. In Orca, open **Settings → Plugins**.
 Turn on plugins if prompted. Search for **P-999K** by **lazy9sascha** in
 the Community catalog. Select **Review & install** or **Install**.
 Check the requested permissions, then select **Install & enable**.
@@ -116,7 +116,7 @@ select a peer. [Check a hosted address](troubleshooting.md#check-a-hosted-addres
 
 ### Attach a peer from the Orca terminal
 
-The 0.2.2 plugin shows **Set up hosted address** for Cue only. If you already
+The 0.2.2 and 0.2.3 plugins show **Set up hosted address** for Cue only. If you already
 reserved an address, open the setup terminal in the same Orca workspace.
 Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 `muse` with `grok-bot`, `cue`, or `instinct`.
