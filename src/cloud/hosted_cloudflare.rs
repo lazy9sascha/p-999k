@@ -8,6 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 const CF_API: &str = "https://api.cloudflare.com/client/v4/";
+pub(crate) const DEFAULT_MAX_DNS_RECORDS: usize = 200;
 const PAGE_SIZE: usize = 100;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
@@ -39,6 +40,8 @@ pub(crate) enum ProvisionError {
     Uncertain,
     #[error("failed to save Cloudflare registration state")]
     Persist,
+    #[error("Cloudflare DNS quota reached ({count} records, limit {limit})")]
+    DnsQuotaExceeded { count: usize, limit: usize },
     #[error("Cloudflare API returned HTTP {0}")]
     Http(u16),
     #[error("Cloudflare API could not be reached")]
@@ -71,6 +74,7 @@ pub(crate) struct CloudflareProvisioner {
     account_id: String,
     zone_id: String,
     zone_name: String,
+    max_dns_records: usize,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +87,7 @@ struct Envelope<T> {
 #[derive(Deserialize)]
 struct Page {
     per_page: Option<usize>,
+    total_count: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +156,22 @@ impl CloudflareProvisioner {
         zone_name: &str,
         management_token: &str,
     ) -> Result<Self, ProvisionError> {
+        Self::new_with_max_dns_records(
+            account_id,
+            zone_id,
+            zone_name,
+            management_token,
+            DEFAULT_MAX_DNS_RECORDS,
+        )
+    }
+
+    pub(crate) fn new_with_max_dns_records(
+        account_id: &str,
+        zone_id: &str,
+        zone_name: &str,
+        management_token: &str,
+        max_dns_records: usize,
+    ) -> Result<Self, ProvisionError> {
         if !valid_provider_id(account_id)
             || !valid_provider_id(zone_id)
             || zone_name.len() > 189
@@ -179,6 +200,7 @@ impl CloudflareProvisioner {
             account_id: account_id.to_owned(),
             zone_id: zone_id.to_owned(),
             zone_name: zone_name.to_owned(),
+            max_dns_records,
         })
     }
 
@@ -463,6 +485,21 @@ impl CloudflareProvisioner {
         let record_id = match record {
             Some(record) => record.id.clone(),
             None => {
+                let page: Envelope<Vec<serde::de::IgnoredAny>> = Self::send(
+                    self.request(Method::GET, &dns_collection)?
+                        .query(&[("per_page", 1)]),
+                )
+                .await?;
+                let count = page
+                    .result_info
+                    .and_then(|info| info.total_count)
+                    .ok_or(ProvisionError::Response)?;
+                if count >= self.max_dns_records {
+                    return Err(ProvisionError::DnsQuotaExceeded {
+                        count,
+                        limit: self.max_dns_records,
+                    });
+                }
                 let record: DnsRecord = self
                     .create(
                         &dns_collection,
