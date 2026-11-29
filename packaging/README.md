@@ -36,6 +36,9 @@ The release needs three native archives: macOS on Apple Silicon, Linux on x86-64
 
 ## Upgrade an existing installation
 
+Run `sh ./install.sh --upgrade` to upgrade the pair in `$HOME/.local/bin`.
+The installer prints the backup path for each binary it replaces.
+
 The new installer writes `999k` and `999k-dot-resolve`. It leaves older
 `pigeonmq` executables, your hub home, queue, bearer files, and service settings
 in place.

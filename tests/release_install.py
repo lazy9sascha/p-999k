@@ -130,6 +130,43 @@ fi
     failed = run("sh", installer, "--bin-dir", old, env=env, code=1)
     assert "Cannot replace non-regular file" in failed.stderr
     assert downloads.read_bytes() == fetched
+    failed = run("sh", installer, "--bin-dir", old, "--upgrade", env=env, code=1)
+    assert "Cannot replace non-regular file" in failed.stderr
+    assert (old / "999k-dot-resolve").is_symlink()
+    assert not (old / "999k").exists()
+    (old / "999k-dot-resolve").unlink()
+
+    old_bytes = {"999k": b"old main", "999k-dot-resolve": b"old resolver"}
+    for binary, data in old_bytes.items():
+        (old / binary).write_bytes(data)
+        (old / binary).chmod(0o755)
+    # Fail the second rename after the first binary has already changed.
+    write_command(scripts / "mv", """
+case $2 in */.pigeonmq-install.lock/999k-dot-resolve) exit 1 ;; esac
+exec /bin/mv "$@"
+""")
+    run("sh", installer, "--upgrade", "--bin-dir", old, env=env, code=1)
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == old_bytes
+    (scripts / "mv").unlink()
+    # A successful rename can still leave a pair that fails final verification.
+    write_command(scripts / "mv", """
+/bin/mv "$@"
+case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esac
+""")
+    failed = run("sh", installer, "--upgrade", "--bin-dir", old, env=env, code=1)
+    assert "installed executables do not match" in failed.stderr
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == old_bytes
+    (scripts / "mv").unlink()
+    for options in (("--run", "999k", "--upgrade"), ("--upgrade", "--run", "999k")):
+        run("sh", installer, *options, env=env, code=1)
+    upgraded = run("sh", installer, "--upgrade", "--bin-dir", old, env=env)
+    assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
+    for binary, data in old_bytes.items():
+        backup, = old.glob(f"{binary}.bak.*")
+        assert backup.read_bytes() == data and str(backup) in upgraded.stdout
+        assert (old / binary).read_bytes() == (custom / binary).read_bytes()
+        assert os.access(old / binary, os.X_OK)
+
     raced = home / "competing install"
     foreign = raced / "999k-dot-resolve"
     failed = run("sh", installer, "--bin-dir", raced,
@@ -143,6 +180,10 @@ fi
     failed = run("sh", installer, "--bin-dir", bad, env=env, code=1)
     assert "SHA-256 mismatch" in failed.stderr
     assert list(bad.iterdir()) == []
+    new_dir = home / "bad upgrade"
+    failed = run("sh", installer, "--upgrade", "--bin-dir", new_dir, env=env, code=1)
+    assert "SHA-256 mismatch" in failed.stderr
+    assert not new_dir.exists()
     assert run(custom / "999k-dot-resolve", "quoted value", env=env).stdout.strip() == "resolver:quoted value"
     rejected = root / "rejected"
     run(*generate, rejected, env=env, code=1)

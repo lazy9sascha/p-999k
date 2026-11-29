@@ -6,6 +6,9 @@ version='@VERSION@'
 release='https://github.com/lazy9sascha/p-999k/releases/download'
 tmp=
 lock=
+backups=
+created=
+committed=
 
 fail() {
     printf '999k: %s\n' "$*" >&2
@@ -37,7 +40,7 @@ check_destinations() {
         if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
             fail "Cannot replace non-regular file: $path"
         fi
-        if [ -z "$run" ] && [ -f "$path" ]; then
+        if [ -z "$run$upgrade" ] && [ -f "$path" ]; then
             case $name in
                 999k) expected=$main_sha ;;
                 *) expected=$resolver_sha ;;
@@ -49,9 +52,13 @@ check_destinations() {
 }
 
 install_pair() {
-    mkdir -p "$bin_dir"
-    check_destinations
-    tmp=$(mktemp -d "$bin_dir/.999k.XXXXXXXX")
+    if [ -n "$upgrade" ]; then
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/.999k.XXXXXXXX")
+    else
+        mkdir -p "$bin_dir"
+        check_destinations
+        tmp=$(mktemp -d "$bin_dir/.999k.XXXXXXXX")
+    fi
     archive=999k-$version-$target.tar.gz
     sibling=$(dirname -- "$0")/$archive
     if [ -f "$sibling" ]; then
@@ -67,11 +74,16 @@ install_pair() {
     verified_pair "$tmp" || fail "The release executables do not match their SHA-256 pins."
 
     if [ -z "$run" ]; then
+        if [ -n "$upgrade" ]; then mkdir -p "$bin_dir"; fi
         guard=$bin_dir/.pigeonmq-install.lock
         mkdir "$guard" 2>/dev/null ||
             fail "Cannot lock this --bin-dir. Try again after the other install stops, or choose a new directory."
         lock=$guard
         check_destinations
+    fi
+    if [ -n "$upgrade" ]; then
+        upgrade_pair
+        return
     fi
     for name in 999k 999k-dot-resolve; do
         chmod 755 "$tmp/$name"
@@ -83,6 +95,57 @@ install_pair() {
         fi
     done
     verified_pair "$bin_dir" || fail "The installed executables do not match their SHA-256 pins."
+}
+
+upgrade_pair() {
+    # Stage both files on the destination filesystem so each rename is atomic.
+    cp "$tmp/999k" "$tmp/999k-dot-resolve" "$lock/"
+    chmod 755 "$lock/999k" "$lock/999k-dot-resolve"
+    verified_pair "$lock" || fail "Could not stage verified executables."
+    for name in 999k 999k-dot-resolve; do
+        path=$bin_dir/$name
+        if [ -f "$path" ]; then
+            case $name in
+                999k) expected=$main_sha ;;
+                *) expected=$resolver_sha ;;
+            esac
+            if matches "$path" "$expected"; then
+                [ -x "$path" ] || fail "Existing file is not executable: $path. Choose a new --bin-dir."
+                continue
+            fi
+            backup=$path.bak.$$
+            if [ -e "$backup" ] || [ -L "$backup" ]; then
+                fail "Backup already exists: $backup"
+            fi
+            cp -p "$path" "$lock/old"
+            ln "$lock/old" "$backup"
+            backups="$backups $name"
+            rm "$lock/old"
+            mv -f "$lock/$name" "$path"
+        else
+            created="$created $name"
+            ln "$lock/$name" "$bin_dir/"
+        fi
+    done
+    verified_pair "$bin_dir" || fail "The installed executables do not match their SHA-256 pins."
+    committed=yes
+}
+
+cleanup() {
+    if [ -n "$upgrade" ] && [ -n "$lock" ]; then
+        if [ -z "$committed" ]; then
+            for name in $backups; do
+                mv -f "$bin_dir/$name.bak.$$" "$bin_dir/$name" ||
+                    printf 'Could not restore %s.bak.%s\n' "$bin_dir/$name" "$$" >&2
+            done
+            for name in $created; do
+                if [ "$lock/$name" -ef "$bin_dir/$name" ]; then rm -f "$bin_dir/$name"; fi
+            done
+        fi
+        rm -f "$lock/999k" "$lock/999k-dot-resolve" "$lock/old"
+    fi
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    if [ -n "$lock" ]; then rmdir "$lock"; fi
 }
 
 select_target() {
@@ -102,9 +165,10 @@ select_target() {
 
 main() {
     run=
+    upgrade=
     case "${1:-}" in
         --help|-h)
-            printf '%s\n' 'Usage: sh install.sh [--bin-dir /absolute/path]' \
+            printf '%s\n' 'Usage: sh install.sh [--upgrade] [--bin-dir /absolute/path]' \
                 'Default directory: $HOME/.local/bin'
             return
             ;;
@@ -116,16 +180,29 @@ main() {
                 *) fail "Unknown 999K executable." ;;
             esac
             shift 2
+            for arg do
+                [ "$arg" != --upgrade ] || fail "Cannot combine --run and --upgrade."
+            done
             ;;
-        --bin-dir)
-            [ "$#" -eq 2 ] || fail "Give one absolute path after --bin-dir."
-            bin_dir=$2
+        *)
+            bin_dir=
+            while [ "$#" -gt 0 ]; do
+                case $1 in
+                    --upgrade)
+                        [ -z "$upgrade" ] || fail "Duplicate --upgrade."
+                        upgrade=yes
+                        ;;
+                    --bin-dir)
+                        [ -z "$bin_dir" ] && [ -n "${2:-}" ] || fail "Give one absolute path after --bin-dir."
+                        bin_dir=$2
+                        shift
+                        ;;
+                    *) fail "Use --help for installer options." ;;
+                esac
+                shift
+            done
+            bin_dir=${bin_dir:-${HOME:?HOME is required}/.local/bin}
             ;;
-        '')
-            [ "$#" -eq 0 ] || fail "Use --help for installer options."
-            bin_dir=${HOME:?HOME is required}/.local/bin
-            ;;
-        *) fail "Use --help for installer options." ;;
     esac
 
     [ "$(id -u)" != 0 ] || fail "Run this installer as your own user, without sudo."
@@ -139,10 +216,9 @@ main() {
     esac
 
     umask 077
-    trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
-        if [ -n "$lock" ]; then rmdir "$lock"; fi' 0
+    trap cleanup 0
     trap 'exit 1' HUP INT TERM
-    if ! verified_pair "$bin_dir"; then
+    if [ -n "$upgrade" ] || ! verified_pair "$bin_dir"; then
         install_pair
     fi
     if [ -n "$run" ]; then
@@ -153,7 +229,13 @@ main() {
         exec "$bin_dir/$run" "$@"
     fi
 
-    printf 'Installed 999K %s in %s\n' "$version" "$bin_dir"
+    if [ -n "$upgrade" ]; then
+        for name in $backups; do printf 'Backup: %s.bak.%s\n' "$bin_dir/$name" "$$"; done
+        action=Upgraded
+    else
+        action=Installed
+    fi
+    printf '%s 999K %s in %s\n' "$action" "$version" "$bin_dir"
     case ":$PATH:" in
         *:"$bin_dir":*) ;;
         *) printf 'Add %s to PATH, or use %s/999k.\n' "$bin_dir" "$bin_dir" ;;
