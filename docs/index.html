@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>P-999K</title>
+  <meta name="description" content="Ask Dot, Muse, GrokBot, Cue, or Instinct from your Orca project chat and get the linked reply back there.">
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #4a453c;
+      --paper: #f7f4ee;
+      --line: #d8d0c3;
+      --link: #1d4e38;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0 auto;
+      max-width: 40rem;
+      padding: 2rem 1.25rem 3rem;
+      color: var(--ink);
+      background: var(--paper);
+      font: 1.0625rem/1.55 ui-sans-serif, system-ui, sans-serif;
+    }
+
+    img { max-width: 100%; height: auto; }
+
+    a { color: var(--link); }
+    a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+    header { display: flex; gap: 1.25rem; align-items: flex-start; }
+    .mark { width: 7.5rem; height: auto; flex: none; }
+
+    h1 { margin: 0.25rem 0 0; font-size: 1.5rem; line-height: 1.25; font-weight: 650; }
+    h2 { margin: 2rem 0 0.5rem; font-size: 1.15rem; }
+    p, li { color: var(--ink); }
+    .lede { color: var(--muted); }
+
+    .name { margin: 0; font-size: 0.85rem; letter-spacing: 0.04em; text-transform: uppercase; }
+
+    ol { margin: 0.5rem 0 0; padding-left: 1.25rem; }
+    li + li { margin-top: 0.35rem; }
+
+    .paths { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+    .paths a { font-weight: 650; }
+
+    .recording { margin: 1.25rem 0 0; }
+    .stage {
+      aspect-ratio: 914 / 386;
+      background: #fff;
+      border: 1px solid var(--line);
+    }
+    .stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .stage img[hidden] { display: none; }
+    .demo-play {
+      display: inline-block;
+      margin: 0.65rem 0 0;
+      padding: 0.35rem 0.7rem;
+      border: 1px solid var(--ink);
+      background: #fff;
+      color: var(--ink);
+      font: inherit;
+      font-size: 0.95rem;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .demo-play:hover { background: #fffdf8; }
+    .demo-play:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    figcaption { margin-top: 0.65rem; color: var(--muted); font-size: 0.95rem; }
+
+    @media (max-width: 36rem) {
+      header { display: block; }
+      .mark { width: 4.5rem; margin-bottom: 0.75rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <img class="mark" src="assets/999k-field-radio-ink.png" width="160" alt="A worn 999K field radio with a bent antenna">
+    <div>
+      <p class="name">P-999K</p>
+      <h1>Ask Dot (ChatGPT), Muse, GrokBot, Cue, or Instinct (Messages) from your Orca project chat.</h1>
+    </div>
+  </header>
+
+  <p class="lede">Each agent works in its own app. P-999K brings each answer back to your project chat and links it to its question. If the first wait ends early, the relay can check the original request again.</p>
+
+  <section aria-label="Demo">
+    <figure class="recording">
+      <div class="stage" id="demo-stage">
+        <img id="demo-still" src="assets/orca-demo.png" width="914" height="386" alt="An Orca project chat asks for a rollback check and receives advice to save the current configuration before deploying.">
+      </div>
+      <p>
+        <a class="demo-play" id="demo-play" href="assets/orca-demo.gif">Play demo GIF</a>
+      </p>
+      <figcaption>Shortened recording of an isolated Orca project chat with a local A2A test peer.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="start-title">
+    <h2 id="start-title">Install and setup</h2>
+    <ul class="paths">
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin">Install from Orca Community</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/releases/tag/0.2.3">CLI downloads (0.2.3)</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md">Orca setup</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#orca-setup-commands">Setup commands</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/quickstart.md">Standalone quickstart</a></li>
+    </ul>
+    <p>Use an Apple Silicon Mac with Orca 1.4.268 or later. P-999K is experimental. The registrar can revoke hosted tunnel addresses on a five-day schedule. Your queue stays on your Mac. For a stable address, <a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#switch-to-your-own-domain">use the same hub with your own HTTPS domain</a>.</p>
+  </section>
+
+  <section aria-labelledby="workflow-title">
+    <h2 id="workflow-title">From your project chat</h2>
+    <ol>
+      <li>Name the connected peer and give it the context it needs. For example: “Ask Dot to find missing steps in this migration plan.”</li>
+      <li>Look for <strong>Queued</strong>. The hub on your Mac stored the request for the peer to read.</li>
+      <li>Check the same project chat for the linked reply. If the peer is waiting, open the app you already use and ask it to read its P-999K mailbox.</li>
+    </ol>
+    <p>You can ask more than one connected peer from that chat. Apps differ in how they notice new work. Some check on their own. Others move after a prompt or notice in the app.</p>
+  </section>
+
+  <section aria-labelledby="a2a-title">
+    <h2 id="a2a-title">Connect an A2A agent</h2>
+    <p>Build <code>999k</code> from <code>main</code> to try the experimental Agent-to-Agent adapter. Use one A2A 1.0 JSON-RPC endpoint that can return a final text answer from one request. Handle any follow-up input or sign-in at the agent.</p>
+    <p><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#a2a-receiver">Configure the A2A receiver</a></p>
+  </section>
+  <script>
+    (function () {
+      var link = document.getElementById("demo-play");
+      var still = document.getElementById("demo-still");
+      var stage = document.getElementById("demo-stage");
+      if (!link || !still || !stage) return;
+      var play = document.createElement("button");
+      play.type = "button";
+      play.className = link.className;
+      play.textContent = link.textContent;
+      play.setAttribute("aria-controls", stage.id);
+      link.replaceWith(play);
+      var clip = null;
+
+      function showStill() {
+        if (clip) {
+          clip.remove();
+          clip = null;
+        }
+        still.hidden = false;
+        play.textContent = link.textContent;
+      }
+
+      play.addEventListener("click", function () {
+        if (clip) {
+          showStill();
+          return;
+        }
+        clip = document.createElement("img");
+        clip.width = 914;
+        clip.height = 386;
+        clip.alt = still.alt;
+        clip.addEventListener("error", showStill);
+        clip.src = link.href;
+        still.hidden = true;
+        stage.appendChild(clip);
+        play.textContent = "Back to still";
+      });
+    }());
+  </script>
+</body>
+</html>
