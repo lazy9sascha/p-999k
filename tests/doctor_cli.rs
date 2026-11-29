@@ -29,6 +29,10 @@ fn doctor(home: &Path, flags: &[&str]) -> (i32, Value) {
         ORIGIN,
         CODE,
         PROOF,
+        "secret-token-xyz",
+        "owner@example.invalid",
+        "hooks.example.invalid",
+        "private-auth-header",
         "https://127.0.0.1",
         home.to_str().unwrap(),
     ] {
@@ -223,4 +227,70 @@ fn quickstart_runs_local_only_and_passes_doctor_without_manual_registration() {
     assert_eq!(status["healthy"], true);
     assert_eq!(status["hub"]["state"], "ready");
     assert_eq!(status["queue"]["state"], "readable");
+    assert_eq!(
+        status["peers"],
+        json!({
+            "relay_profiles":{"state":"absent"},
+            "grok_wake":{"state":"absent"},
+            "mailboxes":{"state":"configured","active_count":1}
+        })
+    );
+}
+
+#[test]
+fn private_peer_files_report_only_configuration_state() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let managed = home.join(".pigeonmq-lifecycle");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&managed)
+        .unwrap();
+    let registry = home.join("pigeonmq-cloud-registration.json");
+    let profiles = managed.join("relay-profiles.json");
+    let records = json!({
+        "secret-token-xyz":{"mailbox":"secret-token-xyz","revoked":false},
+        "old":{"mailbox":"old","revoked":true}
+    });
+    let relay = json!({"cue":{"generation":"cue","after":0,"recipient":"owner@example.invalid"}});
+    private_file::replace_private(&registry, records.to_string().as_bytes()).unwrap();
+    private_file::replace_private(&profiles, relay.to_string().as_bytes()).unwrap();
+    private_file::replace_private(
+        &home.join("grok-webhook-url"),
+        b"https://hooks.example.invalid/secret",
+    )
+    .unwrap();
+    private_file::replace_private(
+        &home.join("grok-webhook-auth"),
+        b"Bearer private-auth-header",
+    )
+    .unwrap();
+
+    let (_, state) = doctor(&home, &[]);
+    assert_eq!(
+        state["peers"],
+        json!({
+            "relay_profiles":{"state":"configured","count":1},
+            "mailboxes":{"state":"configured","active_count":1},
+            "grok_wake":{"state":"configured","source":"files"}
+        })
+    );
+    let corrupt = b"{secret-token-xyz";
+    private_file::replace_private(&profiles, corrupt).unwrap();
+    private_file::replace_private(&registry, corrupt).unwrap();
+    std::fs::remove_file(home.join("grok-webhook-auth")).unwrap();
+    let (_, state) = doctor(&home, &[]);
+    for surface in ["relay_profiles", "mailboxes", "grok_wake"] {
+        assert_eq!(state["peers"][surface]["state"], "invalid");
+        assert!(
+            state["peers"][surface]["hint"]
+                .as_str()
+                .is_some_and(|hint| !hint.is_empty())
+        );
+    }
+    assert_eq!(std::fs::read(profiles).unwrap(), corrupt);
+    assert_eq!(std::fs::read(registry).unwrap(), corrupt);
+    assert!(!home.join("grok-webhook-auth").exists());
 }
