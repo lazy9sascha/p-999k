@@ -177,3 +177,50 @@ fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
     assert_eq!(state["socket"]["state"], "unreachable");
     assert_eq!(Queue::inspect_never_claimed_backlog(&db).unwrap().count, 1);
 }
+
+#[test]
+fn quickstart_runs_local_only_and_passes_doctor_without_manual_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("fresh-quickstart");
+    assert!(
+        Command::new(BIN)
+            .arg("quickstart")
+            .arg("--home")
+            .arg(&home)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let home = home.canonicalize().unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _runner = Runner(
+        Command::new(BIN)
+            .args(["run", "--local-only", "--home"])
+            .arg(&home)
+            .args(["--port", &port.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let (code, state) = doctor(&home, &[]);
+        if code == 0 {
+            break state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "quickstart hub failed to start: {state}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(status["healthy"], true);
+    assert_eq!(status["hub"]["state"], "ready");
+    assert_eq!(status["queue"]["state"], "readable");
+}
