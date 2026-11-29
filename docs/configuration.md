@@ -35,6 +35,7 @@ Run `999k <command> --help` for exact flags.
 | `quickstart --home DIR` | Stage Instinct in a new local-only demo home. The command prints the loopback URL, the token file path, and how to start the hub. Use a new directory. |
 | `health --home DIR` | Check whether the supervised loopback hub answers. |
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
+| `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 
 ### Lower level
 
