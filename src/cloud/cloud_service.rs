@@ -10,6 +10,7 @@ mod diagnostics;
 mod operator_health;
 #[path = "run_companions.rs"]
 mod run_companions;
+pub(crate) use diagnostics::doctor;
 pub(crate) use diagnostics::health;
 use radio999k::mailbox_catalog as catalog;
 pub(crate) use run_companions::{guard as companion_guard, keep_hub_lease};

@@ -27,6 +27,10 @@ const RUNTIME_STATE_LIMIT: u64 = 2 * MAX_PRIVATE_CONFIG_BYTES + DELIVERY_STATE_L
 pub(super) const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_WATCH_MISSES: u8 = 3;
 
+#[path = "doctor.rs"]
+mod doctor_report;
+pub(crate) use doctor_report::doctor;
+
 fn state_file(path: &Path, limit: u64) -> Option<Value> {
     let mut bytes = Vec::new();
     open_private_file(path)

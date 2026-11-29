@@ -145,6 +145,14 @@ enum Command {
         #[arg(long)]
         probe_public: bool,
     },
+    /// Diagnose the hub, private MCP socket, queue and hosted connection as JSON.
+    Doctor {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Check configured public HTTPS routes without credentials.
+        #[arg(long)]
+        probe_public: bool,
+    },
     /// Show the current lifecycle state of your hosted registration.
     HostedStatus {
         #[arg(long)]
@@ -638,6 +646,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cloud_service::companion_guard(*lock, argv).map_err(Into::into)
         }
         Command::Health { home, probe_public } => std::process::exit(cloud_service::health(
+            &cloud_setup::resolve_home(home.clone()),
+            *probe_public,
+        )),
+        Command::Doctor { home, probe_public } => std::process::exit(cloud_service::doctor(
             &cloud_setup::resolve_home(home.clone()),
             *probe_public,
         )),

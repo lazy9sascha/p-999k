@@ -525,6 +525,23 @@ fn lifecycle_notice(phase: &str) -> &'static str {
     }
 }
 
+pub(crate) fn local_registration_state(home: &Path) -> Result<&'static str, String> {
+    let Some(saved) = reusable_enrollment(home)? else {
+        return Ok("not_configured");
+    };
+    https_origin(&saved.origin)?;
+    if let Some(binding) = saved.binding {
+        https_origin(&binding.public_url)?;
+        if !Uuid::parse_str(&binding.installation_id)
+            .is_ok_and(|id| !id.is_nil() && id.to_string() == binding.installation_id)
+        {
+            return Err("invalid hosted installation binding".into());
+        }
+        return Ok("binding_saved");
+    }
+    Ok("started")
+}
+
 pub(crate) fn print_status(home: &Path) -> Result<(), String> {
     let home =
         cloud_setup::require_home(home).map_err(|_| "hosted hub home must be owner-private")?;
