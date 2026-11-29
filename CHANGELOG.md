@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.5 (Unreleased)
+
+- Ship the CLI and Orca plugin at the same version under one release tag, `v0.2.5`.
+- Use `relay-wait` during Orca onboarding to check for a linked reply.
+- Show per-peer diagnostics in `999k doctor`.
+
 ## 0.2.3 - 2026-11-30
 
 The native CLI uses version `0.2.3` and the P-999K Orca plugin uses version `0.2.4`.

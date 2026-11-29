@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = "0.1.6"
+VERSION = "0.2.5"
 TARGETS = {
     ("Darwin", "arm64"): "aarch64-apple-darwin",
     ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
@@ -68,7 +68,8 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 case $1 in
-    https://github.com/lazy9sascha/p-999k/releases/download/0.1.6/999k-0.1.6-*.tar.gz) ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v0.2.5/install.sh) cp "$FIXTURE_RELEASE/install.sh" "$out"; exit 0 ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v0.2.5/999k-0.2.5-*.tar.gz) ;;
     *) exit 99 ;;
 esac
 printf '%s\\n' "${1##*/}" >> "$FIXTURE_DOWNLOADS"
@@ -89,7 +90,7 @@ fi
     formula = (output / "radio999k.rb").read_text()
     for pins in assets.values():
         digest, filename = pins.split("  ")
-        assert f'/{VERSION}/{filename}"\n      sha256 "{digest}"' in formula
+        assert f'/v{VERSION}/{filename}"\n      sha256 "{digest}"' in formula
     if shutil.which("ruby"):
         run("ruby", "-c", output / "radio999k.rb", env=env)
 
@@ -103,8 +104,12 @@ fi
     assert run(home / ".local/bin/999k", "--version", env=env).stdout.strip() == f"{target}:--version"
     run(legacy / "pigeonmq", env=env, code=91)
     run(legacy / "pigeonmq-dot-resolve", env=env, code=92)
+    # A different installer must use the requested release's script and pins.
+    bootstrap = root / "older-install.sh"
+    bootstrap.write_text(installer.read_text().replace(f"version='{VERSION}'", "version='0.0.1'"))
+    shutil.copyfile(installer, release / "install.sh")
     custom = home / "custom bin"
-    run("sh", installer, "--bin-dir", custom, env=env)
+    run("sh", bootstrap, "--bin-dir", custom, env=dict(env, PIGEONMQ_VERSION=VERSION))
     fetched = downloads.read_bytes()
     run("sh", installer, "--bin-dir", custom, env=env)
     assert downloads.read_bytes() == fetched
@@ -159,7 +164,7 @@ case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esa
     (scripts / "mv").unlink()
     for options in (("--run", "999k", "--upgrade"), ("--upgrade", "--run", "999k")):
         run("sh", installer, *options, env=env, code=1)
-    upgraded = run("sh", installer, "--upgrade", "--bin-dir", old, env=env)
+    upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, RADIO999K_VERSION=f"v{VERSION}"))
     assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
     for binary, data in old_bytes.items():
         backup, = old.glob(f"{binary}.bak.*")

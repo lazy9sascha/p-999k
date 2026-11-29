@@ -65,7 +65,7 @@ install_pair() {
         cp -- "$sibling" "$tmp/archive" || fail "Could not read $archive."
     else
         curl -q -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 20 \
-            --retry 2 -o "$tmp/archive" "$release/$version/$archive" ||
+            --retry 2 -o "$tmp/archive" "$release/v$version/$archive" ||
             fail "Could not download $archive."
     fi
     matches "$tmp/archive" "$archive_sha" || fail "SHA-256 mismatch for $archive."
@@ -242,4 +242,24 @@ main() {
     esac
 }
 
-main "$@"
+# Each release installer carries its own archive and binary hashes.
+requested=${RADIO999K_VERSION:-${PIGEONMQ_VERSION:-$version}}
+requested=${requested#v}
+if [ "$requested" != "$version" ]; then
+    case $requested in
+        ''|*[!0-9.]*) fail "Invalid release version." ;;
+    esac
+    printf '%s\n' "$requested" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+        fail "Invalid release version."
+    [ "$(id -u)" != 0 ] || fail "Run this installer as your own user, without sudo."
+    [ -z "${RADIO999K_REQUESTED_INSTALLER:-}" ] || fail "Downloaded installer version differs."
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/.999k.XXXXXXXX")
+    trap 'rm -rf "$tmp"' 0
+    trap 'exit 1' HUP INT TERM
+    curl -q -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 20 \
+        --retry 2 -o "$tmp/install.sh" "$release/v$requested/install.sh" ||
+        fail "Could not download the installer for v$requested."
+    RADIO999K_REQUESTED_INSTALLER=yes sh "$tmp/install.sh" "$@"
+else
+    main "$@"
+fi

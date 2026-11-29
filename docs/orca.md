@@ -16,13 +16,13 @@ For a new installation, run the 999K CLI installer in an empty directory.
 (
 	set -e
 	curl -q --proto '=https' --proto-redir '=https' -fLsS -o install.sh \
-		https://github.com/lazy9sascha/p-999k/releases/download/0.2.3/install.sh
+		https://github.com/lazy9sascha/p-999k/releases/download/v0.2.5/install.sh
 	sh ./install.sh
 	"$HOME/.local/bin/999k" --version
 )
 ```
 
-Check that the CLI prints `999k 0.2.3`. In Orca, open **Settings → Plugins**.
+Check that the CLI prints `999k 0.2.5`. In Orca, open **Settings → Plugins**.
 Turn on plugins if prompted. Search for **P-999K** by **lazy9sascha** in
 the Community catalog. Select **Review & install** or **Install**.
 Check the requested permissions, then select **Install & enable**.

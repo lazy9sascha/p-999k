@@ -107,7 +107,7 @@ fn git_is_ancestor(root: &Path, commit: &str, reference: &str) -> Result<(), Str
     ))
 }
 
-fn check_catalog(root: &Path) -> Vec<String> {
+fn check_catalog(root: &Path, cli_version: &str) -> Vec<String> {
     let mut errors = Vec::new();
     let manifest_path = root.join("plugins/p-999k/orca-plugin.json");
     let catalog_path = root.join("orca-catalog.json");
@@ -120,6 +120,11 @@ fn check_catalog(root: &Path) -> Vec<String> {
         Some(v) => v,
         None => return vec!["missing or invalid plugins/p-999k/orca-plugin.json".into()],
     };
+    if cli_version != plugin_version {
+        errors.push(format!(
+            "Cargo.toml version ({cli_version}) != orca-plugin.json ({plugin_version})"
+        ));
+    }
     if !is_semver(&plugin_version) {
         errors.push(format!("invalid plugin version: {plugin_version}"));
     }
@@ -167,12 +172,6 @@ fn check_catalog(root: &Path) -> Vec<String> {
 
 fn check_release_docs(root: &Path, cli_version: &str) -> Vec<String> {
     let mut errors = Vec::new();
-    let plugin_version = fs::read_to_string(root.join("plugins/p-999k/orca-plugin.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["version"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-
     if let Ok(changelog) = fs::read_to_string(root.join("CHANGELOG.md")) {
         let top = changelog.lines().find(|l| l.starts_with("## "));
         if !top.is_some_and(|h| h.starts_with(&format!("## {cli_version}"))) {
@@ -183,7 +182,7 @@ fn check_release_docs(root: &Path, cli_version: &str) -> Vec<String> {
         }
     }
     if let Ok(orca_doc) = fs::read_to_string(root.join("docs/orca.md")) {
-        let expected_url = format!("releases/download/{cli_version}/install.sh");
+        let expected_url = format!("releases/download/v{cli_version}/install.sh");
         if !orca_doc.contains(&expected_url) {
             errors.push(format!("docs/orca.md missing {expected_url}"));
         }
@@ -193,7 +192,7 @@ fn check_release_docs(root: &Path, cli_version: &str) -> Vec<String> {
         }
     }
     if let Ok(quickstart) = fs::read_to_string(root.join("docs/quickstart.md")) {
-        if !quickstart.contains(&format!("releases/tag/{cli_version}")) {
+        if !quickstart.contains(&format!("releases/tag/v{cli_version}")) {
             errors.push(format!(
                 "docs/quickstart.md missing release tag {cli_version}"
             ));
@@ -210,16 +209,14 @@ fn check_release_docs(root: &Path, cli_version: &str) -> Vec<String> {
                 "packaging/README.md render.py example missing {cli_version}"
             ));
         }
-        if !pkg_readme.contains(&format!("p-999k-{plugin_version}.tar.gz"))
-            && !pkg_readme.contains(&format!("p-999k-{cli_version}.tar.gz"))
-        {
+        if !pkg_readme.contains(&format!("p-999k-{cli_version}.tar.gz")) {
             errors.push(format!(
-                "packaging/README.md plugin archive missing {plugin_version}"
+                "packaging/README.md plugin archive missing {cli_version}"
             ));
         }
     }
     if let Ok(index_html) = fs::read_to_string(root.join("docs/index.html"))
-        && !index_html.contains(&format!("releases/tag/{cli_version}"))
+        && !index_html.contains(&format!("releases/tag/v{cli_version}"))
     {
         errors.push(format!("docs/index.html missing release tag {cli_version}"));
     }
@@ -405,13 +402,32 @@ fn repository_catalog_hygiene_and_release_docs_stay_consistent() {
     let cli_version = read_cargo_version(&root).expect("Cargo.toml version");
     assert!(is_semver(&cli_version), "invalid semver: {cli_version}");
 
-    let mut errors = check_catalog(&root);
+    let mut errors = check_catalog(&root, &cli_version);
     errors.extend(check_public_hygiene(&root));
     errors.extend(check_release_docs(&root, &cli_version));
     assert!(
         errors.is_empty(),
         "release consistency failed:\n{}",
         errors.join("\n")
+    );
+}
+
+#[test]
+fn mismatched_cli_and_plugin_versions_fail_consistency() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("plugins/p-999k")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nversion = \"1.0.1\"\n").unwrap();
+    fs::write(
+        root.join("plugins/p-999k/orca-plugin.json"),
+        r#"{"version":"1.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("orca-catalog.json"), r#"{"plugins":[{"releases":[{"version":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}"#).unwrap();
+    let errors = check_catalog(root, &read_cargo_version(root).unwrap());
+    assert_eq!(
+        errors,
+        ["Cargo.toml version (1.0.1) != orca-plugin.json (1.0.0)"]
     );
 }
 

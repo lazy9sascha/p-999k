@@ -87,7 +87,7 @@ def brew_sources(version, pins):
             name, digest, _, _ = pins[target]
             lines.extend((
                 f"    {architecture} do",
-                f'      url "{RELEASE}/{version}/{name}"',
+                f'      url "{RELEASE}/v{version}/{name}"',
                 f'      sha256 "{digest}"',
                 "    end",
             ))
