@@ -1,11 +1,12 @@
 # P-999K
 
-**Ask Dot (ChatGPT), Muse, GrokBot, Cue, or Instinct (Messages) from your Orca project chat.**
+**Not an API key. A local mailbox in Orca into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and your A2A agents.**
 
-Ask Muse to turn a rollout plan into a checklist and GrokBot to challenge
-the rollback steps. Each agent works in its own app. P-999K brings each
-answer back to your project chat and links it to its question. If the first
-wait ends early, the relay can check the original request again.
+Your coding agent drops a request and the agent in its own app answers on its
+own clock. Ask Muse to turn a rollout plan into a checklist and GrokBot to
+challenge the rollback steps. Each reply is stored with the original ask in
+SQLite on your Mac, so a slow answer or a restart neither drops it nor sends
+it twice.
 
 [Watch the Orca demo](https://lazy9sascha.github.io/p-999k/) · [Install from Orca Community](docs/orca.md) · [Try a prompt and check the reply](docs/orca.md#verify-the-first-reply)
 
