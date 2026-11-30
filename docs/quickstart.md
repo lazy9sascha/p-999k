@@ -108,39 +108,74 @@ See [stdio socket configuration](configuration.md#local-mcp-over-stdio) for
 foreground `serve-hub` setup. Use the separate guides for
 [Dot](orca.md#connect-a-peer) or [Codex Cloud](configuration.md#codex-cloud-operation).
 
-#### Connect over stdio
+<a id="connect-over-stdio"></a>
 
-`stdio-mcp` uses the absolute `999k` executable and the private bearer file path.
-The client runs as the same OS user as the hub.
-Pass the private bearer file path.
+## Connect Paseo, Claude Code, Cursor, or Codex CLI
 
-If your client uses an `mcpServers` object, enter this configuration. Otherwise, use the same command and arguments in the client's stdio settings.
+Run the client under the same account as the hub. Enable the hub's
+[private stdio socket](configuration.md#local-mcp-over-stdio) first.
+
+In the example for your client, replace `<hub-home>` with the absolute path to
+the running hub's home and `<name>` with the active mailbox name.
+For `--bearer-file <private-file>`, use the absolute `token_file` path from
+`init`. Keep the token itself out of shared config files.
+If the client cannot find `999k` on its path, use the absolute path to the executable.
+To limit the client to one recipient, append `--peer` and `<recipient-id>` to its arguments.
+
+### Paseo
+
+Run the Paseo daemon on the hub machine under the hub account. For an agent
+that supports stdio, include this entry in its `mcpServers` settings.
 
 ```json
 {
-  "mcpServers": {
-    "p-999k": {
-      "command": "/absolute/path/to/999k",
-      "args": [
-        "stdio-mcp",
-        "--home",
-        "/absolute/path/to/hub-home",
-        "--mailbox",
-        "instinct",
-        "--bearer-file",
-        "/absolute/path/to/private-bearer-file"
-      ]
-    }
-  }
+	"p-999k": {
+		"type": "stdio",
+		"command": "999k",
+		"args": ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-file", "<private-file>"]
+	}
 }
 ```
 
-Set `command` to the absolute path in `RADIO999K_BIN`.
-Set `--home` to the same absolute home, and `--bearer-file` to the absolute `token_file` path from init.
-Use `cue` as `--mailbox` when the applied profile is Cue.
-The adapter uses the running hub’s mailbox policy. Closing the client leaves the hub running. Use a synthetic message from an authorized peer to verify access.
+### Claude Code
 
-See [Local MCP over stdio](configuration.md#local-mcp-over-stdio) for foreground socket setup and protocol details.
+Run this command in your project.
+
+```sh
+claude mcp add --transport stdio p-999k -- 999k stdio-mcp \
+	--home "<hub-home>" --mailbox "<name>" --bearer-file "<private-file>"
+```
+
+### Cursor
+
+Add the server to your project's `.cursor/mcp.json`.
+
+```json
+{
+	"mcpServers": {
+		"p-999k": {
+			"type": "stdio",
+			"command": "999k",
+			"args": ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-file", "<private-file>"]
+		}
+	}
+}
+```
+
+### Codex CLI
+
+Add this table to `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.p-999k]
+command = "999k"
+args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-file", "<private-file>"]
+```
+
+### Check mailbox access
+
+Ask your client to read a synthetic message from an authorized peer with
+`p-999k_read`. Closing the client leaves the hub running.
 
 ## 2. Try a local exchange
 
@@ -259,7 +294,7 @@ Only one `run` can own a folder. Use `--port` to change the loopback port (defau
 
 ## 4. Connect an app
 
-A local stdio client uses [Connect over stdio](#connect-over-stdio).
+For a local stdio client, follow the [client setup steps](#connect-paseo-claude-code-cursor-or-codex-cli).
 The steps below connect a client with Streamable HTTP.
 For a client on the hub machine, use the loopback URL. A remote client needs a trusted HTTPS origin or its supported private tunnel.
 Use that mailbox's real Bearer in the client's secure credential field. A URL alone cannot authenticate.
