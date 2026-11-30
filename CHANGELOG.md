@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.1 - 2026-11-30
+
+- Add SSRF-safe Agent Card discovery (`agent_card_url`, origin-scoped credentials) and bounded SSE streaming (`message/stream`) to `999k a2a-receiver`, preserving legacy binding digests and task-ID restart recovery.
+- Add opt-in authenticated inbound A2A 1.0 JSON-RPC queue handler (`local_http::a2a_inbound`) with strict Bearer and mailbox authorization, `pushNotificationConfig` rejection, 8 KiB text-only payloads, atomic per-mailbox backlog limits, and leak-free minimal Agent Card.
+- Add standalone `999k stdio-mcp` setup snippets for Paseo, Claude Code, Cursor, and Codex CLI in `docs/quickstart.md` and refresh `plugins/p-999k/README.md` to `0.3.1`.
+
 ## 0.3.0 - 2026-11-30
 
 - Add a fail-closed Cloudflare zone DNS 200-record quota guard before creating new hosted DNS records while keeping existing owned records idempotent.
