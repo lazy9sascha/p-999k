@@ -24,6 +24,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub mod a2a_inbound;
 mod access;
 mod cloudflare_access;
 #[cfg(test)]
