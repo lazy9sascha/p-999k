@@ -94,7 +94,9 @@ pub(crate) fn normalized_email(value: &str) -> Option<String> {
     let (local, domain) = value.split_once('@')?;
     if value.len() > 254
         || local.is_empty()
-        || domain.is_empty()
+        || domain.split('.').any(|label| {
+            label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
+        })
         || !domain.contains('.')
         || !local
             .bytes()
@@ -105,5 +107,77 @@ pub(crate) fn normalized_email(value: &str) -> Option<String> {
     {
         return None;
     }
+    let mut suffix = domain;
+    while let Some((_, parent)) = suffix.split_once('.') {
+        if disposable_emails::is_disposable_domain(suffix) {
+            return None;
+        }
+        suffix = parent;
+    }
     Some(value.to_ascii_lowercase())
+}
+
+pub(crate) fn canonical_email_for_quota(normalized: &str) -> String {
+    let lowercase = normalized.to_ascii_lowercase();
+    let (local, domain) = lowercase
+        .split_once('@')
+        .expect("normalized email contains @");
+    let local = match local.split_once('+') {
+        Some((prefix, _)) if !prefix.is_empty() => prefix,
+        _ => local,
+    };
+    if matches!(domain, "gmail.com" | "googlemail.com") {
+        format!("{}@gmail.com", local.replace('.', ""))
+    } else {
+        format!("{local}@{domain}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_disposable_and_malformed_domains() {
+        for domain in [
+            "mailinator.com",
+            "sub.MAILINATOR.com",
+            "guerrillamail.com",
+            "10minutemail.com",
+            ".company.org",
+            "company.org.",
+            "mail..company.org",
+        ] {
+            assert_eq!(
+                normalized_email(&format!("user@{domain}")),
+                None,
+                "{domain}"
+            );
+        }
+        for domain in ["example.test", "example.invalid"] {
+            assert!(normalized_email(&format!("user@{domain}")).is_some());
+        }
+    }
+
+    #[test]
+    fn quota_aliases_preserve_the_delivery_address() {
+        for alias in [
+            "alice@gmail.com",
+            "a.l.i.c.e+1@gmail.com",
+            "Alice+otp@googlemail.com",
+        ] {
+            let delivery = normalized_email(alias).unwrap();
+            assert_eq!(delivery, alias.to_ascii_lowercase());
+            assert_eq!(canonical_email_for_quota(&delivery), "alice@gmail.com");
+        }
+        for (alias, expected) in [
+            ("BOB+work@COMPANY.org", "bob@company.org"),
+            ("bob@company.org", "bob@company.org"),
+            ("first.last@company.org", "first.last@company.org"),
+            ("firstlast@company.org", "firstlast@company.org"),
+            ("+tag@company.org", "+tag@company.org"),
+        ] {
+            assert_eq!(canonical_email_for_quota(alias), expected);
+        }
+    }
 }

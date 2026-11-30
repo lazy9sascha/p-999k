@@ -396,6 +396,8 @@ Peers using those addresses lose access at each reset. Use your own HTTPS domain
 for a stable address. Keep the same hub on your Mac and update each peer's
 connector after you switch.</p>
 <p>Each verified email address can hold one hosted address, which peers in the same installation can share.</p>
+<p>Disposable email addresses are blocked. Plus tags share the same limit as the base address.
+For Gmail, the limit also groups dotted spellings and the gmail.com and googlemail.com domains.</p>
 <p>The email delivery provider receives your address and verification code to send the message.
 The registration service keeps a keyed email digest to enforce the limit until it confirms address removal.
 It records verification completion, installation status, and Cloudflare resource references.
