@@ -1,4 +1,4 @@
-//! Finite Cue Bearer custody for the opt-in managed hosted Unix origin only.
+//! Finite mailbox Bearer custody for the opt-in managed hosted Unix origin only.
 use crate::auth;
 use radio999k::private_file;
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,13 @@ use std::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-const GRANT: &str = "hosted-cue-bearer.json";
-const LOCK: &str = "hosted-cue-bearer.lock";
 pub(crate) const MAX_SECONDS: u64 = 30 * 24 * 60 * 60;
 const DENY: (u16, &str) = (401, "unauthorized");
 
 #[derive(Clone)]
 pub(crate) struct Scope {
     home: PathBuf,
+    mailbox: String,
     installation: Uuid,
 }
 
@@ -37,7 +36,7 @@ struct Grant {
 }
 
 fn invalid() -> io::Error {
-    io::Error::other("hosted Cue Bearer state is unavailable")
+    io::Error::other("hosted mailbox Bearer state is unavailable")
 }
 
 fn now_ms() -> io::Result<u64> {
@@ -50,14 +49,40 @@ fn now_ms() -> io::Result<u64> {
 
 impl Scope {
     pub(crate) fn new(home: &Path, installation: Uuid) -> Self {
-        Self {
+        Self::for_mailbox(home, installation, "cue").expect("valid Cue mailbox")
+    }
+
+    pub(crate) fn for_mailbox(home: &Path, installation: Uuid, mailbox: &str) -> io::Result<Self> {
+        if !radio999k::grok_wake::valid_id(mailbox)
+            || !mailbox
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid hosted mailbox",
+            ));
+        }
+        Ok(Self {
             home: home.into(),
             installation,
-        }
+            mailbox: mailbox.into(),
+        })
+    }
+
+    fn grant_path(&self) -> PathBuf {
+        self.home
+            .join(format!("hosted-{}-bearer.json", self.mailbox))
+    }
+
+    fn route(&self) -> String {
+        format!("/{}/mcp", self.mailbox)
     }
 
     pub(crate) fn lock(&self, write: bool) -> io::Result<File> {
-        let path = self.home.join(LOCK);
+        let path = self
+            .home
+            .join(format!("hosted-{}-bearer.lock", self.mailbox));
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -71,7 +96,7 @@ impl Scope {
         // SAFETY: this file descriptor remains live for the lock's lifetime.
         if unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) } != 0 {
             return Err(io::Error::other(
-                "hosted Cue Bearer state is busy; retry after active requests",
+                "hosted mailbox Bearer state is busy; retry after active requests",
             ));
         }
         Ok(file)
@@ -96,13 +121,13 @@ impl Scope {
     }
 
     fn load(&self) -> io::Result<Grant> {
-        let bytes = auth::read_private_policy(&self.home.join(GRANT)).map_err(|_| invalid())?;
+        let bytes = auth::read_private_policy(&self.grant_path()).map_err(|_| invalid())?;
         let value = radio999k::mcp_request::strict_json(&bytes).map_err(|_| invalid())?;
         let grant: Grant = serde_json::from_value(value).map_err(|_| invalid())?;
         if self.installation.is_nil()
             || grant.installation != self.installation.to_string()
-            || grant.mailbox != "cue"
-            || grant.route != "/cue/mcp"
+            || grant.mailbox != self.mailbox
+            || grant.route != self.route()
             || !grant
                 .expires_at_ms
                 .checked_sub(grant.issued_at_ms)
@@ -136,7 +161,7 @@ impl Scope {
     }
 
     fn save(&self, grant: &Grant) -> io::Result<()> {
-        private_file::replace_private(&self.home.join(GRANT), &serde_json::to_vec(grant)?)
+        private_file::replace_private(&self.grant_path(), &serde_json::to_vec(grant)?)
     }
 
     pub(crate) fn rotate_locked(
@@ -147,7 +172,7 @@ impl Scope {
     ) -> io::Result<()> {
         if self.installation.is_nil() || !(1..=MAX_SECONDS).contains(&seconds) {
             return Err(io::Error::other(
-                "select a hosted Cue Bearer lifetime of 1 to 2592000 seconds",
+                "select a hosted mailbox Bearer lifetime of 1 to 2592000 seconds",
             ));
         }
         let parent = output
@@ -165,8 +190,8 @@ impl Scope {
         let issued = now_ms()?;
         let grant = Grant {
             installation: self.installation.to_string(),
-            mailbox: "cue".into(),
-            route: "/cue/mcp".into(),
+            mailbox: self.mailbox.clone(),
+            route: self.route(),
             digest: Sha256::digest(token.as_bytes())
                 .iter()
                 .map(|value| format!("{value:02x}"))
@@ -208,8 +233,99 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    const GRANT: &str = "hosted-cue-bearer.json";
+
     fn headers(token: &str) -> Vec<Vec<u8>> {
         vec![format!("Bearer {token}").into_bytes()]
+    }
+
+    #[test]
+    fn rejects_invalid_mailbox_names() {
+        for name in [
+            "",
+            "../escape",
+            "CUE",
+            "a b",
+            "a.b",
+            "a:b",
+            "a/b",
+            &"a".repeat(129),
+        ] {
+            assert!(Scope::for_mailbox(Path::new("."), Uuid::new_v4(), name).is_err());
+        }
+    }
+
+    #[test]
+    fn mailbox_grants_and_locks_are_independent() {
+        let home = tempfile::tempdir().unwrap();
+        let transfer = tempfile::tempdir().unwrap();
+        for dir in [&home, &transfer] {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let id = Uuid::new_v4();
+        let cue = Scope::new(home.path(), id);
+        let muse = Scope::for_mailbox(home.path(), id, "muse").unwrap();
+        let _cue_lock = cue.lock(true).unwrap();
+        let _muse_lock = muse.lock(true).unwrap();
+        assert!(home.path().join("hosted-cue-bearer.lock").is_file());
+        assert!(home.path().join("hosted-muse-bearer.lock").is_file());
+        let issue = |scope: &Scope, name: &str| {
+            let path = transfer.path().join(name);
+            scope.rotate_locked(60, &path, || Ok(())).unwrap();
+            headers(&fs::read_to_string(path).unwrap())
+        };
+        let cue_token = issue(&cue, "cue");
+        let muse_token = issue(&muse, "muse");
+        assert!(muse.authorize(&muse_token).is_ok());
+        assert!(muse.authorize(&cue_token).is_err());
+        assert!(cue.authorize(&muse_token).is_err());
+        let replacement = issue(&muse, "replacement");
+        assert!(muse.authorize(&muse_token).is_err());
+        assert!(muse.authorize(&replacement).is_ok());
+        let grant = muse.load().unwrap();
+        assert_eq!(grant.route, "/muse/mcp");
+        assert!(muse.verify_at(&replacement, grant.expires_at_ms).is_err());
+        assert!(
+            muse.verify_at(&replacement, grant.expires_at_ms + 1)
+                .is_err()
+        );
+        muse.revoke_locked().unwrap();
+        assert!(muse.verify_at(&replacement, grant.issued_at_ms).is_err());
+        assert_eq!(muse.status()["state"], "revoked");
+        assert!(muse.authorize(&replacement).is_err());
+        assert!(cue.authorize(&cue_token).is_ok());
+
+        // Even a valid grant copied into a different mailbox must fail closed.
+        fs::copy(cue.grant_path(), muse.grant_path()).unwrap();
+        assert!(muse.authorize(&cue_token).is_err());
+    }
+
+    #[test]
+    fn corrupt_state_fails_closed_and_diagnostics_keep_credentials_private() {
+        let home = tempfile::tempdir().unwrap();
+        let transfer = tempfile::tempdir().unwrap();
+        for dir in [&home, &transfer] {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let scope = Scope::for_mailbox(home.path(), Uuid::new_v4(), "instinct").unwrap();
+        let _lock = scope.lock(true).unwrap();
+        let output = transfer.path().join("export");
+        scope.rotate_locked(60, &output, || Ok(())).unwrap();
+        let token = fs::read_to_string(output).unwrap();
+        let grant = scope.load().unwrap();
+        assert_eq!(
+            scope.status(),
+            serde_json::json!({
+                "state": "active", "expires_at_ms": grant.expires_at_ms
+            })
+        );
+        let corrupt = format!("{{\"digest\":\"{}\",\"{}\"", grant.digest, token);
+        fs::write(scope.grant_path(), corrupt).unwrap();
+        assert_eq!(scope.authorize(&headers(&token)), Err(DENY));
+        assert_eq!(scope.status(), serde_json::json!({"state":"unavailable"}));
+        let error = scope.revoke_locked().unwrap_err().to_string();
+        assert!(!error.contains(&token));
+        assert!(!error.contains(&grant.digest));
     }
 
     #[test]
