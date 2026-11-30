@@ -234,6 +234,11 @@ fn linked_local_reply_completes_task() {
         get()["result"],
         json!({"id":id,"status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"exact\nreply"}]}]})
     );
+    // Another principal authorized on the same mailbox must not read this caller's task.
+    let (status, denied) = f.call("reader", "tasks/get", json!({"id":id}));
+    assert_eq!(status, 200);
+    assert_eq!(denied["error"]["code"], -32001);
+    assert_eq!(denied["error"]["message"], "task_not_found");
 }
 #[test]
 fn card_exposes_only_public_identity() {

@@ -126,7 +126,7 @@ pub fn handle(
         }
         send(config, principal.id, &params["message"])
     } else {
-        get(config, params)
+        get(config, &principal.id, params)
     };
     match result {
         Ok(task) => (200, json!({"jsonrpc":"2.0","id":id,"result":task})),
@@ -208,7 +208,7 @@ fn submitted(id: &str) -> Value {
     json!({"id":id,"status":{"state":"submitted"}})
 }
 
-fn get(config: &InboundConfig, params: &Value) -> Result<Value, Fault> {
+fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fault> {
     let id = params["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
@@ -220,7 +220,7 @@ fn get(config: &InboundConfig, params: &Value) -> Result<Value, Fault> {
             Error::NotFound => (200, -32001, "task_not_found"),
             _ => INTERNAL,
         })?;
-    if original.envelope.in_reply_to.is_some() {
+    if original.envelope.in_reply_to.is_some() || original.envelope.sender != caller {
         return Err((200, -32001, "task_not_found"));
     }
     let reader = Connection::open_with_flags(&config.queue_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
