@@ -8,8 +8,8 @@ domain. Both use the queue on your Mac.
 
 ## Install the CLI and plugin
 
-Use an Apple Silicon Mac with Orca 1.4.268 or later. If the Mac already
-runs a managed hub, follow the [upgrade steps](../packaging/README.md#upgrade-an-existing-installation).
+Use an Apple Silicon Mac with Orca 1.4.268 or later. For an existing CLI, follow the
+[upgrade steps](#upgrade-an-existing-installation).
 For a new installation, run the 999K CLI installer in an empty directory.
 
 ```sh
@@ -30,6 +30,17 @@ If Orca asks for confirmation, select **Install**.
 The plugin uses them to find your workspace and run setup in a terminal.
 [Install from a release archive](../packaging/README.md#orca-plugin-archive).
 
+### Upgrade an existing installation
+
+If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
+For the default installation, run the 0.3.0 installer from its download directory.
+
+```sh
+sh ./install.sh --upgrade
+```
+
+The installer backs up each binary it replaces and restores the backups if the upgrade fails.
+
 ## Connect a peer
 
 1. Open a local workspace. In the right sidebar, choose
@@ -44,8 +55,8 @@ The plugin uses them to find your workspace and run setup in a terminal.
      If you manage the domain, [configure Dot's OAuth endpoint](configuration.md#dot-and-codex-cloud-through-direct-oauth).
 
 3. In **Setup target**, select your peer and choose **I’ll do it myself**.
-   For a hosted address, choose **Set up hosted address**. If your plugin has
-   no hosted setup button for that peer, use the [terminal command below](#attach-a-peer-from-the-orca-terminal).
+   For a hosted address, choose **Set up hosted address** or
+   [attach the peer from the terminal](#attach-a-peer-from-the-orca-terminal).
    For your own domain or Dot, choose **Open setup terminal**.
    If Orca asks you to create or approve the relay, follow the prompt.
    Run any resume command in the same workspace.
@@ -116,8 +127,7 @@ select a peer. [Check a hosted address](troubleshooting.md#check-a-hosted-addres
 
 ### Attach a peer from the Orca terminal
 
-The 0.2.2 and 0.2.3 plugins show **Set up hosted address** for Cue only. If you already
-reserved an address, open the setup terminal in the same Orca workspace.
+If you already reserved an address, open the setup terminal in the same Orca workspace.
 Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 `muse` with `grok-bot`, `cue`, or `instinct`.
 

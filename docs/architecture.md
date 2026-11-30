@@ -117,7 +117,7 @@ accepting more work. [Local Codex receiver](configuration.md#local-codex-receive
 
 ### E. A2A receiver
 
-The A2A worker claims requests for `a2a` through the same `/receiver` API.
+The A2A worker claims requests for its configured mailbox (default `a2a`) through the same `/receiver` API.
 It records the remote task ID in the existing admission record. If the worker
 restarts, it polls that task after reclaiming the request. The hub stores the
 linked answer and the original ACK in one transaction. [Configure the A2A receiver](configuration.md#a2a-receiver)
@@ -209,7 +209,7 @@ The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The 
 A setup command creates the queue at its configured path. The listener
 opens that queue. New queues use schema version 4. Older databases cause an error and remain unchanged. This release does not convert them.
 
-One `messages` table (plus `rpc_requests` for request/response calls and small per-adapter reply tables):
+One `messages` table (plus `rpc_requests` for request and response calls and small per-adapter reply tables):
 
 | Column | Meaning |
 | --- | --- |

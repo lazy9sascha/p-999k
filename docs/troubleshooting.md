@@ -1,5 +1,13 @@
 # Troubleshooting
 
+## Check the hub and trace a message
+
+Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
+
+For a missing reply, run `999k trace --home <home> --id <message-id>` with the original message ID. The trace shows lease attempts, acknowledgments, and linked replies without reading message bodies. See the [command reference](configuration.md#everyday).
+
+## Check the loopback hub
+
 Use the same executable and private `CLOUD_HOME` from the [quickstart](quickstart.md#1-install-the-cli).
 If a setup command fails, read its terminal error first. If `run` started, check the loopback hub:
 

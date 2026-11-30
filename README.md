@@ -23,13 +23,12 @@ before retiring the old connection.
 
 ## Try A2A with an agent you run
 
-Use the experimental Agent-to-Agent (A2A) adapter to hand off a text task,
-such as asking an internal review agent for findings on a migration plan.
-Configure one A2A 1.0 JSON-RPC endpoint that can return a final text answer
-from one request. If the receiver restarts after it saves a task ID, it can
-look up the same task. Handle any follow-up input or sign-in at the agent.
+The 0.3.0 CLI includes an experimental Agent-to-Agent (A2A) adapter for
+agents that return a text answer to a single request. Run one receiver per
+A2A 1.0 JSON-RPC endpoint. The optional `"mailbox"` field defaults to
+`"a2a"`. Give each endpoint its own mailbox to route requests independently.
 
-Build from `main` to try the adapter. [Configure the A2A receiver](docs/configuration.md#a2a-receiver)
+[Configure the A2A receiver](docs/configuration.md#a2a-receiver)
 
 ## Use the hub without Orca
 
