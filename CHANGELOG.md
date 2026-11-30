@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.2 - 2026-11-30
+
+- Add Orca plugin `icon`, `cover`, and `screenshots` media assets and refreshed plugin listing copy (`plugins/p-999k/orca-plugin.json`, `plugins/p-999k/README.md`, `orca-catalog.json`).
+- Scope opt-in inbound A2A `tasks/get` queries to the originating authenticated caller (`principal.id`).
+- Block disposable/burner email domains offline (`disposable-emails`) and canonicalize `+tag` and Gmail/Googlemail dot aliases in `999k-registration` quota digests.
+
 ## 0.3.1 - 2026-11-30
 
 - Add SSRF-safe Agent Card discovery (`agent_card_url`, origin-scoped credentials) and bounded SSE streaming (`message/stream`) to `999k a2a-receiver`, preserving legacy binding digests and task-ID restart recovery.

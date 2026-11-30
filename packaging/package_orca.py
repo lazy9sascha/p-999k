@@ -14,7 +14,13 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = "orca-plugin.json"
 ENTRY_POINTS = {"worker.ts", "panel.tsx"}
-SUPPORT_FILES = {"setup.ts", "999k-field-radio-ink.png"}
+SUPPORT_FILES = {
+    "setup.ts",
+    "999k-field-radio-ink.png",
+    "images/icon.png",
+    "images/cover.jpg",
+    "images/screenshot-chat.png",
+}
 
 
 def package(version, output):

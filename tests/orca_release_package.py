@@ -32,6 +32,9 @@ class OrcaReleasePackage(unittest.TestCase):
                 f"{folder}/setup.ts": SOURCE / "setup.ts",
                 f"{folder}/worker.ts": SOURCE / "worker.ts",
                 f"{folder}/999k-field-radio-ink.png": SOURCE / "999k-field-radio-ink.png",
+                f"{folder}/images/icon.png": SOURCE / "images/icon.png",
+                f"{folder}/images/cover.jpg": SOURCE / "images/cover.jpg",
+                f"{folder}/images/screenshot-chat.png": SOURCE / "images/screenshot-chat.png",
                 f"{folder}/LICENSE": ROOT / "LICENSE",
             }
             with tarfile.open(archives[0], "r:gz") as tar:
