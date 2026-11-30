@@ -39,6 +39,7 @@ struct Step {
     status: u16,
     result: serde_json::Value,
     payload: Option<serde_json::Value>,
+    result_info: Option<serde_json::Value>,
     drop_response: bool,
 }
 
@@ -50,6 +51,7 @@ impl Step {
             status: 200,
             result,
             payload: None,
+            result_info: None,
             drop_response: false,
         }
     }
@@ -123,6 +125,13 @@ fn configure() -> Step {
     ]}}))
 }
 
+fn zone_count(info: serde_json::Value) -> Step {
+    Step {
+        result_info: Some(info),
+        ..Step::result("GET", format!("{}?per_page=1", dns_path()), json!([{}]))
+    }
+}
+
 fn create_dns() -> Step {
     Step::result("POST", dns_path(), dns(&marker())).body(json!({
         "type":"CNAME","name":HOST,"content":format!("{ID}.cfargotunnel.com"),
@@ -176,7 +185,9 @@ async fn exchange(mut incoming: TcpStream, step: Step) {
         return;
     }
     let mut response = json!({"success":step.status==200,"result":step.result});
-    if let Some(records) = response["result"].as_array() {
+    if let Some(info) = step.result_info {
+        response["result_info"] = info;
+    } else if let Some(records) = response["result"].as_array() {
         response["result_info"] =
             json!({"page":1,"per_page":100,"count":records.len(),"total_count":2000});
     }
@@ -217,10 +228,12 @@ async fn reconciles_definite_and_uncertain_dns_outcomes_without_duplicate_create
         lookup_tunnel(json!([])),
         create_tunnel(),
         configure(),
+        zone_count(json!({"total_count":199})),
         create_dns().status(429),
         lookup_dns(json!([])),
         lookup_tunnel(json!([tunnel()])),
         configure(),
+        zone_count(json!({"total_count":199})),
         create_dns().status(503),
         lookup_dns(json!([dns(&marker())])),
         lookup_tunnel(json!([tunnel()])),
@@ -402,13 +415,62 @@ async fn invalid_addresses_or_non_mcp_paths_fail_before_provider_calls() {
 }
 
 #[tokio::test]
-async fn completes_fresh_provisioning_and_persists_resource_ids_before_token_fetch() {
+async fn refuses_dns_creation_at_quota_or_with_invalid_count() {
+    let limit = 7;
+    for info in [
+        json!({"total_count":7}),
+        json!({"total_count":8}),
+        json!({}),
+        json!({"total_count":"unknown"}),
+    ] {
+        let expected_count = info["total_count"].as_u64();
+        let (mut provider, server) = fixture(vec![
+            lookup_dns(json!([])),
+            lookup_tunnel(json!([])),
+            create_tunnel(),
+            configure(),
+            zone_count(info),
+        ])
+        .await;
+        provider.max_dns_records = limit;
+        let mut state = CloudflareResources::default();
+        let result = provider
+            .provision(
+                installation(),
+                HOST,
+                54843,
+                &["/muse/mcp"],
+                &mut state,
+                |_| Ok(()),
+            )
+            .await;
+        match expected_count {
+            Some(expected) => assert!(
+                matches!(result, Err(ProvisionError::DnsQuotaExceeded { count, limit: 7 }) if count as u64 == expected)
+            ),
+            None => assert!(matches!(result, Err(ProvisionError::Response))),
+        }
+        assert_eq!(state.dns_record, ResourceState::New);
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn provisions_with_one_record_left_and_reprovisions_at_quota() {
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
         configure(),
+        zone_count(json!({"total_count":199})),
         create_dns(),
+        get_token(),
+        Step {
+            result_info: Some(json!({"per_page":100,"total_count":200})),
+            ..lookup_dns(json!([dns(&marker())]))
+        },
+        lookup_tunnel(json!([tunnel()])),
+        configure(),
         get_token(),
     ])
     .await;
@@ -440,6 +502,17 @@ async fn completes_fresh_provisioning_and_persists_resource_ids_before_token_fet
     assert_eq!(state, persisted[3]);
     assert_eq!(result.origin, format!("https://{HOST}"));
     assert_eq!(result.into_connector_token(), CONNECTOR);
+    provider
+        .provision(
+            installation(),
+            HOST,
+            54843,
+            &["/muse/mcp"],
+            &mut state,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
     server.await.unwrap();
 }
 
@@ -453,6 +526,7 @@ async fn reserves_a_hostname_without_publishing_a_peer_route() {
         lookup_tunnel(json!([])),
         create_tunnel(),
         configure().body(json!({"config":{"ingress":[{"service":"http_status:404"}]}})),
+        zone_count(json!({"total_count":199})),
         create_dns(),
         get_token(),
     ])
@@ -489,6 +563,7 @@ async fn publishes_explicit_paths_on_one_tunnel_and_keeps_default_denial() {
             route(r"^/\.well-known/oauth-protected-resource/codex/mcp$"),
             {"service":"http_status:404"}
         ]}})),
+        zone_count(json!({"total_count":199})),
         create_dns(),
         get_token(),
     ])
@@ -538,6 +613,7 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
         lookup_tunnel(json!([])),
         create_tunnel(),
         configure,
+        zone_count(json!({"total_count":199})),
         create_dns(),
         get_token(),
     ])
@@ -609,6 +685,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
             lookup_dns(json!([])),
             lookup_tunnel(json!([tunnel()])),
             configure(),
+            zone_count(json!({"total_count":199})),
             create_dns(),
             get_token(),
             lookup_dns(json!([dns(&marker())])),
@@ -721,6 +798,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         lookup_tunnel(json!([])),
         create_tunnel(),
         configure(&[]),
+        zone_count(json!({"total_count":199})),
         create_dns(),
         get_token(),
     ];
