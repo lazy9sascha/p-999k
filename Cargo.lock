@@ -1191,44 +1191,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "radio999k"
-version = "0.2.5"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "futures-util",
- "hmac",
- "http",
- "http-body-util",
- "httparse",
- "hyper",
- "hyper-util",
- "jsonwebtoken",
- "lettre",
- "libc",
- "plist",
- "reqwest",
- "rmcp",
- "rusqlite",
- "rustls",
- "security-framework",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1409,6 +1371,44 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "radio999k"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures-util",
+ "hmac",
+ "http",
+ "http-body-util",
+ "httparse",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "lettre",
+ "libc",
+ "plist",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "rustls",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "rand"

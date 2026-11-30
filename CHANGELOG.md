@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.0 - 2026-11-30
+
+- Add a fail-closed Cloudflare zone DNS 200-record quota guard before creating new hosted DNS records while keeping existing owned records idempotent.
+- Generalize expiring hosted mailbox Bearer custody (`hosted_mailbox_bearer`) to any validated hosted mailbox with per-mailbox grants and locks while preserving Cue backward compatibility.
+- Support optional custom `mailbox` bindings in `999k a2a-receiver` for multi-endpoint A2A agents with legacy `"a2a"` profile digest compatibility and isolated task state.
+- Modularize `src/local_http.rs`, `src/cloud/cloud_service.rs`, and `src/cloud/lifecycle.rs` into submodules with behavior preserved.
+
 ## 0.2.5 - 2026-11-30
 
 - Ship the CLI and Orca plugin at the same version under one release tag, `v0.2.5`.
