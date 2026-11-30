@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::Read,
-    net::IpAddr,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -40,10 +39,19 @@ pub(crate) struct Options {
 struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mailbox: Option<String>,
-    endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_card_url: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    stream: bool,
     hub_port: u16,
     hub_token_file: PathBuf,
     agent_token_file: Option<PathBuf>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Binding {
@@ -61,6 +69,9 @@ impl Binding {
             mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_binding")?,
         )
         .map_err(|_| "invalid_a2a_binding")?;
+        if binding.endpoint.is_some() == binding.agent_card_url.is_some() {
+            return Err("invalid_a2a_binding");
+        }
         let mailbox = binding.mailbox();
         if !radio999k::grok_wake::valid_id(mailbox)
             || !mailbox
@@ -84,6 +95,7 @@ impl Binding {
 struct Agent {
     client: Client,
     endpoint: Url,
+    stream: bool,
     token: Option<String>,
 }
 
@@ -92,6 +104,8 @@ struct Agent {
 enum Submission {
     Message(AgentMessage),
     Task(Task),
+    #[serde(skip)]
+    Pending(String),
 }
 
 #[derive(Deserialize)]
@@ -179,24 +193,97 @@ impl Task {
     }
 }
 
+fn endpoint_url(raw: &str) -> Result<Url> {
+    let endpoint = Url::parse(raw).map_err(|_| "invalid_a2a_endpoint")?;
+    let loopback = matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"));
+    if !matches!(endpoint.scheme(), "http" | "https")
+        || (endpoint.scheme() == "http" && !loopback)
+        || endpoint.host().is_none()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("invalid_a2a_endpoint_or_credential_path");
+    }
+    Ok(endpoint)
+}
+
+fn request_bytes(
+    mut request: reqwest::blocking::RequestBuilder,
+    token: Option<&str>,
+) -> Result<Vec<u8>> {
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().map_err(|_| "a2a_transport_uncertain")?;
+    if !response.status().is_success() {
+        return Err("a2a_request_rejected");
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "a2a_transport_uncertain")?;
+    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err("a2a_response_too_large");
+    }
+    Ok(bytes)
+}
+
+fn rpc_result<T: DeserializeOwned>(id: u8, bytes: &[u8]) -> Result<T> {
+    let reply = mcp_request::strict_json(bytes).map_err(|_| "invalid_a2a_response")?;
+    if reply["jsonrpc"] != "2.0" || reply["id"] != id || reply.get("error").is_some() {
+        return Err("a2a_request_rejected");
+    }
+    serde_json::from_value(reply["result"].clone()).map_err(|_| "invalid_a2a_response")
+}
+
+fn stream_result(bytes: &[u8]) -> Result<Submission> {
+    let stream = std::str::from_utf8(bytes).map_err(|_| "invalid_a2a_response")?;
+    let mut last = None;
+    let mut frame = String::new();
+    for line in stream.lines().chain(std::iter::once("")) {
+        if line.is_empty() && !frame.is_empty() {
+            let next = rpc_result(1, frame.as_bytes())?;
+            if let Some(previous) = &last {
+                match previous {
+                    Submission::Task(task)
+                        if matches!(
+                            task.status.state,
+                            TaskState::Working | TaskState::Submitted
+                        ) =>
+                    {
+                        if matches!(&next, Submission::Task(next_task) if next_task.id != task.id) {
+                            return Err("a2a_task_id_mismatch");
+                        }
+                    }
+                    _ => return Err("invalid_a2a_response"),
+                }
+            }
+            last = Some(next);
+            frame.clear();
+        } else if let Some(data) = line.strip_prefix("data:") {
+            frame.push_str(data.strip_prefix(' ').unwrap_or(data));
+            frame.push('\n');
+        }
+    }
+    match last.ok_or("invalid_a2a_response")? {
+        Submission::Task(task)
+            if matches!(task.status.state, TaskState::Submitted | TaskState::Working) =>
+        {
+            Ok(Submission::Pending(task.id))
+        }
+        terminal => Ok(terminal),
+    }
+}
+
 impl Agent {
     fn new(binding: &Binding) -> Result<Self> {
-        let endpoint = Url::parse(&binding.endpoint).map_err(|_| "invalid_a2a_endpoint")?;
-        let loopback = endpoint
-            .host_str()
-            .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || (endpoint.scheme() == "http" && !loopback)
-            || endpoint.host().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-            || binding
-                .agent_token_file
-                .as_ref()
-                .is_some_and(|path| !path.is_absolute())
+        if binding
+            .agent_token_file
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
         {
             return Err("invalid_a2a_endpoint_or_credential_path");
         }
@@ -213,50 +300,59 @@ impl Agent {
             .map(crate::stdio_mcp::bearer)
             .transpose()
             .map_err(|_| "a2a_credential_unavailable")?;
+        let endpoint = match (&binding.endpoint, &binding.agent_card_url) {
+            (Some(endpoint), None) => endpoint_url(endpoint)?,
+            (None, Some(card)) => {
+                let card = endpoint_url(card)?;
+                let bytes = request_bytes(client.get(card.clone()), token.as_deref())?;
+                let value =
+                    mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_agent_card")?;
+                let url = endpoint_url(value["url"].as_str().ok_or("invalid_a2a_agent_card")?)?;
+                if token.is_some() && url.origin() != card.origin() {
+                    return Err("a2a_credential_origin_mismatch");
+                }
+                url
+            }
+            _ => return Err("invalid_a2a_binding"),
+        };
         Ok(Self {
             client,
             endpoint,
             token,
+            stream: binding.stream,
         })
     }
 
-    fn rpc<T: DeserializeOwned>(&self, id: u8, method: &str, params: Value) -> Result<T> {
-        let mut request = self
-            .client
+    fn request(&self, id: u8, method: &str, params: Value) -> reqwest::blocking::RequestBuilder {
+        self.client
             .post(self.endpoint.clone())
             .header("A2A-Version", "1.0")
-            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}));
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
-        let response = request.send().map_err(|_| "a2a_transport_uncertain")?;
-        if !response.status().is_success() {
-            return Err("a2a_request_rejected");
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "a2a_transport_uncertain")?;
-        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err("a2a_response_too_large");
-        }
-        let reply = mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_response")?;
-        if reply["jsonrpc"] != "2.0" || reply["id"] != id || reply.get("error").is_some() {
-            return Err("a2a_request_rejected");
-        }
-        serde_json::from_value(reply["result"].clone()).map_err(|_| "invalid_a2a_response")
+            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
     }
 
     fn send(&self, message_id: &str, body: &str) -> Result<Submission> {
-        self.rpc(1, "SendMessage", json!({
+        let params = json!({
             "message":{"messageId":message_id,"role":"ROLE_USER","parts":[{"text":body}]},
             "configuration":{"returnImmediately":true,"historyLength":0,"acceptedOutputModes":["text/plain"]}
-        }))
+        });
+        let request = if self.stream {
+            self.request(1, "message/stream", params)
+                .header("Accept", "text/event-stream")
+        } else {
+            self.request(1, "SendMessage", params)
+        };
+        let bytes = request_bytes(request, self.token.as_deref())?;
+        if self.stream {
+            stream_result(&bytes)
+        } else {
+            rpc_result(1, &bytes)
+        }
     }
 
     fn get_task(&self, id: &str) -> Result<Task> {
-        let task: Task = self.rpc(2, "GetTask", json!({"id":id,"historyLength":0}))?;
+        let method = if self.stream { "tasks/get" } else { "GetTask" };
+        let request = self.request(2, method, json!({"id":id,"historyLength":0}));
+        let task: Task = rpc_result(2, &request_bytes(request, self.token.as_deref())?)?;
         if task.id != id {
             return Err("a2a_task_id_mismatch");
         }
@@ -342,19 +438,25 @@ impl<'a> Receiver<'a> {
                 payload_digest: digest(&message.envelope.body)?,
             })?;
             self.renew(&delivery)?;
-            match agent.send(&record.input_id, &message.envelope.body)? {
+            let (id, task) = match agent.send(&record.input_id, &message.envelope.body)? {
                 Submission::Message(reply) => {
                     self.complete(&delivery, Some(reply.answer()?), false)?;
                     return Ok(true);
                 }
-                Submission::Task(task) => {
-                    record.admission_id = Some(task.id.clone());
-                    record.stage = "admitted".into();
-                    self.call::<Record>(Action::Update {
-                        receipt: delivery.receipt.clone(),
-                        record: Box::new(record),
-                    })?;
-                    task
+                Submission::Task(task) => (task.id.clone(), Some(task)),
+                Submission::Pending(id) => (id, None),
+            };
+            record.admission_id = Some(id.clone());
+            record.stage = "admitted".into();
+            self.call::<Record>(Action::Update {
+                receipt: delivery.receipt.clone(),
+                record: Box::new(record),
+            })?;
+            match task {
+                Some(task) => task,
+                None => {
+                    self.renew(&delivery)?;
+                    agent.get_task(&id)?
                 }
             }
         } else {
@@ -476,6 +578,335 @@ mod tests {
             receiver_api::execute(&self.db, &self.registry, "test-worker", request, || Ok(()))
                 .map_err(|_| "receiver_rejected")
         }
+    }
+
+    struct MockReply {
+        route: &'static str,
+        method: Option<&'static str>,
+        status: &'static str,
+        body: String,
+    }
+
+    fn mock_agent(
+        replies: impl FnOnce(&str) -> Vec<MockReply>,
+        authenticated: bool,
+    ) -> (String, thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let replies = replies(&base);
+        let server = thread::spawn(move || {
+            for reply in replies {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+                }
+                assert_eq!(headers.lines().next(), Some(reply.route));
+                let headers = headers.to_ascii_lowercase();
+                assert_eq!(
+                    headers.contains("authorization: bearer synthetic-token\r\n"),
+                    authenticated
+                );
+                if let Some(method) = reply.method {
+                    let length = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let rpc: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(rpc["method"], method);
+                    if method == "message/stream" {
+                        assert!(headers.contains("accept: text/event-stream\r\n"));
+                    } else if method == "tasks/get" {
+                        assert_eq!(rpc["params"]["id"], "fixture-task");
+                    }
+                }
+                let mime = if reply.method == Some("message/stream") {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                write!(reader.get_mut(), "HTTP/1.1 {}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.status,reply.body.len(),reply.body).unwrap();
+            }
+        });
+        (base, server)
+    }
+
+    fn rpc_reply(id: u8, result: Value) -> String {
+        json!({"jsonrpc":"2.0","id":id,"result":result}).to_string()
+    }
+
+    fn card(body: String) -> MockReply {
+        MockReply {
+            route: "GET /card HTTP/1.1",
+            method: None,
+            status: "200 OK",
+            body,
+        }
+    }
+
+    fn post(method: &'static str, body: String) -> MockReply {
+        MockReply {
+            route: "POST /rpc HTTP/1.1",
+            method: Some(method),
+            status: "200 OK",
+            body,
+        }
+    }
+
+    #[test]
+    fn card_discovers_authenticated_agent() {
+        let (base, server) = mock_agent(
+            |base| {
+                vec![
+                    card(json!({"url":format!("{base}/rpc")}).to_string()),
+                    post(
+                        "SendMessage",
+                        rpc_reply(
+                            1,
+                            json!({"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}),
+                        ),
+                    ),
+                ]
+            },
+            true,
+        );
+        let home = private_home();
+        let token = home.path().join("agent-token");
+        replace_private(&token, b"synthetic-token").unwrap();
+        let mut config = binding(None).unwrap();
+        config.endpoint = None;
+        config.agent_card_url = Some(format!("{base}/card"));
+        config.agent_token_file = Some(token);
+        let agent = Agent::new(&config).unwrap();
+        let Submission::Message(message) = agent.send("fixture", "question").unwrap() else {
+            panic!("expected message")
+        };
+        assert_eq!(message.answer(), Ok("ok".into()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn card_validates_both_urls() {
+        let mut config = binding(None).unwrap();
+        config.endpoint = None;
+        let invalid = "http://192.0.2.1";
+        config.agent_card_url = Some(invalid.into());
+        assert_eq!(
+            Agent::new(&config).err(),
+            Some("invalid_a2a_endpoint_or_credential_path")
+        );
+        for (body, error) in [
+            (
+                json!({"url":invalid}),
+                "invalid_a2a_endpoint_or_credential_path",
+            ),
+            (json!({}), "invalid_a2a_agent_card"),
+        ] {
+            let (base, server) = mock_agent(|_| vec![card(body.to_string())], false);
+            config.agent_card_url = Some(format!("{base}/card"));
+            assert_eq!(Agent::new(&config).err(), Some(error));
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn authenticated_card_keeps_bearer_on_configured_origin() {
+        let (base, server) = mock_agent(
+            |_| {
+                vec![card(
+                    json!({"url":"https://example.invalid/rpc"}).to_string(),
+                )]
+            },
+            true,
+        );
+        let home = private_home();
+        let token = home.path().join("agent-token");
+        replace_private(&token, b"synthetic-token").unwrap();
+        let mut config = binding(None).unwrap();
+        config.agent_token_file = Some(token);
+        config.endpoint = None;
+        config.agent_card_url = Some(format!("{base}/card"));
+        assert_eq!(
+            Agent::new(&config).err(),
+            Some("a2a_credential_origin_mismatch")
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn plaintext_endpoint_requires_exact_loopback_address() {
+        for allowed in ["http://127.0.0.1/rpc", "http://[::1]/rpc"] {
+            assert!(endpoint_url(allowed).is_ok());
+        }
+        for rejected in ["http://localhost/rpc", "http://127.0.0.2/rpc"] {
+            assert!(endpoint_url(rejected).is_err());
+        }
+    }
+
+    #[test]
+    fn binding_requires_one_endpoint_source() {
+        let home = private_home();
+        let path = home.path().join("binding");
+        let mut config = binding(None).unwrap();
+        config.agent_card_url = config.endpoint.clone();
+        for both in [true, false] {
+            if !both {
+                config.agent_card_url = None;
+                config.endpoint = None;
+            }
+            replace_private(&path, &serde_json::to_vec(&config).unwrap()).unwrap();
+            assert_eq!(Binding::read(&path).err(), Some("invalid_a2a_binding"));
+        }
+    }
+
+    #[test]
+    fn stream_completes_or_recovers_admitted_task() {
+        let task = |state| json!({"id":"fixture-task","status":{"state":state}});
+        let working = format!(
+            ": heartbeat\r\ndata: {}\r\n\r\n",
+            rpc_reply(1, json!({"task":task("TASK_STATE_WORKING")}))
+        );
+        let mut completed = task("TASK_STATE_COMPLETED");
+        completed["artifacts"] = json!([{"parts":[{"text":"fixture answer"}]}]);
+        for recover in [false, true] {
+            let (base, server) = mock_agent(
+                |_| {
+                    if recover {
+                        let mut failure = post("tasks/get", String::new());
+                        failure.status = "503 Unavailable";
+                        vec![
+                            post("message/stream", working.clone()),
+                            failure,
+                            post("tasks/get", rpc_reply(2, completed.clone())),
+                        ]
+                    } else {
+                        let frame =
+                            rpc_reply(1, json!({"task":completed})).replacen(',', ",\ndata:", 1);
+                        vec![post(
+                            "message/stream",
+                            format!("{working}data: {frame}\n\n"),
+                        )]
+                    }
+                },
+                false,
+            );
+            let home = private_home();
+            let hub = LocalHub {
+                db: home.path().join("queue"),
+                registry: home.path().join("registration"),
+            };
+            replace_private(&hub.registry,br#"{"peer":{"mailbox":"peer","revoked":false},"a2a":{"mailbox":"a2a","revoked":false}}"#).unwrap();
+            replace_private(&hub.db, b"").unwrap();
+            let mut queue = Queue::open(&hub.db).unwrap();
+            let id = queue
+                .send(Envelope {
+                    sender: "peer".into(),
+                    recipient: "a2a".into(),
+                    body: "question".into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: None,
+                })
+                .unwrap()
+                .message
+                .id;
+            let mut config = binding(None).unwrap();
+            config.endpoint = Some(format!("{base}/rpc"));
+            config.stream = true;
+            let agent = Agent::new(&config).unwrap();
+            let receiver = Receiver::new(&hub, &config).unwrap();
+            if recover {
+                assert_eq!(receiver.process(&agent), Err("a2a_request_rejected"));
+                rusqlite::Connection::open(&hub.db)
+                    .unwrap()
+                    .execute("UPDATE messages SET lease_until_ms=0 WHERE id=?1", [&id])
+                    .unwrap();
+            }
+            assert_eq!(
+                Receiver::new(&hub, &config).unwrap().process(&agent),
+                Ok(true)
+            );
+            let trace = Queue::trace_message(&hub.db, &id).unwrap().unwrap();
+            assert!(trace.acknowledged_at_ms.is_some());
+            assert_eq!(trace.linked_replies.len(), 1);
+            let reply = queue
+                .receive("peer", Duration::from_secs(1))
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.message.envelope.in_reply_to.as_ref(), Some(&id));
+            assert_eq!(reply.message.envelope.body, "fixture answer");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn stream_handles_agent_messages_and_rejects_invalid_events() {
+        let frame = rpc_reply(
+            1,
+            json!({"message":{"role":"ROLE_AGENT","parts":[{"text":"answer"}]}}),
+        );
+        let Submission::Message(reply) =
+            stream_result(format!("data: {frame}").as_bytes()).unwrap()
+        else {
+            panic!("expected agent message")
+        };
+        assert_eq!(reply.answer(), Ok("answer".into()));
+        assert_eq!(
+            stream_result(b"data: {").err(),
+            Some("invalid_a2a_response")
+        );
+        let tasks: String = ["one", "two"]
+            .map(|id| {
+                format!(
+                    "data: {}\n\n",
+                    rpc_reply(
+                        1,
+                        json!({"task":{"id":id,"status":{"state":"TASK_STATE_WORKING"}}})
+                    )
+                )
+            })
+            .concat();
+        assert_eq!(
+            stream_result(tasks.as_bytes()).err(),
+            Some("a2a_task_id_mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_stream_and_error_frames() {
+        let (base, server) = mock_agent(
+            |_| {
+                vec![post(
+                    "message/stream",
+                    ":".repeat(MAX_RESPONSE_BYTES as usize + 1),
+                )]
+            },
+            false,
+        );
+        let mut config = binding(None).unwrap();
+        config.stream = true;
+        config.endpoint = Some(format!("{base}/rpc"));
+        assert_eq!(
+            Agent::new(&config)
+                .unwrap()
+                .send("fixture", "question")
+                .err(),
+            Some("a2a_response_too_large")
+        );
+        server.join().unwrap();
+        assert_eq!(
+            stream_result(br#"data: {"jsonrpc":"2.0","id":1,"error":{}}"#).err(),
+            Some("a2a_request_rejected")
+        );
     }
 
     #[test]
