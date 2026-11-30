@@ -64,6 +64,12 @@ Use a Bearer token for a profile or API that already allows the operation.
 | `reply` to an unclaimed request | Call `p-999k_reply` on the recipient's MCP profile with `message_id` and `body`. It stores the linked reply and ACKs the original in one transaction. |
 | `reply --receipt` for a leased request | Keep the worker's authenticated [`/receiver` completion path](#local-codex-receiver). `p-999k_reply` does not accept a receipt or replace leased completion. |
 
+### Hosted registration preflight
+
+`999k-registration preflight --home <home>` checks the registration service home and its `settings.json` file. This read-only check prints a redacted report. For a valid `enrollments.sqlite3` database in rollback journal mode, the report includes total, active, pending, and revoked enrollment counts.
+
+Before creating a Cloudflare DNS record, the registration service checks the zone record count. If the count is unavailable or reaches the default limit of 200 (`DEFAULT_MAX_DNS_RECORDS`), the service refuses to create the record. It reuses a matching record it already owns, even at the limit.
+
 ## Orca setup commands
 
 Use these commands from a local Orca terminal. If your CLI has no bundled
@@ -486,12 +492,7 @@ endpoint with no authentication or with a Bearer token you provide. Choose
 an agent that completes from one text request with either a text message or
 a task that returns text.
 
-Build `999k` from the `main` branch. In the repository root, run:
-
-```sh
-cargo build --locked --release --bin 999k &&
-	export PATH="$PWD/target/release:$PATH"
-```
+Install the [0.3.0 CLI](quickstart.md#1-install-the-cli).
 
 1. Register `a2a` and the Orca sender in the hub registration. Add `a2a` to
    the sender's `send_to` list.
@@ -788,7 +789,7 @@ For a new managed home on macOS, add `--stdio-socket` to its first managed apply
 999k init cue --apply --stdio-socket --home <private-hub-home>
 ```
 
-The setting stays with that home. To enable the socket on an existing managed home, use its installed executable path, the same home, and the name of an already-active profile. Run `init <active-profile> --apply --stdio-socket --home <existing-home>`. This migration uses the existing queue and does not create a second hub. It restarts the managed hub once; if activation fails, the previous configuration remains in place. This command does not start hosted registration. If you later enable
+The setting stays with that home. To enable the socket on an existing managed home, use its installed executable path, the same home, and the name of an already-active profile. Run `init <active-profile> --apply --stdio-socket --home <existing-home>`. This migration uses the existing queue and does not create a second hub. It restarts the managed hub once. If activation fails, the hub keeps its previous configuration. This command does not start hosted registration. If you later enable
 hosted Unix access, the same managed hub can serve both sockets. They are separate
 endpoints with the same existing mailbox policies.
 

@@ -28,7 +28,8 @@ Open the [0.3.0 downloads](https://github.com/lazy9sascha/p-999k/releases/tag/v0
 | Linux x86-64 | `999k-0.3.0-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux ARM64 | `999k-0.3.0-aarch64-unknown-linux-gnu.tar.gz` |
 
-From that directory, run:
+For an existing CLI, follow the [upgrade steps](#upgrade-an-existing-installation).
+For a new installation, run this command from the download directory.
 
 ```sh
 sh ./install.sh
@@ -57,6 +58,17 @@ export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
 
 If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.
+### Upgrade an existing installation
+
+If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
+For the default installation, run the 0.3.0 installer from its download directory.
+
+```sh
+sh ./install.sh --upgrade
+```
+
+The installer backs up each binary it replaces and restores the backups if the upgrade fails.
+
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store. See the [installer notes](../packaging/README.md).
 
 ## Local MCP on macOS

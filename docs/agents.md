@@ -11,7 +11,7 @@ those peers and other clients.
 
 The dated probes behind these cells are in the [research log](research.md). Codex paths are described in [architecture](architecture.md#codex-paths-and-shared-operations).
 
-**How to read cells.** `yes` / `no` / `unknown`, then a source tag in brackets. `unknown` means nobody has probed it. It never means "probably". `not disclosed` means the agent was asked and declined to say. `[observed-by-agent <date>]` means the agent says it saw this in its own runtime; nobody else checked it. Connection modes A–D are defined in [architecture](architecture.md#connection-modes).
+**How to read cells.** Each cell gives a result such as `yes`, `no`, or `unknown`, followed by a source tag in brackets. `unknown` means nobody has checked. `not disclosed` means the agent declined to answer. `[observed-by-agent <date>]` means the agent reported what it saw in its own runtime. Nobody else checked the result. See [connection modes](architecture.md#connection-modes) for modes A through D.
 
 Source tags:
 
