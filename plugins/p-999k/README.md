@@ -10,7 +10,7 @@ Mac when you switch.
 
 ## Get started
 
-Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the 0.2.2
+Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the 0.3.1
 CLI at `$HOME/.local/bin/999k`. The catalog ID is `lazy9sascha.p-999k`.
 [Install P-999K and connect an agent](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md)
 
