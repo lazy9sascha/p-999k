@@ -1,22 +1,38 @@
 # P-999K
 
-Connect the agents you use outside the terminal to Orca. Ask Dot,
-Muse, GrokBot, Cue, or Instinct from your project chat. Each answer
-returns there, linked to its request.
+**Not an API key. A local SQLite mailbox in Orca into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and your A2A 1.0 agents.**
 
-P-999K is experimental. P-999K resets its hosted tunnel addresses every 5 days.
-Use your own HTTPS domain for a stable address. The hub and queue stay on your
-Mac when you switch.
+Your coding agent drops a request and the agent in its own app answers on its
+own clock. Each reply is stored with the original ask in SQLite on your Mac
+with atomic reply and ACK, so a slow answer or a restart neither drops it nor
+sends it twice.
+
+- [Watch the Orca demo](https://lazy9sascha.github.io/p-999k/)
+- [Install guide and first reply](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md)
+- [Source code (MIT)](https://github.com/lazy9sascha/p-999k)
+
+## Why these permissions are requested
+
+P-999K runs as a local setup panel in Orca. It requests two permissions:
+
+- `workspace:read` checks that you are in a local workspace before starting setup.
+- `terminal:send` opens a local terminal in that workspace to run `999k init --orca` for the peer you select.
+
+Your queue, mailbox policies, and Bearer tokens stay on your Mac. P-999K does
+not upload your code or queue to a third-party broker.
 
 ## Get started
 
-Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the 0.3.1
+Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the 0.3.2
 CLI at `$HOME/.local/bin/999k`. The catalog ID is `lazy9sascha.p-999k`.
-[Install P-999K and connect an agent](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md)
 
-Orca asks you to approve the plugin's permissions. The plugin uses
-`workspace:read` to find your workspace and `terminal:send` to open a
-terminal and run setup. Open **P-999K → Initial setup** in a local workspace.
+1. Install the 0.3.2 CLI ([install steps](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin)).
+2. Install and enable **P-999K** in Orca **Settings → Plugins**.
+3. Open **P-999K → Initial setup** in a local workspace and choose a peer.
+
+P-999K is experimental. Opt-in hosted tunnel addresses reset every 5 days.
+Use your own HTTPS domain for a stable address. Your hub and queue stay on your
+Mac when you switch.
 
 ## Manage the plugin
 

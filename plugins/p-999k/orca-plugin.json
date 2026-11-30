@@ -2,10 +2,22 @@
   "manifestVersion": 2,
   "id": "p-999k",
   "name": "P-999K",
-  "version": "0.3.1",
-  "description": "Connect the agents you use outside the terminal to Orca. Ask Dot, Muse, GrokBot, Cue, or Instinct and get replies in your project chat.",
+  "version": "0.3.2",
+  "description": "Not an API key. A local SQLite mailbox into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and A2A 1.0 agents, with atomic reply and ACK.",
   "author": { "name": "999K" },
   "license": "MIT",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.jpg",
+    "alt": "P-999K field radio illustration with local MCP and A2A mailbox peer badges"
+  },
+  "screenshots": [
+    {
+      "path": "images/screenshot-chat.png",
+      "alt": "Orca project chat showing a peer reply linked to the original question",
+      "caption": "Ask an external peer from an Orca project chat and get a linked reply back"
+    }
+  ],
   "engines": { "orca": ">=1.4.268" },
   "execution": "trusted-worker",
   "main": "worker.ts",
