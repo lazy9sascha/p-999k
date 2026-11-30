@@ -550,7 +550,7 @@ impl Registry {
 
         let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts a 32-byte key");
         mac.update(b"999k-email-throttle-v1\0");
-        mac.update(email.as_bytes());
+        mac.update(crate::hosted_email::canonical_email_for_quota(email).as_bytes());
         let email_digest = mac.finalize().into_bytes();
         let active: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM browser_attempts
@@ -704,7 +704,7 @@ impl Registry {
             .handoff_url_secret(id, proof, now)?
             .ok_or(RegistryError::NotFound)?;
         let key = [42; 32];
-        let email = format!("fixture+{id}@example.test");
+        let email = format!("fixture-{id}@example.test");
         let attempt = self.start_handoff_attempt(id, &handoff, &email, &key, now)?;
         self.mark_email_sent(attempt.id, id, now)?;
         self.verify_email_code(
@@ -1203,6 +1203,21 @@ mod tests {
             id,
             registry.verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, now, capacity),
         )
+    }
+
+    #[test]
+    fn hosted_registration_denies_an_active_address_through_an_alias() {
+        for (first, second) in [
+            ("alice@gmail.com", "a.l.i.c.e+1@gmail.com"),
+            ("Alice+otp@googlemail.com", "alice@gmail.com"),
+            ("bob+work@company.org", "bob@company.org"),
+        ] {
+            let home = private_home();
+            let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+            verify_address(&mut registry, first, 0, 2).1.unwrap();
+            let (_, denied) = verify_address(&mut registry, second, 1, 2);
+            assert_eq!(denied.err(), Some(RegistryError::ActiveAddress));
+        }
     }
 
     #[test]

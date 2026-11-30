@@ -393,6 +393,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "disposable-emails"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50e1765f1dff36a0c3c939af6e10528427ad7e497a3d2611328ea6ebea9b62ae"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1380,6 +1386,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "disposable-emails",
  "futures-util",
  "hmac",
  "http",
