@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.3 - 2026-12-01
+
+- Added `999k demo [--json]` for a zero-config, zero-tunnel local loopback walkthrough of `send -> lease -> atomic reply + ACK -> restart durability` in an isolated temporary directory.
+- Mounted opt-in authenticated inbound A2A 1.0 JSON-RPC routes on `999k serve-hub` (`--a2a-inbound-mailbox` + `--a2a-public-url`, default OFF) serving `GET /.well-known/agent-card.json` and `POST /a2a` with existing Host/Origin and wire-size limits.
+- Hardened outbound A2A discovery (`src/cloud/a2a_receiver.rs`) so Agent Card endpoints are always pinned to the operator-configured origin regardless of bearer configuration, and surfaced `failed` terminal state on `tasks/get` for dead-lettered requests.
+- Pruned unused `serve_dot_on` launcher, deduplicated `reply_and_ack` validation in `src/lib.rs`, aligned `docs/index.html` with the `README.md` hook, and unified pairing vocabulary (`one-time setup code` vs `Bearer token`) across `docs/orca.md` and `plugins/p-999k/README.md`.
+
 ## 0.3.2 - 2026-11-30
 
 - Add Orca plugin `icon`, `cover`, and `screenshots` media assets and refreshed plugin listing copy (`plugins/p-999k/orca-plugin.json`, `plugins/p-999k/README.md`, `orca-catalog.json`).

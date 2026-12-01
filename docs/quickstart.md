@@ -20,13 +20,13 @@ If an existing connector has an older tool list,
 
 ## 1. Install the CLI
 
-Open the [0.3.2 downloads](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.2). Download `install.sh` and the native archive for your computer into the same empty directory.
+Open the [0.3.3 downloads](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.3). Download `install.sh` and the native archive for your computer into the same empty directory.
 
 | Computer | Native archive |
 | --- | --- |
-| Apple Silicon Mac | `999k-0.3.2-aarch64-apple-darwin.tar.gz` |
-| Linux x86-64 | `999k-0.3.2-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 | `999k-0.3.2-aarch64-unknown-linux-gnu.tar.gz` |
+| Apple Silicon Mac | `999k-0.3.3-aarch64-apple-darwin.tar.gz` |
+| Linux x86-64 | `999k-0.3.3-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 | `999k-0.3.3-aarch64-unknown-linux-gnu.tar.gz` |
 
 For an existing CLI, follow the [upgrade steps](#upgrade-an-existing-installation).
 For a new installation, run this command from the download directory.
@@ -40,7 +40,7 @@ The installer verifies the archive and installs `999k` and `999k-dot-resolve` in
 If an archive is not available for your machine, build this checkout with stable Rust and 2024 edition support. Use a new directory so the source build does not replace an existing installation.
 
 ```sh
-source_bin="$HOME/.local/libexec/999k/0.3.2/bin"
+source_bin="$HOME/.local/libexec/999k/0.3.3/bin"
 cargo build --locked --release --bin 999k --bin 999k-dot-resolve &&
 mkdir -p "$(dirname "$source_bin")" &&
 mkdir -m 700 "$source_bin" &&
@@ -57,14 +57,14 @@ export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
 "$RADIO999K_BIN" demo
 ```
 
-The 0.3.2 download predates the demo. To run it before the next release, use the source build above. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
+The 0.3.3 download predates the demo. To run it before the next release, use the source build above. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
 
 If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
-For the default installation, run the 0.3.2 installer from its download directory.
+For the default installation, run the 0.3.3 installer from its download directory.
 
 ```sh
 sh ./install.sh --upgrade
@@ -186,7 +186,7 @@ You need Python 3 for this optional test. It does not require Rust or a source c
 Use the smoke script from the tag you installed.
 
 ```sh
-version=0.3.2
+version=0.3.3
 curl -q --proto '=https' -fLsS -o 999k-smoke.sh \
 	"https://raw.githubusercontent.com/lazy9sascha/p-999k/v$version/scripts/smoke-release.sh" &&
 sh ./999k-smoke.sh --installed "$(dirname "$RADIO999K_BIN")" "$version"
