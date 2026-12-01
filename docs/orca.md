@@ -65,9 +65,9 @@ The installer backs up each binary it replaces and restores the backups if the u
    - For pairing, wait for **authenticated MCP route ready**. Copy the setup
      message from the panel or terminal into the peer's existing conversation.
      When the peer opens its private setup, choose **Get a setup code** in
-     Orca. Enter the address and code from the terminal in the app's
+     Orca. Enter the address and one-time setup code from the terminal in the app's
      private fields. If the app asks for a Bearer token,
-     [redeem the code privately](tunnels.md#offer-and-redeem)
+     [redeem the one-time setup code privately](tunnels.md#offer-and-redeem)
      and use the app's secure credential field.
    - For direct Dot, wait for **OAuth discovery ready**. Add the protected
      URL as a private MCP app in ChatGPT. Before you approve OAuth, read the

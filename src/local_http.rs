@@ -34,6 +34,7 @@ mod muse;
 mod tests;
 use muse::{MuseState, dispatch_muse, send_registered};
 pub use muse::{check_muse, prepare_muse};
+pub(crate) mod demo;
 mod transport;
 #[cfg(test)]
 use std::io::Read;

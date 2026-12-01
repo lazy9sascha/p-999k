@@ -1,12 +1,14 @@
 # P-999K
 
-**Not an API key. A local mailbox in Orca into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and your A2A agents.**
+**Not an API key. Keep the logged-in agents you already run and reach them from your Orca project chat.**
 
 Your coding agent drops a request and the agent in its own app answers on its
 own clock. Ask Muse to turn a rollout plan into a checklist and GrokBot to
 challenge the rollback steps. Each reply is stored with the original ask in
 SQLite on your Mac, so a slow answer or a restart neither drops it nor sends
 it twice.
+
+Try `999k demo` after installing the CLI. It sends a local question and checks that its reply survives a restart. No account or tunnel is required.
 
 [Watch the Orca demo](https://lazy9sascha.github.io/p-999k/) · [Install from Orca Community](docs/orca.md) · [Try a prompt and check the reply](docs/orca.md#verify-the-first-reply)
 

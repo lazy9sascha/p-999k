@@ -30,6 +30,8 @@ CLI at `$HOME/.local/bin/999k`. The catalog ID is `lazy9sascha.p-999k`.
 2. Install and enable **P-999K** in Orca **Settings → Plugins**.
 3. Open **P-999K → Initial setup** in a local workspace and choose a peer.
 
+For pairing, enter the one-time setup code in the peer’s private setup. If the app requires a stored mailbox credential, redeem the one-time setup code and save the resulting Bearer token in its secure credential field.
+
 P-999K is experimental. Opt-in hosted tunnel addresses reset every 5 days.
 Use your own HTTPS domain for a stable address. Your hub and queue stay on your
 Mac when you switch.

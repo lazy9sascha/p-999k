@@ -128,6 +128,11 @@ struct ServeHubOptions {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Try a private local mailbox exchange without setup.
+    Demo {
+        #[arg(long)]
+        json: bool,
+    },
     /// Forward queued text to one configured A2A 1.0 agent.
     A2aReceiver(a2a_receiver::Options),
     /// Supervise the hub until stopped.
@@ -477,6 +482,7 @@ enum HostedCueBearerAction {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match &cli.command {
+        Command::Demo { json } => local_http::demo::run(*json),
         Command::A2aReceiver(options) => a2a_receiver::run(options).map_err(Into::into),
         Command::Pair(action) => pairing_cli::run(action).map_err(Into::into),
         Command::Credentials(options) => {

@@ -54,7 +54,10 @@ After either install:
 export RADIO999K_BIN="${RADIO999K_BIN:-$HOME/.local/bin/999k}"
 export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
 "$RADIO999K_BIN" --version
+"$RADIO999K_BIN" demo
 ```
+
+The 0.3.2 download predates the demo. To run it before the next release, use the source build above. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
 
 If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.

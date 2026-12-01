@@ -82,11 +82,13 @@
     <img class="mark" src="assets/999k-field-radio-ink.png" width="160" alt="A worn 999K field radio with a bent antenna">
     <div>
       <p class="name">P-999K</p>
-      <h1>Ask Dot (ChatGPT), Muse, GrokBot, Cue, or Instinct (Messages) from your Orca project chat.</h1>
+      <h1>Not an API key. Keep the logged-in agents you already run.</h1>
     </div>
   </header>
 
-  <p class="lede">Each agent works in its own app. P-999K brings each answer back to your project chat and links it to its question. If the first wait ends early, the relay can check the original request again.</p>
+  <p class="lede">Ask Dot, Muse or another connected agent from your Orca project chat. Each agent works in its own app. P-999K brings each answer back to your project chat and links it to its question. If the first wait ends early, the relay can check the original request again.</p>
+
+  <p>After installing the CLI, run <code>999k demo</code> to try a private local exchange. No tunnel or account required.</p>
 
   <section aria-label="Demo">
     <figure class="recording">
@@ -109,7 +111,7 @@
       <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#orca-setup-commands">Setup commands</a></li>
       <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/quickstart.md">Standalone quickstart</a></li>
     </ul>
-    <p>Use an Apple Silicon Mac with Orca 1.4.268 or later. P-999K is experimental. The registrar can revoke hosted tunnel addresses on a five-day schedule. Your queue stays on your Mac. For a stable address, <a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#switch-to-your-own-domain">use the same hub with your own HTTPS domain</a>.</p>
+    <p>Use an Apple Silicon Mac with Orca 1.4.268 or later. P-999K is experimental. If you opt into hosted setup, the registrar can revoke your tunnel address on a five-day schedule. Your queue stays on your Mac. For a stable address, <a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#switch-to-your-own-domain">use the same hub with your own HTTPS domain</a>.</p>
   </section>
 
   <section aria-labelledby="workflow-title">
@@ -124,7 +126,7 @@
 
   <section aria-labelledby="a2a-title">
     <h2 id="a2a-title">Connect an A2A agent</h2>
-    <p>Build <code>999k</code> from <code>main</code> to try the experimental Agent-to-Agent adapter. Use one A2A 1.0 JSON-RPC endpoint that can return a final text answer from one request. Handle any follow-up input or sign-in at the agent.</p>
+    <p>The release CLI includes the experimental Agent-to-Agent adapter. Use one A2A 1.0 JSON-RPC endpoint that can return a final text answer from one request. Handle any follow-up input or sign-in at the agent.</p>
     <p><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#a2a-receiver">Configure the A2A receiver</a></p>
   </section>
   <script>
