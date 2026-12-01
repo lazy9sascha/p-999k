@@ -481,6 +481,16 @@ Saved uncertain work requires reconciliation. It does not automatically submit t
 Reconciliation saves its history cursor between passes and restarts. Older work cannot fall permanently outside a fixed history window.
 The command does not install a background service. Synthetic receiver fixtures do not establish native or Cloud acceptance.
 
+## Inbound A2A on the loopback hub
+
+To accept text tasks, run `999k serve-hub` with `--auth-policy PATH`,
+`--a2a-inbound-mailbox MAILBOX` and `--a2a-public-url https://agent.example.com/a2a`.
+The two A2A flags enable the public Agent Card at `GET /.well-known/agent-card.json`
+and the Bearer-authenticated JSON-RPC endpoint at `POST /a2a`. Both routes are
+off by default. Grant the caller mailbox access, send permission for the target,
+and read permission to poll. Polling with `tasks/get` returns `failed` when the
+request reaches the dead-letter queue without a reply.
+
 ## A2A receiver
 
 The foreground receiver forwards queued text from a mailbox to one
@@ -505,6 +515,9 @@ Install the [0.3.0 CLI](quickstart.md#1-install-the-cli).
    a distinct mailbox, grant the permissions above for that name, and run a
    receiver with its own binding file. The hub keeps their task records separate.
    Use HTTPS for remote endpoints. Local tests can use an HTTP loopback IP.
+   With `agent_card_url`, the advertised endpoint must use the card's scheme, host and port.
+   Discovery rejects private network addresses. Local tests can explicitly configure
+   a card on `127.0.0.1` or `[::1]`.
 
    ```json
    {

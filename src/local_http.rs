@@ -347,6 +347,7 @@ impl ReceiverProfile {
     }
 }
 enum RouteHandler {
+    A2a(Arc<a2a_inbound::InboundConfig>),
     Disabled,
     Generic(Arc<PathBuf>),
     Muse(Arc<MuseState>),
@@ -726,6 +727,14 @@ fn dispatch_hub_request(
         None => None,
     };
     let result = match &route.handler {
+        RouteHandler::A2a(config) => {
+            let (status, value) = if input.path == a2a_inbound::CARD_PATH {
+                (200, a2a_inbound::agent_card(config))
+            } else {
+                a2a_inbound::handle(config, &input.authorization, body)
+            };
+            return (Ok(Some(value)), status).into();
+        }
         RouteHandler::Disabled => Err((404, "profile_disabled")),
         RouteHandler::Generic(policy) => {
             return dispatch_generic_hub(
@@ -879,6 +888,7 @@ fn handle_hub_routes(
 }
 
 enum HubMode {
+    A2a(String, String),
     Explicit,
     Managed,
 }
@@ -888,6 +898,7 @@ enum HubMode {
     reason = "Keep the existing hub entry point and explicit socket configuration"
 )]
 pub fn serve_hub(
+    inbound: Option<(String, String)>,
     db: PathBuf,
     generic_policy: Option<PathBuf>,
     bindings: Vec<Binding>,
@@ -903,7 +914,13 @@ pub fn serve_hub(
         bindings,
         local_profiles,
         manifest_fingerprint,
-        (port, seconds, HubMode::Explicit),
+        (
+            port,
+            seconds,
+            inbound.map_or(HubMode::Explicit, |(mailbox, url)| {
+                HubMode::A2a(mailbox, url)
+            }),
+        ),
         local_stdio,
         None,
         None,
@@ -926,34 +943,6 @@ pub(crate) fn serve_managed_hub(
         (port, None, HubMode::Managed),
         local_stdio,
         None,
-        None,
-    )
-}
-
-#[cfg(any(target_os = "macos", test))]
-// NOTE: canonical Dot/OpenAI tunnel design; not wired yet, do not remove.
-pub(crate) fn serve_dot_on(
-    listener: TcpListener,
-    db: PathBuf,
-    dot_policy: PathBuf,
-) -> io::Result<()> {
-    let addr = listener.local_addr()?;
-    if !addr.ip().is_loopback() {
-        return Err(io::Error::other("Cloud Dot listener must use loopback"));
-    }
-    let home = db
-        .parent()
-        .ok_or_else(|| io::Error::other("queue parent required"))?;
-    let dot = Binding::bundled(catalog::by_adapter(Adapter::Dot), dot_policy, home);
-    serve_hub_on(
-        db,
-        None,
-        vec![dot],
-        Vec::new(),
-        None,
-        (addr.port(), None, HubMode::Explicit),
-        false,
-        Some(listener),
         None,
     )
 }
@@ -1021,7 +1010,6 @@ impl HostedSocket<'_> {
     }
 }
 
-#[allow(dead_code)] // No exposed activation path until isolated launchd acceptance.
 pub(crate) fn serve_managed_hosted_hub(
     db: PathBuf,
     bindings: Vec<Binding>,
@@ -1103,6 +1091,18 @@ fn serve_hub_on(
     let mut routes = HubRoutes::default();
     if let Some(policy) = generic_policy {
         auth::validate_private(&policy).map_err(|_| io::Error::other("invalid generic policy"))?;
+        if let HubMode::A2a(mailbox, url) = mode {
+            let config = Arc::new(
+                a2a_inbound::InboundConfig::new(policy.clone(), db.clone(), mailbox, &url)
+                    .map_err(io::Error::other)?,
+            );
+            routes.mount(a2a_inbound::CARD_PATH, 0, RouteHandler::A2a(config.clone()))?;
+            routes.mount(
+                "/a2a",
+                a2a_inbound::MAX_WIRE_BYTES,
+                RouteHandler::A2a(config),
+            )?;
+        }
         routes.mount_generic(policy)?;
     }
     let mut enabled = serde_json::Map::new();

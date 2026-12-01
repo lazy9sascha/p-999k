@@ -946,16 +946,6 @@ impl Queue {
             return Err(Error::StaleReceipt);
         }
 
-        // RPC requests require respond, not reply_and_ack (check before any reply processing)
-        let rpc: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-            [original_id],
-            |r| r.get(0),
-        )?;
-        if rpc {
-            return Err(Error::Invalid("RPC requests require respond, not reply"));
-        }
-
         // Common validation: empty body check
         if py_strip_empty(&reply_envelope.body) {
             return Err(Error::Invalid("empty reply body"));
@@ -997,24 +987,14 @@ impl Queue {
             [original_id],
             |r| r.get(0),
         )?;
+        // Validate reply envelope: sender must be the recipient (agent), recipient must be original sender
+        if reply_envelope.sender != recipient {
+            return Err(Error::Invalid("reply sender must be recipient"));
+        }
+        if reply_envelope.recipient != orig_sender {
+            return Err(Error::Invalid("reply recipient must be original sender"));
+        }
         if acknowledged.is_some() || reply_exists {
-            // RPC check: don't ACK RPC via reply_and_ack
-            let rpc: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-                [original_id],
-                |r| r.get(0),
-            )?;
-            if rpc {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            // Validate reply sender matches expected agent
-            if reply_envelope.sender != recipient {
-                return Err(Error::Invalid("reply sender must be recipient"));
-            }
-            // Validate reply recipient matches original sender
-            if reply_envelope.recipient != orig_sender {
-                return Err(Error::Invalid("reply recipient must be original sender"));
-            }
             // Single reply validation: check count
             let reply_count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM messages WHERE in_reply_to=?1",
@@ -1031,18 +1011,6 @@ impl Queue {
                 |r| r.get(0),
             )?;
             if stored_rpc_self {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            // Stored RPC check: if stored reply's parent (original) is RPC, reject
-            let stored_rpc: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-                [original_id],
-                |r| r.get(0),
-            )?;
-            if stored_rpc {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            if stored_rpc {
                 return Err(Error::Invalid("RPC requests require respond, not reply"));
             }
             // Original correlation validation: reply must match original's correlation
@@ -1065,19 +1033,6 @@ impl Queue {
             if stored_key2 != *new_key2 {
                 return Err(Error::Conflict);
             }
-            if let Some(key) = new_key2 {
-                let other_msg: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM messages WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3 AND (in_reply_to != ?4 OR in_reply_to IS NULL)",
-                        params![reply_envelope.sender, reply_envelope.recipient, key, original_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if other_msg.is_some() {
-                    return Err(Error::Conflict);
-                }
-            }
-
             // Stored reply correlation validation
             let stored_corr: Option<String> = tx
                 .query_row(
@@ -1147,13 +1102,6 @@ impl Queue {
             return Err(Error::Invalid("original already acknowledged"));
         }
 
-        // Validate reply envelope: sender must be the recipient (agent), recipient must be original sender
-        if reply_envelope.sender != recipient {
-            return Err(Error::Invalid("reply sender must be recipient"));
-        }
-        if reply_envelope.recipient != orig_sender {
-            return Err(Error::Invalid("reply recipient must be original sender"));
-        }
         // Validate in_reply_to matches original_id (parent)
         match &reply_envelope.in_reply_to {
             Some(ir) if ir != original_id => {
@@ -1174,160 +1122,6 @@ impl Queue {
             (None, Some(_)) => return Err(Error::Invalid("correlation required on reply")),
             (None, None) => return Err(Error::Invalid("correlation required on reply")),
             _ => {}
-        }
-
-        // Check for ANY existing reply (regardless of idempotency key) to prevent duplicates
-        #[allow(clippy::type_complexity)]
-        let existing_replies: Vec<(
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = {
-            let mut stmt = tx.prepare("SELECT id, body, correlation_id, idempotency_key, sender FROM messages WHERE in_reply_to=?1")?;
-            stmt.query_map(params![original_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-
-        if !existing_replies.is_empty() {
-            // Multiple replies = conflict
-            if existing_replies.len() > 1 {
-                return Err(Error::Conflict);
-            }
-            let (existing_id, existing_body, existing_corr, _, existing_sender) =
-                &existing_replies[0];
-
-            // Only replies from the same agent are valid replies
-            if *existing_sender != reply_envelope.sender {
-                return Err(Error::Conflict);
-            }
-
-            // Empty body = conflict
-            if py_strip_empty(existing_body) {
-                return Err(Error::Conflict);
-            }
-
-            // Verify full envelope matches (same result = idempotent retry)
-            let stored_env: (String, String, Option<String>, Option<String>) = tx.query_row(
-                "SELECT sender, recipient, correlation_id, in_reply_to FROM messages WHERE id=?1",
-                [existing_id.clone()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-            if stored_env.0 != reply_envelope.sender
-                || stored_env.1 != reply_envelope.recipient
-                || stored_env.2 != reply_envelope.correlation_id
-                || stored_env.3 != reply_envelope.in_reply_to
-                || *existing_body != reply_envelope.body
-            {
-                return Err(Error::Conflict);
-            }
-            // Idempotency key validation:
-            // Simple key validation: keys must match (or both None)
-            let stored_key: Option<String> = tx
-                .query_row(
-                    "SELECT idempotency_key FROM messages WHERE in_reply_to=?1 LIMIT 1",
-                    [original_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .unwrap_or(None);
-            let new_key = &reply_envelope.idempotency_key;
-            if stored_key != *new_key {
-                return Err(Error::Conflict);
-            }
-            // Ownership: key must not be bound to a different message
-            if let Some(key) = new_key {
-                let other_msg: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM messages WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3 AND (in_reply_to != ?4 OR in_reply_to IS NULL)",
-                        params![reply_envelope.sender, reply_envelope.recipient, key, original_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if other_msg.is_some() {
-                    return Err(Error::Conflict);
-                }
-            }
-
-            // Verify correlation matches (required, not optional)
-            match (existing_corr, &reply_envelope.correlation_id) {
-                (Some(ec), Some(c)) if ec != c => return Err(Error::Conflict),
-                (Some(_), None) => return Err(Error::Conflict),
-                (None, Some(c)) if c.as_str() != original_id => return Err(Error::Conflict),
-                _ => {}
-            }
-            // Verify reply recipient matches original sender (stored in reply)
-            let reply_recipient: String = tx.query_row(
-                "SELECT recipient FROM messages WHERE id=?1",
-                [existing_id.clone()],
-                |r| r.get(0),
-            )?;
-            if reply_recipient != orig_sender {
-                return Err(Error::Conflict);
-            }
-            // Verify stored reply's in_reply_to points to original (not a standalone reply)
-            let reply_parent: Option<String> = tx.query_row(
-                "SELECT in_reply_to FROM messages WHERE id=?1",
-                [existing_id.clone()],
-                |r| r.get(0),
-            )?;
-            if reply_parent.as_deref() != Some(original_id) {
-                return Err(Error::Conflict);
-            }
-            // Check if the original message is an RPC request (stored reply should not ACK RPC)
-            let orig_rpc: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-                [original_id],
-                |r| r.get(0),
-            )?;
-            if orig_rpc {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            // Check if stored reply's own ID is an RPC request
-            let stored_rpc: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-                [existing_id.clone()],
-                |r| r.get(0),
-            )?;
-            if stored_rpc {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            // Check if stored reply's parent (original) is an RPC request
-            let orig_rpc2: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=?1)",
-                [original_id],
-                |r| r.get(0),
-            )?;
-            if orig_rpc2 {
-                return Err(Error::Invalid("RPC requests require respond, not reply"));
-            }
-            // Query reply message before commit
-            let mut msg = tx.query_row(
-                &format!("SELECT {} FROM messages WHERE id=?1", COLUMNS),
-                [existing_id.clone()],
-                read_message,
-            )?;
-            msg.conversation_id = conversation::parent_thread(&tx, original_id)?;
-            commit_reply(
-                tx,
-                ReplyCommit {
-                    original_id,
-                    reply_id: &msg.id,
-                    reply_new: false,
-                    ack: if acknowledged.is_none() {
-                        CompletionAck::Timestamp { now }
-                    } else {
-                        CompletionAck::Unchanged
-                    },
-                    binding: None,
-                },
-                || Ok(()),
-                Error::from,
-            )?;
-            return Ok(msg);
         }
 
         // Insert reply

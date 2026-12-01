@@ -167,6 +167,25 @@ pub(super) fn parse_head(
     if !values("origin").is_empty() || !values("sec-fetch-site").is_empty() {
         return Err((403, "browser_requests_forbidden"));
     }
+    if request.path == Some(super::a2a_inbound::CARD_PATH) {
+        route_body_limit(super::a2a_inbound::CARD_PATH)?;
+        if request.method != Some("GET") {
+            return Err((405, "get_required"));
+        }
+        if !values("transfer-encoding").is_empty()
+            || !values("expect").is_empty()
+            || !matches!(values("content-length").as_slice(), [] | [b"0"])
+        {
+            return Err((400, "unsupported_framing"));
+        }
+        return Ok(Input {
+            path: super::a2a_inbound::CARD_PATH.into(),
+            length: 0,
+            authorization: Vec::new(),
+            access_assertions: Vec::new(),
+            sdk_headers: Vec::new(),
+        });
+    }
     // This bearer-authenticated server does not publish OAuth metadata. Return
     // absence to discovery clients; a 405 JSON error is not OAuth metadata.
     if request.method == Some("GET")
@@ -305,10 +324,9 @@ fn read_input(
     }
     Ok((input, bytes[offset..].to_vec()))
 }
-fn reply(stream: &mut ProfileStream, status: u16, value: Value) -> io::Result<()> {
+fn reply(stream: &mut ProfileStream, status: u16, value: Value, allow: &str) -> io::Result<()> {
     let body = serde_json::to_vec(&value)?;
     stream.set_write_timeout(Some(IO_BUDGET))?;
-    let allow = if status == 405 { "Allow: POST\r\n" } else { "" };
     write!(
         stream,
         "HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{allow}\r\n",
@@ -323,14 +341,19 @@ fn finish_profile_connection_with_status(
 ) {
     match result {
         Ok(Some(value)) => {
-            let _ = reply(&mut stream, status, value);
+            let _ = reply(&mut stream, status, value, "");
         }
         Ok(None) => {
             let _ = stream.set_write_timeout(Some(IO_BUDGET));
             let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
         }
         Err((status, code)) => {
-            let _ = reply(&mut stream, status, json!({"error":{"code":code}}));
+            let allow = match (status, code) {
+                (405, "get_required") => "Allow: GET\r\n",
+                (405, _) => "Allow: POST\r\n",
+                _ => "",
+            };
+            let _ = reply(&mut stream, status, json!({"error":{"code":code}}), allow);
         }
     }
     let _ = stream.shutdown(Shutdown::Both);

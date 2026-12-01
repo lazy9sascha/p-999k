@@ -258,3 +258,143 @@ fn card_exposes_only_public_identity() {
         assert!(!card.to_string().contains(private));
     }
 }
+
+#[test]
+fn dead_letter_without_reply_fails_task() {
+    let f = Fixture::new();
+    let task = f.send("expired").1;
+    let id = task["result"]["id"].as_str().unwrap();
+    let mut q = Queue::open_existing(&f.cfg.queue_path).unwrap();
+    q.receive(&f.cfg.mailbox, Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    Connection::open(&f.cfg.queue_path)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET attempts=5, lease_until_ms=1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    assert!(
+        q.receive(&f.cfg.mailbox, Duration::from_secs(30))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        f.call("client", "tasks/get", json!({"id":id})).1["result"],
+        json!({"id":id,"status":{"state":"failed"}})
+    );
+}
+
+#[test]
+fn opted_in_hub_serves_card_and_tasks() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        process::{Command, Stdio},
+    };
+    let f = Fixture::new();
+    fs::set_permissions(&f.cfg.queue_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_999k"))
+        .env_clear()
+        .env("HOME", f._home.path())
+        .args(["serve-hub", "--queue"])
+        .arg(&f.cfg.queue_path)
+        .arg("--auth-policy")
+        .arg(&f.cfg.policy_path)
+        .args([
+            "--port",
+            &addr.port().to_string(),
+            "--seconds",
+            "5",
+            "--a2a-inbound-mailbox",
+            &f.cfg.mailbox,
+            "--a2a-public-url",
+            "https://example.invalid/a2a",
+        ])
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    assert!(
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap()
+            > 0
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let card = client
+        .get(format!("http://{addr}{}", inbound::CARD_PATH))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(card["url"], "https://example.invalid/a2a");
+    let card_url = format!("http://{addr}{}", inbound::CARD_PATH);
+    assert_eq!(
+        client
+            .get(&card_url)
+            .header("Origin", "https://example.invalid")
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .get(&card_url)
+            .header("Host", "example.invalid")
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    let endpoint = format!("http://{addr}/a2a");
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .json(&json!({}))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .header("Content-Type", "application/json")
+            .body(vec![b' '; inbound::MAX_WIRE_BYTES + 1])
+            .send()
+            .unwrap()
+            .status(),
+        413
+    );
+    let call = |method, params: Value| {
+        client
+            .post(format!("http://{addr}/a2a"))
+            .bearer_auth("test-client")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let sent = call("message/send", message("http"));
+    assert_eq!(sent["result"]["status"]["state"], "submitted");
+    assert_eq!(call("tasks/get", json!({"id":sent["result"]["id"]})), sent);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

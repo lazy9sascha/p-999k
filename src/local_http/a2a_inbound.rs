@@ -1,6 +1,5 @@
 //! Opt-in queue adapter. A transport must explicitly mount it and enforce its
 //! Host/Origin policy and wire-size limit while receiving the request.
-#![allow(dead_code)] // The binary has no default A2A listener.
 
 use crate::auth::{self, Operation};
 use radio999k::{Envelope, Error, Queue};
@@ -9,6 +8,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use url::Url;
 
+pub const CARD_PATH: &str = "/.well-known/agent-card.json";
 pub const MAX_BODY_BYTES: usize = 8192;
 pub const MAX_WIRE_BYTES: usize = MAX_BODY_BYTES * 6 + 4096;
 
@@ -27,6 +27,9 @@ impl InboundConfig {
         mailbox: String,
         public_url: &str,
     ) -> Result<Self, &'static str> {
+        if !radio999k::grok_wake::valid_id(&mailbox) {
+            return Err("invalid_mailbox");
+        }
         let url = Url::parse(public_url).map_err(|_| "invalid_public_url")?;
         if url.scheme() != "https"
             || url.host_str().is_none()
@@ -244,6 +247,11 @@ fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fa
         Ok(
             json!({"id":id,"status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":reply.envelope.body}]}]}),
         )
+    } else if queue
+        .is_dead_lettered(id, &config.mailbox)
+        .map_err(|_| INTERNAL)?
+    {
+        Ok(json!({"id":id,"status":{"state":"failed"}}))
     } else {
         Ok(submitted(id))
     }

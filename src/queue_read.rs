@@ -45,6 +45,13 @@ impl Queue {
             params![id, recipient], read_message,
         ).optional()?.ok_or(Error::NotFound)
     }
+    pub fn is_dead_lettered(&self, id: &str, recipient: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NOT NULL)",
+            params![id, recipient], |row| row.get(0),
+        )?)
+    }
+
     /// Ordinary inbox metadata. Exact envelope bounds and terminal relationships still apply.
     pub fn ordinary_metadata(&self, id: &str, recipient: &str) -> Result<serde_json::Value> {
         let message = self.observe_ordinary(id, recipient)?;

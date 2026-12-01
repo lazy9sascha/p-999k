@@ -90,6 +90,12 @@ struct Cli {
 
 #[derive(clap::Args)]
 struct ServeHubOptions {
+    /// Accept inbound A2A tasks for this mailbox.
+    #[arg(long, requires_all = ["auth_policy", "a2a_public_url"])]
+    a2a_inbound_mailbox: Option<String>,
+    /// HTTPS endpoint advertised in the public Agent Card.
+    #[arg(long, requires = "a2a_inbound_mailbox")]
+    a2a_public_url: Option<String>,
     #[arg(long, required_unless_present = "mailbox_home")]
     queue: Option<PathBuf>,
     /// Mount only the isolated mailbox profiles staged by init <agent>.
@@ -807,6 +813,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } => stdio_mcp::run(home, mailbox, bearer_file, peer.as_deref()).map_err(Into::into),
         Command::ServeHub(options) => {
             let ServeHubOptions {
+                a2a_inbound_mailbox,
+                a2a_public_url,
                 queue,
                 mailbox_home,
                 profiles_file,
@@ -856,6 +864,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Vec::new()
             };
             local_http::serve_hub(
+                a2a_inbound_mailbox.clone().zip(a2a_public_url.clone()),
                 queue,
                 auth_policy.clone(),
                 bindings,

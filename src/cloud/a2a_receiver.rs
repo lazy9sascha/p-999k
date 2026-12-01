@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::Read,
+    net::IpAddr,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -193,6 +194,37 @@ impl Task {
     }
 }
 
+// Discovery may use a local fixture only when the operator selected its exact
+// loopback IP. For DNS names, filter each connection's actual address list.
+struct DiscoveryDns;
+
+fn remote_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+                && ip.octets()[0] != 0
+                && !(ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+        }
+        IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+    }
+}
+
+impl reqwest::dns::Resolve for DiscoveryDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if addresses.is_empty() || addresses.iter().any(|addr| !remote_address(addr.ip())) {
+                return Err(std::io::Error::other("invalid_a2a_discovery_address").into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 fn endpoint_url(raw: &str) -> Result<Url> {
     let endpoint = Url::parse(raw).map_err(|_| "invalid_a2a_endpoint")?;
     let loopback = matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"));
@@ -287,7 +319,25 @@ impl Agent {
         {
             return Err("invalid_a2a_endpoint_or_credential_path");
         }
-        let client = Client::builder()
+        let mut client = Client::builder();
+        if let Some(raw) = &binding.agent_card_url {
+            let card = endpoint_url(raw)?;
+            match card.host() {
+                Some(url::Host::Ipv4(ip))
+                    if !remote_address(ip.into()) && ip != std::net::Ipv4Addr::LOCALHOST =>
+                {
+                    return Err("invalid_a2a_discovery_address");
+                }
+                Some(url::Host::Ipv6(ip))
+                    if !remote_address(ip.into()) && ip != std::net::Ipv6Addr::LOCALHOST =>
+                {
+                    return Err("invalid_a2a_discovery_address");
+                }
+                _ => {}
+            }
+            client = client.dns_resolver(std::sync::Arc::new(DiscoveryDns));
+        }
+        let client = client
             .no_proxy()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -308,7 +358,7 @@ impl Agent {
                 let value =
                     mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_agent_card")?;
                 let url = endpoint_url(value["url"].as_str().ok_or("invalid_a2a_agent_card")?)?;
-                if token.is_some() && url.origin() != card.origin() {
+                if url.origin() != card.origin() {
                     return Err("a2a_credential_origin_mismatch");
                 }
                 url
@@ -709,12 +759,33 @@ mod tests {
                 json!({"url":invalid}),
                 "invalid_a2a_endpoint_or_credential_path",
             ),
+            (
+                json!({"url":"http://127.0.0.1:1/rpc"}),
+                "a2a_credential_origin_mismatch",
+            ),
+            (
+                json!({"url":"https://10.0.0.1/rpc"}),
+                "a2a_credential_origin_mismatch",
+            ),
             (json!({}), "invalid_a2a_agent_card"),
         ] {
             let (base, server) = mock_agent(|_| vec![card(body.to_string())], false);
             config.agent_card_url = Some(format!("{base}/card"));
             assert_eq!(Agent::new(&config).err(), Some(error));
             server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn discovery_rejects_private_card_addresses() {
+        let mut config = binding(None).unwrap();
+        config.endpoint = None;
+        for addr in ["10.0.0.1", "169.254.1.1", "[fc00::1]", "[::ffff:127.0.0.1]"] {
+            config.agent_card_url = Some(format!("https://{addr}/card"));
+            assert_eq!(
+                Agent::new(&config).err(),
+                Some("invalid_a2a_discovery_address")
+            );
         }
     }
 
