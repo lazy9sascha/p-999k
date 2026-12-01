@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>P-999K</title>
-  <meta name="description" content="Ask Dot, Muse, GrokBot, Cue, or Instinct from your Orca project chat and get the linked reply back there.">
+  <meta name="description" content="Not an API key. A local SQLite mailbox into Dot, Muse, GrokBot, Cue, Instinct, and A2A agents from Orca, Paseo, Claude Code, Codex CLI, and Cursor.">
   <style>
     :root {
       color-scheme: light;
@@ -49,26 +49,13 @@
 
     .recording { margin: 1.25rem 0 0; }
     .stage {
-      aspect-ratio: 914 / 386;
-      background: #fff;
+      aspect-ratio: 16 / 9;
+      background: #0b1017;
       border: 1px solid var(--line);
+      border-radius: 6px;
+      overflow: hidden;
     }
-    .stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
-    .stage img[hidden] { display: none; }
-    .demo-play {
-      display: inline-block;
-      margin: 0.65rem 0 0;
-      padding: 0.35rem 0.7rem;
-      border: 1px solid var(--ink);
-      background: #fff;
-      color: var(--ink);
-      font: inherit;
-      font-size: 0.95rem;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .demo-play:hover { background: #fffdf8; }
-    .demo-play:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    .stage video { display: block; width: 100%; height: 100%; object-fit: cover; }
     figcaption { margin-top: 0.65rem; color: var(--muted); font-size: 0.95rem; }
 
     @media (max-width: 36rem) {
@@ -92,13 +79,12 @@
 
   <section aria-label="Demo">
     <figure class="recording">
-      <div class="stage" id="demo-stage">
-        <img id="demo-still" src="assets/orca-demo.png" width="914" height="386" alt="An Orca project chat asks for a rollback check and receives advice to save the current configuration before deploying.">
+      <div class="stage">
+        <video autoplay loop muted playsinline controls poster="assets/p-999k-demo-poster.png" width="1280" height="720">
+          <source src="assets/p-999k-demo.mp4" type="video/mp4">
+        </video>
       </div>
-      <p>
-        <a class="demo-play" id="demo-play" href="assets/orca-demo.gif">Play demo GIF</a>
-      </p>
-      <figcaption>Shortened recording of an isolated Orca project chat with a local A2A test peer.</figcaption>
+      <figcaption>How P-999K connects local coding agents on your Mac to external agents in their own apps through a local SQLite mailbox and Cloudflare Tunnel.</figcaption>
     </figure>
   </section>
 
@@ -129,45 +115,5 @@
     <p>The release CLI includes the experimental Agent-to-Agent adapter. Use one A2A 1.0 JSON-RPC endpoint that can return a final text answer from one request. Handle any follow-up input or sign-in at the agent.</p>
     <p><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#a2a-receiver">Configure the A2A receiver</a></p>
   </section>
-  <script>
-    (function () {
-      var link = document.getElementById("demo-play");
-      var still = document.getElementById("demo-still");
-      var stage = document.getElementById("demo-stage");
-      if (!link || !still || !stage) return;
-      var play = document.createElement("button");
-      play.type = "button";
-      play.className = link.className;
-      play.textContent = link.textContent;
-      play.setAttribute("aria-controls", stage.id);
-      link.replaceWith(play);
-      var clip = null;
-
-      function showStill() {
-        if (clip) {
-          clip.remove();
-          clip = null;
-        }
-        still.hidden = false;
-        play.textContent = link.textContent;
-      }
-
-      play.addEventListener("click", function () {
-        if (clip) {
-          showStill();
-          return;
-        }
-        clip = document.createElement("img");
-        clip.width = 914;
-        clip.height = 386;
-        clip.alt = still.alt;
-        clip.addEventListener("error", showStill);
-        clip.src = link.href;
-        still.hidden = true;
-        stage.appendChild(clip);
-        play.textContent = "Back to still";
-      });
-    }());
-  </script>
 </body>
 </html>
