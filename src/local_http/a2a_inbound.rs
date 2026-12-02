@@ -3,7 +3,7 @@
 
 use crate::auth::{self, Operation};
 use radio999k::{Envelope, Error, Queue};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use url::Url;
@@ -226,19 +226,8 @@ fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fa
     if original.envelope.in_reply_to.is_some() || original.envelope.sender != caller {
         return Err((200, -32001, "task_not_found"));
     }
-    let reader = Connection::open_with_flags(&config.queue_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| INTERNAL)?;
-    let reply_id: Option<String> = reader
-        .query_row(
-            "SELECT r.id FROM messages r JOIN messages m ON m.id=r.in_reply_to
-         WHERE m.id=?1 AND m.recipient=?2
-         AND r.sender=m.recipient AND r.recipient=m.sender
-         AND r.correlation_id=COALESCE(m.correlation_id,m.id)
-         AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=r.id) LIMIT 1",
-            params![id, config.mailbox],
-            |row| row.get(0),
-        )
-        .optional()
+    let reply_id = queue
+        .acknowledged_reply_id(id, &config.mailbox)
         .map_err(|_| INTERNAL)?;
     if let Some(reply_id) = reply_id {
         let reply = queue

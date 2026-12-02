@@ -45,6 +45,22 @@ impl Queue {
             params![id, recipient], read_message,
         ).optional()?.ok_or(Error::NotFound)
     }
+    pub fn acknowledged_reply_id(&self, id: &str, recipient: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT r.id FROM messages r JOIN messages m ON m.id=r.in_reply_to
+         WHERE m.id=?1 AND m.recipient=?2
+         AND m.acknowledged_at_ms IS NOT NULL
+         AND r.sender=m.recipient AND r.recipient=m.sender
+         AND r.correlation_id=COALESCE(m.correlation_id,m.id)
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=r.id) LIMIT 1",
+                params![id, recipient],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn is_dead_lettered(&self, id: &str, recipient: &str) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NOT NULL)",

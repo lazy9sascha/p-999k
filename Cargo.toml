@@ -8,20 +8,25 @@ publish = false
 description = "999K is a self-hosted MCP hub for agent-to-agent messaging. The queue runs on your Mac. Cloud agents reach their mailboxes through a tunnel."
 license = "MIT"
 
+[features]
+default = ["registration", "codex-receiver"]
+registration = ["dep:lettre", "dep:disposable-emails", "dep:hyper", "dep:hyper-util"]
+codex-receiver = ["dep:tokio-tungstenite"]
+
 [dependencies]
 tempfile = "3"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { optional = true, version = "1", features = ["http1", "server"] }
+hyper-util = { optional = true, version = "0.1", features = ["tokio"] }
 futures-util = { version = "0.3", features = ["sink"] }
 plist = "1"
 rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["rt", "sync", "macros", "net", "time", "process", "io-util", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "blocking", "json"] }
-lettre = { version = "=0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+lettre = { optional = true, version = "=0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 hmac = "0.13"
 base64 = "0.22"
 url = "2"
@@ -38,8 +43,8 @@ thiserror = "2"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json"] }
 uuid = { version = "1", features = ["v4"] }
-tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
-disposable-emails = "0.1.1"
+tokio-tungstenite = { optional = true, version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+disposable-emails = { version = "0.1.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
@@ -60,10 +65,12 @@ path = "src/bin/999k-dot-resolve.rs"
 
 [[bin]]
 name = "999k-codex-receiver"
+required-features = ["codex-receiver"]
 path = "src/bin/999k-codex-receiver.rs"
 
 [[bin]]
 name = "999k-registration"
+required-features = ["registration"]
 path = "src/bin/999k-registration.rs"
 
 [lib]

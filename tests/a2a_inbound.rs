@@ -234,6 +234,14 @@ fn linked_local_reply_completes_task() {
         get()["result"],
         json!({"id":id,"status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"exact\nreply"}]}]})
     );
+    Connection::open(&f.cfg.queue_path)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET acknowledged_at_ms=NULL WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(get(), req);
     // Another principal authorized on the same mailbox must not read this caller's task.
     let (status, denied) = f.call("reader", "tasks/get", json!({"id":id}));
     assert_eq!(status, 200);
@@ -288,6 +296,15 @@ fn dead_letter_without_reply_fails_task() {
 
 #[test]
 fn opted_in_hub_serves_card_and_tasks() {
+    check_mount("--auth-policy");
+}
+
+#[test]
+fn standalone_policy_only_mounts_a2a() {
+    check_mount("--a2a-auth-policy");
+}
+
+fn check_mount(policy_flag: &str) {
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
@@ -304,7 +321,7 @@ fn opted_in_hub_serves_card_and_tasks() {
         .env("HOME", f._home.path())
         .args(["serve-hub", "--queue"])
         .arg(&f.cfg.queue_path)
-        .arg("--auth-policy")
+        .arg(policy_flag)
         .arg(&f.cfg.policy_path)
         .args([
             "--port",
@@ -332,6 +349,19 @@ fn opted_in_hub_serves_card_and_tasks() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
+    if policy_flag == "--a2a-auth-policy" {
+        for path in ["/mcp", "/rpc/request", "/messages/send"] {
+            assert_eq!(
+                client
+                    .post(format!("http://{addr}{path}"))
+                    .json(&json!({}))
+                    .send()
+                    .unwrap()
+                    .status(),
+                404
+            );
+        }
+    }
     let card = client
         .get(format!("http://{addr}{}", inbound::CARD_PATH))
         .send()

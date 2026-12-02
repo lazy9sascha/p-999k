@@ -31,7 +31,7 @@ fn human_demo() {
         "Linked reply: ",
         "Atomic ACK confirmed",
         "Restart verified",
-        "docs/orca.md",
+        "docs/quickstart.md",
     ] {
         assert!(output.contains(marker));
     }
@@ -46,5 +46,10 @@ fn json_demo() {
     assert_ne!(report["message_id"], report["reply_id"]);
     assert_eq!(report["atomic_ack"], true);
     assert_eq!(report["restart_verified"], true);
-    assert_eq!(report["next_step"], "docs/orca.md");
+    assert_eq!(report["next_step"], "docs/quickstart.md");
+    assert!(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(report["next_step"].as_str().unwrap())
+            .is_file()
+    );
 }

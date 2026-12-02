@@ -889,7 +889,7 @@ fn handle_hub_routes(
 }
 
 enum HubMode {
-    A2a(String, String),
+    A2a(String, String, PathBuf),
     Explicit,
     Managed,
 }
@@ -899,7 +899,7 @@ enum HubMode {
     reason = "Keep the existing hub entry point and explicit socket configuration"
 )]
 pub fn serve_hub(
-    inbound: Option<(String, String)>,
+    inbound: Option<(String, String, PathBuf)>,
     db: PathBuf,
     generic_policy: Option<PathBuf>,
     bindings: Vec<Binding>,
@@ -918,8 +918,8 @@ pub fn serve_hub(
         (
             port,
             seconds,
-            inbound.map_or(HubMode::Explicit, |(mailbox, url)| {
-                HubMode::A2a(mailbox, url)
+            inbound.map_or(HubMode::Explicit, |(mailbox, url, policy)| {
+                HubMode::A2a(mailbox, url, policy)
             }),
         ),
         local_stdio,
@@ -1057,7 +1057,7 @@ fn serve_hub_on(
     let managed = matches!(mode, HubMode::Managed);
     if port == 0
         || seconds.is_some_and(|value| !(1..=3600).contains(&value))
-        || (!managed
+        || (matches!(mode, HubMode::Explicit)
             && generic_policy.is_none()
             && bindings.is_empty()
             && local_profiles.is_empty())
@@ -1090,20 +1090,21 @@ fn serve_hub_on(
     let deadline = seconds.map(|value| Instant::now() + Duration::from_secs(value));
     let generic_enabled = generic_policy.is_some();
     let mut routes = HubRoutes::default();
+    if let HubMode::A2a(mailbox, url, policy) = mode {
+        auth::validate_private(&policy).map_err(|_| io::Error::other("invalid A2A policy"))?;
+        let config = Arc::new(
+            a2a_inbound::InboundConfig::new(policy, db.clone(), mailbox, &url)
+                .map_err(io::Error::other)?,
+        );
+        routes.mount(a2a_inbound::CARD_PATH, 0, RouteHandler::A2a(config.clone()))?;
+        routes.mount(
+            "/a2a",
+            a2a_inbound::MAX_WIRE_BYTES,
+            RouteHandler::A2a(config),
+        )?;
+    }
     if let Some(policy) = generic_policy {
         auth::validate_private(&policy).map_err(|_| io::Error::other("invalid generic policy"))?;
-        if let HubMode::A2a(mailbox, url) = mode {
-            let config = Arc::new(
-                a2a_inbound::InboundConfig::new(policy.clone(), db.clone(), mailbox, &url)
-                    .map_err(io::Error::other)?,
-            );
-            routes.mount(a2a_inbound::CARD_PATH, 0, RouteHandler::A2a(config.clone()))?;
-            routes.mount(
-                "/a2a",
-                a2a_inbound::MAX_WIRE_BYTES,
-                RouteHandler::A2a(config),
-            )?;
-        }
         routes.mount_generic(policy)?;
     }
     let mut enabled = serde_json::Map::new();

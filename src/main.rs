@@ -91,8 +91,11 @@ struct Cli {
 #[derive(clap::Args)]
 struct ServeHubOptions {
     /// Accept inbound A2A tasks for this mailbox.
-    #[arg(long, requires_all = ["auth_policy", "a2a_public_url"])]
+    #[arg(long, requires = "a2a_public_url")]
     a2a_inbound_mailbox: Option<String>,
+    /// Private policy for inbound A2A. Defaults to the generic policy when supplied.
+    #[arg(long, value_name = "PATH", requires = "a2a_inbound_mailbox", conflicts_with_all = ["profiles_file", "mailbox_home"])]
+    a2a_auth_policy: Option<PathBuf>,
     /// HTTPS endpoint advertised in the public Agent Card.
     #[arg(long, requires = "a2a_inbound_mailbox")]
     a2a_public_url: Option<String>,
@@ -415,32 +418,6 @@ enum Command {
         #[arg(long)]
         peer: Option<String>,
     },
-    // Disabled by owner request. Use the authenticated hub API/MCP for messages.
-    // Keep these declarations with the disabled handlers below for a reversible change.
-    /*
-    Send {
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-        #[arg(long, allow_hyphen_values = true)]
-        body: String,
-    },
-    Reply {
-        #[arg(long)]
-        recipient: String,
-        #[arg(long)]
-        id: String,
-        #[arg(long)]
-        receipt: String,
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-        #[arg(long)]
-        body: String,
-    },
-    */
     /// Local queue handoff for a bound Codex app bridge.
     CodexQueue {
         #[arg(long, default_value = "pigeonmq-cloud-queue.sqlite3")]
@@ -820,6 +797,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::ServeHub(options) => {
             let ServeHubOptions {
                 a2a_inbound_mailbox,
+                a2a_auth_policy,
                 a2a_public_url,
                 queue,
                 mailbox_home,
@@ -870,7 +848,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Vec::new()
             };
             local_http::serve_hub(
-                a2a_inbound_mailbox.clone().zip(a2a_public_url.clone()),
+                a2a_inbound_mailbox
+                    .clone()
+                    .zip(a2a_public_url.clone())
+                    .map(|(mailbox, url)| {
+                        let policy = a2a_auth_policy
+                            .as_ref()
+                            .or(auth_policy.as_ref())
+                            .ok_or("A2A requires --a2a-auth-policy or --auth-policy")?;
+                        Ok::<_, &str>((mailbox, url, policy.clone()))
+                    })
+                    .transpose()?,
                 queue,
                 auth_policy.clone(),
                 bindings,
@@ -931,56 +919,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
     }
-    /* Direct-DB message handlers disabled with their command declarations above.
-    Restore `_ => {}` in the match above only with these commands.
-    if let Command::Send { from, to, body } = &cli.command {
-        let mut queue = Queue::open(cli.db.clone())?;
-        let envelope = radio999k::Envelope {
-            sender: from.clone(),
-            recipient: to.clone(),
-            body: body.clone(),
-            correlation_id: None,
-            in_reply_to: None,
-            idempotency_key: None,
-        };
-        let sent = queue.send(envelope)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::to_value(sent)?)?
-        );
-        return Ok(());
-    }
-    if let Command::Reply {
-        recipient,
-        id,
-        receipt,
-        from,
-        to,
-        body,
-    } = &cli.command
-    {
-        let mut queue = Queue::open(cli.db.clone())?;
-        let reply = queue.reply_and_ack(
-            recipient,
-            id,
-            receipt,
-            radio999k::Envelope {
-                sender: from.clone(),
-                recipient: to.clone(),
-                body: body.clone(),
-                correlation_id: None,
-                in_reply_to: Some(id.clone()),
-                idempotency_key: None,
-            },
-        )?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::to_value(reply)?)?
-        );
-        return Ok(());
-    }
-    Ok(())
-    */
 }
 
 fn main() {

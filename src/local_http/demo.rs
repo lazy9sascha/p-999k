@@ -138,11 +138,11 @@ pub(crate) fn run(json_output: bool) -> std::result::Result<(), Box<dyn std::err
     if json_output {
         println!(
             "{}",
-            json!({"message_id":id,"reply_id":reply,"atomic_ack":true,"restart_verified":true,"next_step":"docs/orca.md"})
+            json!({"message_id":id,"reply_id":reply,"atomic_ack":true,"restart_verified":true,"next_step":"docs/quickstart.md"})
         );
     } else {
         println!(
-            "Sent to demo-peer: {id}\nLinked reply: {reply}\nAtomic ACK confirmed.\nRestart verified: reply persisted and question was not redelivered.\nNext: docs/orca.md"
+            "Sent to demo-peer: {id}\nLinked reply: {reply}\nAtomic ACK confirmed.\nRestart verified: reply persisted and question was not redelivered.\nNext: docs/quickstart.md"
         );
     }
     Ok(())
