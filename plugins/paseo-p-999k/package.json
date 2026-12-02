@@ -1,0 +1,30 @@
+{
+  "name": "paseo-p-999k",
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "^0.18.2",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  },
+  "version": "0.3.3",
+  "description": "Connects opened Paseo agents to a local P-999K mailbox.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lazy9sascha/p-999k.git",
+    "directory": "plugins/paseo-p-999k"
+  },
+  "files": [
+    "paseo-plugin.json",
+    "index.server.ts",
+    "index.client.tsx",
+    "contracts.ts",
+    "assets/",
+    "OVERVIEW.md"
+  ]
+}

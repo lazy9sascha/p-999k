@@ -241,7 +241,9 @@ fn walk_text_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            walk_text_files(&path, out);
+            if entry.file_name() != "node_modules" {
+                walk_text_files(&path, out);
+            }
         } else if path
             .extension()
             .and_then(|ext| ext.to_str())

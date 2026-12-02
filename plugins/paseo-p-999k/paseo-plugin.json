@@ -1,0 +1,8 @@
+{
+  "id": "p-999k",
+  "name": "P-999K",
+  "description": "Connects opened Paseo agents to a local P-999K mailbox.",
+  "icon": "assets/icon.png",
+  "media": ["assets/demo.mp4", "assets/poster.png"],
+  "requirements": { "paseo": ">=0.14.0" }
+}

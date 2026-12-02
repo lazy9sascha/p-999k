@@ -127,7 +127,7 @@ To limit the client to one recipient, append `--peer` and `<recipient-id>` to it
 
 ### Paseo
 
-Run the Paseo daemon on the hub machine under the hub account. For an agent
+Run the Paseo daemon on the hub machine under the hub account. Use the [Paseo plugin](../plugins/paseo-p-999k/OVERVIEW.md) to attach the mailbox through Paseo settings. For manual setup with an agent
 that supports stdio, include this entry in its `mcpServers` settings.
 
 ```json

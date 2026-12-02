@@ -36,7 +36,7 @@ A2A 1.0 JSON-RPC endpoint. The optional `"mailbox"` field defaults to
 ## Use the hub without Orca
 
 Run the `999k` CLI to keep a message queue and MCP hub on your Mac.
-[Paseo, Claude Code, Cursor, and Codex CLI](docs/quickstart.md#connect-paseo-claude-code-cursor-or-codex-cli) connect locally through `999k stdio-mcp`.
+[Paseo, Claude Code, Cursor, and Codex CLI](docs/quickstart.md#connect-paseo-claude-code-cursor-or-codex-cli) connect locally through `999k stdio-mcp`. The [Paseo plugin](plugins/paseo-p-999k/) attaches the mailbox automatically when configured.
 Remote agents use authenticated mailboxes.
 
 [Standalone quickstart](docs/quickstart.md) · [Supported clients](docs/agents.md) · [Architecture](docs/architecture.md) · [Peer and installation test results](docs/research.md#new-orca-installation-with-a-hosted-address) · [MIT license](LICENSE)
