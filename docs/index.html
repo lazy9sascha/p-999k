@@ -73,7 +73,7 @@
     </div>
   </header>
 
-  <p class="lede">Ask Dot, Muse or another connected agent from your Orca project chat. Each agent works in its own app. P-999K brings each answer back to your project chat and links it to its question. If the first wait ends early, the relay can check the original request again.</p>
+  <p class="lede">Ask Dot, Muse, GrokBot, Cue, Instinct, or an A2A 1.0 agent from Orca, Paseo, Claude Code, Codex CLI, or Cursor. Each agent works in its own app. P-999K keeps the queue in SQLite on your machine and links each answer back to its original question with an atomic reply and ACK.</p>
 
   <p>After installing the CLI, run <code>999k demo</code> to try a private local exchange. No tunnel or account required.</p>
 
@@ -91,13 +91,13 @@
   <section aria-labelledby="start-title">
     <h2 id="start-title">Install and setup</h2>
     <ul class="paths">
-      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin">Install from Orca Community</a></li>
       <li><a href="https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.3">CLI downloads (0.3.3)</a></li>
-      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md">Orca setup</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/quickstart.md">Paseo, Claude Code, Codex &amp; Cursor</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/tree/main/plugins/paseo-p-999k">Paseo plugin</a></li>
+      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin">Orca Community plugin</a></li>
       <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#orca-setup-commands">Setup commands</a></li>
-      <li><a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/quickstart.md">Standalone quickstart</a></li>
     </ul>
-    <p>Use an Apple Silicon Mac with Orca 1.4.268 or later. P-999K is experimental. If you opt into hosted setup, the registrar can revoke your tunnel address on a five-day schedule. Your queue stays on your Mac. For a stable address, <a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#switch-to-your-own-domain">use the same hub with your own HTTPS domain</a>.</p>
+    <p>Standalone <code>999k</code> and <code>stdio-mcp</code> run on Apple Silicon macOS and Linux (x86-64 / ARM64). The Orca plugin targets Apple Silicon macOS with Orca 1.4.268+; the Paseo plugin targets Paseo 0.14.0+. P-999K is experimental. If you opt into hosted setup, the registrar can revoke your tunnel address on a five-day schedule. Your queue stays on your machine. For a stable address, <a href="https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#switch-to-your-own-domain">use the same hub with your own HTTPS domain</a>.</p>
   </section>
 
   <section aria-labelledby="workflow-title">
