@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 TARGETS = {
     ("Darwin", "arm64"): "aarch64-apple-darwin",
     ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
@@ -68,8 +68,8 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 case $1 in
-    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.3/install.sh) cp "$FIXTURE_RELEASE/install.sh" "$out"; exit 0 ;;
-    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.3/999k-0.3.3-*.tar.gz) ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.4/install.sh) cp "$FIXTURE_RELEASE/install.sh" "$out"; exit 0 ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.4/999k-0.3.4-*.tar.gz) ;;
     *) exit 99 ;;
 esac
 printf '%s\\n' "${1##*/}" >> "$FIXTURE_DOWNLOADS"

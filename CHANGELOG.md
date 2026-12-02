@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.4 - 2026-12-02
+
+- Required a committed reply plus original request ACK before A2A `tasks/get` reports `completed`, and added `--a2a-auth-policy <PATH>` on `serve-hub` so opt-in A2A inbound can mount without exposing legacy generic routes.
+- Included the official Paseo plugin (`plugins/paseo-p-999k/`) in the release tag, added `~/` home-path expansion in Paseo settings, and gated Paseo plugin tests in `.github/workflows/ci.yml`.
+- Pointed `999k demo` next step to client-neutral `docs/quickstart.md`, added a "Choose your path" table, removed stale demo notes, and enforced `plugins/p-999k/README.md` version consistency in `tests/release_consistency.rs`.
+- Gated `999k-registration` and `999k-codex-receiver` dependencies behind optional Cargo features and removed commented-out dead code from `src/main.rs`.
+
 ## 0.3.3 - 2026-12-01
 
 - Added `999k demo [--json]` for a zero-config, zero-tunnel local loopback walkthrough of `send -> lease -> atomic reply + ACK -> restart durability` in an isolated temporary directory.
