@@ -40,6 +40,7 @@ function Form({ state }: { state: Ready }) {
   return <SettingsSection title="Mailbox">
     <SettingsSwitch label="Attach P-999K to opened Paseo agents" value={draft.enabled}
       onValueChange={enabled => setDraft(current => ({ ...current, enabled }))} />
+    <SettingsRow label="Use ~/ or absolute paths. For the bearer file, use the token_file printed by 999k init." />
     {fields.map(([key, label, placeholder]) =>
       <SettingsInput key={key} label={label} placeholder={placeholder} initialValue={state.values[key]}
         onChangeText={value => setDraft(current => ({ ...current, [key]: value }))} />)}

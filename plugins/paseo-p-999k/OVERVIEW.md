@@ -2,7 +2,7 @@
 
 Connect a Paseo agent to a local SQLite mailbox. When attachment is enabled and configured, the `agent.open.before` hook adds a local `999k stdio-mcp` process to opened agent sessions. An existing P-999K entry takes precedence.
 
-On macOS with Paseo 0.14.0 or later, follow the [P-999K setup guide](https://github.com/lazy9sascha/p-999k#readme) to install the CLI and configure a hub, mailbox and private bearer file. In Paseo settings, open P-999K, enter the absolute hub home and bearer file paths and the mailbox name, enable attachment and save. The binary defaults to `~/.local/bin/999k`. To use another binary, enter its absolute path. The optional peer filter limits mailbox operations to that peer.
+On macOS with Paseo 0.14.0 or later, follow the [P-999K setup guide](https://github.com/lazy9sascha/p-999k#readme) to install the CLI and configure a hub, mailbox and private bearer file. In Paseo settings, open P-999K, enter the hub home and bearer file paths and the mailbox name, enable attachment and save. The binary defaults to `~/.local/bin/999k`. To use another binary, enter its path. All three paths accept `~/` or an absolute path. The optional peer filter limits mailbox operations to that peer.
 
 The plugin runs with daemon-host privileges. It passes the bearer file path to the CLI without reading its contents. The optional demo button runs the configured local binary with fixed arguments `["demo", "--json"]`. The demo creates and removes a temporary SQLite directory and uses a loopback connection to check atomic acknowledgement and recovery after restart. No software is downloaded automatically.
 

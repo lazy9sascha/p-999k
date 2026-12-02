@@ -10,7 +10,8 @@ const execute = promisify(execFile);
 const checks = z.object({ atomic_ack: z.boolean(), restart_verified: z.boolean() });
 const validPath = (path: string) =>
   isAbsolute(path) && !path.includes("\0") && !path.split("/").includes("..");
-const executable = (path: string) => path || join(homedir(), ".local/bin/999k");
+const expandHome = (path: string) => path.startsWith("~/") ? homedir() + path.slice(1) : path;
+const executable = (path: string) => expandHome(path) || join(homedir(), ".local/bin/999k");
 
 function failed(errorCode: "invalid_settings" | "invalid_output" | "execution_failed") {
   return { ok: false, atomicAck: false, restartVerified: false, errorCode };
@@ -26,7 +27,9 @@ export default function contribute(server: PluginServerContext) {
     if (Object.hasOwn(request.mcpServers, "p-999k")) return;
     const values = await read();
     if (!values?.enabled) return;
-    const { hubHome, mailbox, bearerFile, peer } = values;
+    const { mailbox, peer } = values;
+    const hubHome = expandHome(values.hubHome);
+    const bearerFile = expandHome(values.bearerFile);
     const command = executable(values.binaryPath);
     if (![command, hubHome, bearerFile].every(validPath) ||
         !mailbox || /[^a-z0-9_-]/.test(mailbox) || /[^a-z0-9._-]/.test(peer)) return;

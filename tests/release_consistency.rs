@@ -172,6 +172,13 @@ fn check_catalog(root: &Path, cli_version: &str) -> Vec<String> {
 
 fn check_release_docs(root: &Path, cli_version: &str) -> Vec<String> {
     let mut errors = Vec::new();
+    let plugin_readme =
+        fs::read_to_string(root.join("plugins/p-999k/README.md")).unwrap_or_default();
+    if !plugin_readme.contains(&format!("Install the {cli_version} CLI")) {
+        errors.push(format!(
+            "plugins/p-999k/README.md missing CLI version {cli_version}"
+        ));
+    }
     if let Ok(changelog) = fs::read_to_string(root.join("CHANGELOG.md")) {
         let top = changelog.lines().find(|l| l.starts_with("## "));
         if !top.is_some_and(|h| h.starts_with(&format!("## {cli_version}"))) {

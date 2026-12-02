@@ -39,9 +39,22 @@ test("attach on open preserves other entries and passes paths as individual argu
   }
 });
 
+test("attach expands home paths for the command and both file arguments", async () => {
+  const result = await host({ binaryPath: "~/bin/999k", hubHome: "~/test hub", bearerFile: "~/private file" }).attach({ request });
+  assert.deepEqual(result.mcpServers["p-999k"], {
+    type: "stdio", command: join(homedir(), "bin/999k"),
+    args: ["stdio-mcp", "--home", join(homedir(), "test hub"), "--mailbox", "agent", "--bearer-file", join(homedir(), "private file")],
+  });
+  for (const field of ["binaryPath", "hubHome", "bearerFile"]) {
+    for (const path of ["foo/bar", "~/a/../b", "~/a\0b"]) {
+      assert.equal(await host({ [field]: path }).attach({ request }), undefined);
+    }
+  }
+});
+
 test("disabled, incomplete and invalid settings leave the session alone", async () => {
   for (const overrides of [{ enabled: false }, { mailbox: "" }, { mailbox: "Agent" }, { peer: "a\n" },
-    { hubHome: "" }, { bearerFile: "" }, { hubHome: "relative" }, { binaryPath: "~/999k" },
+    { hubHome: "" }, { bearerFile: "" }, { hubHome: "relative" },
     { bearerFile: "/a/../b" }, { binaryPath: "/bin/\0" }]) {
     assert.equal(await host(overrides).attach({ request }), undefined);
   }

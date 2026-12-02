@@ -1,6 +1,12 @@
 # Quickstart
 
-Install the standalone CLI and check a message exchange on loopback.
+## Choose your path
+
+| Setup | Start here |
+| --- | --- |
+| Orca plugin | [Set up Orca](orca.md) |
+| Paseo plugin | [Configure Paseo](../plugins/paseo-p-999k/OVERVIEW.md) |
+| Standalone CLI | [Continue below](#1-install) |
 
 <a id="connect-orca-to-your-existing-peers"></a>
 <a id="prepare-the-selected-peers-transport"></a>
@@ -48,7 +54,7 @@ install -m 700 target/release/999k target/release/999k-dot-resolve "$source_bin/
 export RADIO999K_BIN="$source_bin/999k"
 ```
 
-After either install:
+After either install, run the local check:
 
 ```sh
 export RADIO999K_BIN="${RADIO999K_BIN:-$HOME/.local/bin/999k}"
@@ -57,7 +63,7 @@ export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
 "$RADIO999K_BIN" demo
 ```
 
-The 0.3.3 download predates the demo. To run it before the next release, use the source build above. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
+`999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.3 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
 
 If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.
