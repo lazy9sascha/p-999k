@@ -560,10 +560,14 @@ async fn wait_for_private_socket(
 #[cfg(target_os = "macos")]
 impl SystemLaunchctl {
     pub(crate) fn owns_running_job(label: &str, plist: &Path, pid: u32) -> io::Result<bool> {
+        Ok(Self::running_pid(label, plist)? == Some(pid))
+    }
+
+    pub(crate) fn running_pid(label: &str, plist: &Path) -> io::Result<Option<u32>> {
         check_label(label)?;
         let target = format!("gui/{}/{label}", euid());
         let output = launchctl(&["print".as_ref(), target.as_ref()])?;
-        Ok(inspect_from_print(&output, plist)?.and_then(|job| job.pid) == Some(pid))
+        Ok(inspect_from_print(&output, plist)?.and_then(|job| job.pid))
     }
 }
 

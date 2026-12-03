@@ -180,6 +180,42 @@ fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
     assert_eq!(code, 1);
     assert_eq!(state["socket"]["state"], "unreachable");
     assert_eq!(Queue::inspect_never_claimed_backlog(&db).unwrap().count, 1);
+
+    std::fs::remove_file(socket).unwrap();
+    std::fs::remove_file(home.join("stdio-mcp.json")).unwrap();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut staged = enrollment;
+    staged["unix_nonce"] = json!(nonce);
+    staged["unix_descriptor"] =
+        json!({"kind":"unix_v1","nonce":nonce,"hub_port":port,"mcp_paths":[]});
+    staged["binding"] =
+        json!({"installation_id":id,"public_url":ORIGIN,"expires_at":"2099-01-01T00:00:00Z"});
+    private_file::replace_private(
+        &home.join("hosted-enrollment.json"),
+        staged.to_string().as_bytes(),
+    )
+    .unwrap();
+    private_file::replace_private(
+        &home.join("hosted-connection.json"),
+        json!({"origin":ORIGIN,"registration":id})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    private_file::replace_private(&home.join("hosted-connector.token"), b"secret-token-xyz")
+        .unwrap();
+    let (code, state) = doctor(&home, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(state["healthy"], false);
+    assert_eq!(state["hub"]["state"], "ready");
+    assert_eq!(
+        state["tunnel"]["hosted_origin"],
+        json!({"state":"custody_missing"})
+    );
+    for private in [&nonce, &id] {
+        assert!(!state.to_string().contains(private));
+    }
 }
 
 #[test]

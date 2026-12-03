@@ -44,15 +44,7 @@ pub(super) fn bind_system(
     origin: &UnixOrigin,
     installation: uuid::Uuid,
 ) -> io::Result<OriginListener> {
-    let root = Path::new("/private/tmp");
-    let state = root.symlink_metadata()?;
-    if !state.is_dir()
-        || state.uid() != 0
-        || state.mode() & 0o1000 == 0
-        || root.canonicalize()? != root
-    {
-        return Err(failure("unsafe system root for hosted origin"));
-    }
+    let root = system_root()?;
     let expected = origin.socket_path();
     if root.join(origin.directory_name()).join("hub.sock") != Path::new(&expected) {
         return Err(failure("invalid hosted origin path"));
@@ -66,6 +58,15 @@ pub(super) fn attest_system_path(
     installation: uuid::Uuid,
 ) -> io::Result<std::path::PathBuf> {
     use std::path::PathBuf;
+    let root = system_root()?;
+    let dir = root.join(origin.directory_name());
+    verify_custody(&dir, &installation.to_string())?;
+    let path = PathBuf::from(origin.socket_path());
+    verify_socket(&path)?;
+    Ok(path)
+}
+
+fn system_root() -> io::Result<&'static Path> {
     let root = Path::new("/private/tmp");
     let state = root.symlink_metadata()?;
     if !state.is_dir()
@@ -75,18 +76,41 @@ pub(super) fn attest_system_path(
     {
         return Err(failure("unsafe system root for hosted origin"));
     }
-    let dir = root.join(origin.directory_name());
-    verify_custody(&dir, &installation.to_string())?;
-    let path = PathBuf::from(origin.socket_path());
-    let state = path.symlink_metadata()?;
-    // SAFETY: geteuid has no arguments or preconditions.
-    if !state.file_type().is_socket()
-        || state.uid() != unsafe { libc::geteuid() }
-        || state.nlink() != 1
-    {
-        return Err(failure("unexpected file at hosted origin"));
+    Ok(root)
+}
+
+pub(crate) async fn diagnose_system(origin: &UnixOrigin, id: uuid::Uuid) -> &'static str {
+    match system_root() {
+        Ok(root) => diagnose_in(root, origin, id).await,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => "custody_missing",
+        Err(_) => "custody_invalid",
     }
-    Ok(path)
+}
+
+async fn diagnose_in(root: &Path, origin: &UnixOrigin, id: uuid::Uuid) -> &'static str {
+    let dir = root.join(origin.directory_name());
+    if let Err(err) = verify_custody(&dir, &id.to_string()) {
+        return if err.kind() == io::ErrorKind::NotFound {
+            "custody_missing"
+        } else {
+            "custody_invalid"
+        };
+    }
+    let path = dir.join("hub.sock");
+    if verify_socket(&path).is_ok()
+        && matches!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                tokio::net::UnixStream::connect(path)
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    {
+        "ready"
+    } else {
+        "socket_unavailable"
+    }
 }
 
 fn verify_directory(dir: &Path) -> io::Result<()> {
@@ -227,7 +251,7 @@ pub(crate) fn bind_in(
     })
 }
 
-fn verify_stale_socket(path: &Path) -> io::Result<()> {
+fn verify_socket(path: &Path) -> io::Result<()> {
     let state = path.symlink_metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
     if !state.file_type().is_socket()
@@ -236,6 +260,11 @@ fn verify_stale_socket(path: &Path) -> io::Result<()> {
     {
         return Err(failure("unexpected file at hosted origin"));
     }
+    Ok(())
+}
+
+fn verify_stale_socket(path: &Path) -> io::Result<()> {
+    verify_socket(path)?;
     match UnixStream::connect(path) {
         Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
         _ => Err(failure("hosted origin socket is already in use")),
@@ -270,6 +299,26 @@ mod tests {
             .prefix("po")
             .tempdir_in("/tmp")
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn diagnoses_listener_and_marker_independently() {
+        let root = fixture();
+        let origin = new_origin().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let holder = bind_in(root.path(), &origin, id).unwrap();
+        let marker = holder.dir.join(CUSTODY);
+        let diagnose = || diagnose_in(root.path(), &origin, id);
+        assert_eq!(diagnose().await, "ready");
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(diagnose().await, "custody_missing");
+        assert!(!marker.exists());
+        private_file::replace_private(&marker, uuid::Uuid::new_v4().to_string().as_bytes())
+            .unwrap();
+        assert_eq!(diagnose().await, "custody_invalid");
+        private_file::replace_private(&marker, id.to_string().as_bytes()).unwrap();
+        drop(holder);
+        assert_eq!(diagnose().await, "socket_unavailable");
     }
 
     #[test]

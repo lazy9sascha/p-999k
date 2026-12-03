@@ -98,6 +98,18 @@ fn peer_diagnostics(home: &Path) -> Value {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn connector_health(tunnel: &mut Value, running: io::Result<Option<bool>>) -> bool {
+    let state = match running {
+        Ok(None) => return true,
+        Ok(Some(true)) => "running",
+        Ok(Some(false)) => "stopped",
+        Err(_) => "unknown",
+    };
+    tunnel["connector"] = json!({"state": state});
+    state == "running"
+}
+
 pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
     let mut result = json!({
         "healthy":false, "hub":{"state":"unavailable"}, "socket":{"state":"unknown"},
@@ -142,9 +154,26 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
             }
         }
         let socket = runtime.block_on(stdio_mcp::socket_state(&home));
+        let mut hosted_ready = true;
+        if let Ok(Some((id, descriptor, _))) = hosted_enrollment::staged_unix(&home) {
+            let state = match descriptor.origin() {
+                Ok(origin) => {
+                    runtime.block_on(crate::hosted_origin_local::diagnose_system(&origin, id))
+                }
+                Err(_) => "custody_invalid",
+            };
+            tunnel["hosted_origin"] = json!({"state":state});
+            hosted_ready = state == "ready";
+        }
+        #[cfg(target_os = "macos")]
+        {
+            hosted_ready &=
+                connector_health(&mut tunnel, lifecycle::hosted_connector_running(&home));
+        }
         runtime.shutdown_background();
         let registration = hosted_enrollment::local_registration_state(&home).unwrap_or("invalid");
         let healthy = hub == "ready"
+            && hosted_ready
             && readable
             && (socket == "ready" || (!socket_required && socket == "absent"))
             && registration != "invalid"
@@ -165,4 +194,24 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
     }
     println!("{result}");
     i32::from(result["healthy"] != true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connector_health_reports_only_owned_job_state() {
+        let mut tunnel = json!({});
+        assert!(connector_health(&mut tunnel, Ok(None)));
+        assert!(tunnel.get("connector").is_none());
+        for (running, healthy, state) in [
+            (Ok(Some(true)), true, "running"),
+            (Ok(Some(false)), false, "stopped"),
+            (Err(io::Error::other("private path")), false, "unknown"),
+        ] {
+            assert_eq!(connector_health(&mut tunnel, running), healthy);
+            assert_eq!(tunnel, json!({"connector":{"state":state}}));
+        }
+    }
 }

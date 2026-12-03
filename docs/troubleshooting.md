@@ -4,6 +4,10 @@
 
 Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
 
+For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
+
+On macOS, a managed hosted connector also has a `tunnel.connector.state`. A stopped job reports `stopped`. If doctor cannot verify the job, it reports `unknown`. Both make the report unhealthy.
+
 For a missing reply, run `999k trace --home <home> --id <message-id>` with the original message ID. The trace shows lease attempts, acknowledgments, and linked replies without reading message bodies. See the [command reference](configuration.md#everyday).
 
 ## Check the loopback hub

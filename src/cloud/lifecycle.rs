@@ -497,6 +497,24 @@ fn read_hosted_owner(home: &Path) -> io::Result<Option<HostedOwner>> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn hosted_connector_running(home: &Path) -> io::Result<Option<bool>> {
+    let Some(owner) = read_hosted_owner(home)? else {
+        return Ok(None);
+    };
+    let (directory, executable, installation) = jobs::system_jobs_for(&owner.binary)?;
+    let jobs = Jobs {
+        directory: &directory,
+        executable: &executable,
+        installation: Some(&installation),
+        service: &SystemLaunchctl,
+    };
+    let job = hosted_job(&jobs, home)?;
+    Ok(Some(
+        job.loaded && SystemLaunchctl::running_pid(HOSTED_LABEL, &job.path)?.is_some(),
+    ))
+}
+
 pub(crate) fn hosted_cue_mode(home: &Path, installation: uuid::Uuid) -> io::Result<bool> {
     let state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
     match state.finite_cue_installation {
