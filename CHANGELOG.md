@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.6 - 2026-12-03
+
+- Fixed macOS `/private/tmp` 72-hour cleanup causing hosted Unix socket custody (`installation` marker) loss and public `502` on hub/connector restarts: `bind_in` now safely recovers a missing marker when the private `0700` directory holds only a stale socket, and the running hub refreshes the marker hourly.
+- Extended `999k doctor` to inspect hosted Unix origin custody/socket state (`tunnel.hosted_origin`) and owned macOS `pigeonmq.hosted-connector` liveness (`tunnel.connector`) with redacted JSON output, failing health checks when either is degraded.
+
 ## 0.3.5 - 2026-12-03
 
 - Aligned both inbound (`src/local_http/a2a_inbound.rs`) and outbound (`src/cloud/a2a_receiver.rs`) A2A adapters to pure A2A 1.0 JSON-RPC (`SendMessage`, `GetTask`, `SendStreamingMessage`, `TASK_STATE_*`, `supportedInterfaces`, `contextId`, `artifactId`, and standard error codes `-32003`/`-32000`), verified against the official `a2a-sdk` 1.4.0 client and a two-hub Inbound↔Outbound Rust round-trip test.
