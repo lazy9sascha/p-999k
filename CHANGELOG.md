@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.5 - 2026-12-03
+
+- Aligned both inbound (`src/local_http/a2a_inbound.rs`) and outbound (`src/cloud/a2a_receiver.rs`) A2A adapters to pure A2A 1.0 JSON-RPC (`SendMessage`, `GetTask`, `SendStreamingMessage`, `TASK_STATE_*`, `supportedInterfaces`, `contextId`, `artifactId`, and standard error codes `-32003`/`-32000`), verified against the official `a2a-sdk` 1.4.0 client and a two-hub Inbound↔Outbound Rust round-trip test.
+- Fixed A2A inbound backlog enforcement to use generation-scoped `Queue::check_pending_limit` with `busy_timeout`, and fixed send-only (`send_to`) principal authorization so callers can submit and poll their own tasks without full mailbox read grants.
+- Updated `docs/configuration.md` and `docs/architecture.md` with the A2A 1.0 routes and wire contract.
+
 ## 0.3.4 - 2026-12-02
 
 - Required a committed reply plus original request ACK before A2A `tasks/get` reports `completed`, and added `--a2a-auth-policy <PATH>` on `serve-hub` so opt-in A2A inbound can mount without exposing legacy generic routes.
