@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.7 - 2026-12-03
+
+- Added built-in zero-storage hosted email arrival delivery (`999k notify-arrivals --hosted-enrollment`) so hosted Cue and Instinct setups work with `--orca-email-recipient` alone — no custom relay script, SMTP credentials, or Keychain prompts required.
+- Required `--orca-email-recipient` by default when onboarding managed `cue` or `instinct` peers (with explicit `--orca-manual-wake` opt-out for manual-pull-only setups), updated Orca plugin onboarding guidance, and added `peers.email_wake` diagnostics to `999k doctor`.
+
 ## 0.3.6 - 2026-12-03
 
 - Fixed macOS `/private/tmp` 72-hour cleanup causing hosted Unix socket custody (`installation` marker) loss and public `502` on hub/connector restarts: `bind_in` now safely recovers a missing marker when the private `0700` directory holds only a stale socket, and the running hub refreshes the marker hourly.
