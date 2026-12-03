@@ -628,7 +628,7 @@ fn print_email_status(home: &Path, peer: &str) {
         Ok(_) if peer == "instinct" => {}
         Ok(_) => {
             println!(
-                "Email arrivals for {peer}: waiting for a recipient and an approved relay command. Pass --orca-email-recipient and, if needed, --orca-relay-command to opt in."
+                "Email arrivals for {peer}: pass --orca-email-recipient to enable hosted arrival notifications. Self-hosted installations also need --orca-relay-command."
             );
         }
         Err(_) => {

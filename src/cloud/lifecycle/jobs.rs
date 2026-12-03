@@ -85,6 +85,7 @@ pub(super) fn schedule_jobs(
     jobs: &Jobs<'_>,
     home: &Path,
     state: &Registry,
+    hosted_relay: bool,
 ) -> io::Result<(Job, Option<Job>)> {
     let dir = home.join(DIRECTORY);
     let hub = Job::inspect(
@@ -93,7 +94,15 @@ pub(super) fn schedule_jobs(
         vec!["serve-managed".into(), "--home".into(), path_arg(home)?],
     )?;
     let relay_path = jobs.directory.join(format!("{RELAY_LABEL}.plist"));
-    let relay = if let Some(command) = &state.relay_command {
+    let enrollment = home.join(crate::hosted_enrollment::FILE);
+    let provider = if let Some(command) = &state.relay_command {
+        Some(("--command", command))
+    } else if hosted_relay {
+        Some(("--hosted-enrollment", &enrollment))
+    } else {
+        None
+    };
+    let relay = if let Some((flag, command)) = provider {
         Some(Job::inspect(
             jobs,
             RELAY_LABEL,
@@ -105,7 +114,7 @@ pub(super) fn schedule_jobs(
                 path_arg(&state.registration)?,
                 "--state".into(),
                 path_arg(&dir.join(RELAY_STATE))?,
-                "--command".into(),
+                flag.into(),
                 path_arg(command)?,
                 "--config".into(),
                 path_arg(&dir.join(RELAY_CONFIG))?,

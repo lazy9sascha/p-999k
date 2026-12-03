@@ -197,7 +197,7 @@ enum Command {
         #[arg(long)]
         id: String,
     },
-    /// Deliver arrival identifiers to an owner-selected local command.
+    /// Deliver arrival identifiers through a private command or hosted enrollment.
     NotifyArrivals {
         #[arg(long)]
         queue: PathBuf,
@@ -205,8 +205,14 @@ enum Command {
         registration: PathBuf,
         #[arg(long)]
         state: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "hosted_enrollment",
+            conflicts_with = "hosted_enrollment"
+        )]
+        command: Option<PathBuf>,
         #[arg(long)]
-        command: PathBuf,
+        hosted_enrollment: Option<PathBuf>,
         #[arg(
             long = "mailbox",
             required_unless_present = "config",
@@ -460,7 +466,10 @@ enum HostedCueBearerAction {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    run_cli(Cli::parse())
+}
+
+fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match &cli.command {
         Command::Demo { json } => local_http::demo::run(*json),
         Command::A2aReceiver(options) => a2a_receiver::run(options).map_err(Into::into),
@@ -656,6 +665,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             registration,
             state,
             command,
+            hosted_enrollment,
             mailboxes,
             config,
             interval_secs,
@@ -663,12 +673,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if config.is_none() {
                 radio999k::arrival_notify::validate_static_mailboxes(mailboxes)?;
             }
-            let sweep = || match config {
-                Some(path) => {
-                    radio999k::arrival_notify::run_config(queue, registration, state, command, path)
-                }
-                None => {
-                    radio999k::arrival_notify::run(queue, registration, state, command, mailboxes)
+            let sweep = || {
+                let provider = match hosted_enrollment {
+                    Some(path) => hosted_enrollment::notify_provider(path)?
+                        .ok_or("bound hosted enrollment required")?,
+                    None => command.as_deref().ok_or("relay command required")?.into(),
+                };
+                match config {
+                    Some(path) => radio999k::arrival_notify::run_config(
+                        queue,
+                        registration,
+                        state,
+                        provider,
+                        path,
+                    ),
+                    None => radio999k::arrival_notify::run(
+                        queue,
+                        registration,
+                        state,
+                        provider,
+                        mailboxes,
+                    ),
                 }
             };
             let Some(interval) = interval_secs else {

@@ -536,6 +536,12 @@ pub(crate) fn has_email_recipient(home: &Path, name: &str) -> io::Result<bool> {
     }))
 }
 
+fn hosted_notify(home: &Path) -> io::Result<bool> {
+    crate::hosted_enrollment::notify_provider(&home.join(crate::hosted_enrollment::FILE))
+        .map(|p| p.is_some())
+        .map_err(io::Error::other)
+}
+
 pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
     let mut missing = Vec::new();
     let mut status = "absent";
@@ -545,7 +551,9 @@ pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
                 && profile.phase == Phase::Active
             {
                 status = "configured";
-                if state.relay_command.is_none() || profile.email_recipient.is_none() {
+                if profile.email_recipient.is_none()
+                    || (state.relay_command.is_none() && !hosted_notify(home)?)
+                {
                     missing.push(name);
                 }
             }
@@ -770,15 +778,29 @@ fn change(
         .profiles
         .values()
         .any(|p| p.phase == Phase::Active && p.email_recipient.is_some());
-    if want_relay && let Some(installation) = jobs.installation {
-        let command = next
-            .relay_command
-            .as_deref()
-            .ok_or_else(|| error("managed relay requires a durable installed command"))?;
+    if want_relay
+        && let Some(installation) = jobs.installation
+        && let Some(command) = next.relay_command.as_deref()
+    {
         validate_command(command)?;
         installation.require_executable(command)?;
     }
-    let (hub, relay) = schedule_jobs(jobs, home, &next)?;
+    let hosted_relay = if next.relay_command.is_some() {
+        false
+    } else if want_relay {
+        if !hosted_notify(home)? {
+            return Err(error(
+                "managed email notifications require a bound hosted enrollment or --orca-relay-command",
+            ));
+        }
+        true
+    } else {
+        current
+            .profiles
+            .values()
+            .any(|p| p.phase == Phase::Active && p.email_recipient.is_some())
+    };
+    let (hub, relay) = schedule_jobs(jobs, home, &next, hosted_relay)?;
     let relay_state = dir.join(RELAY_STATE);
     let relay_path = dir.join(RELAY_CONFIG);
     let previous_relay = if absent(&relay_path)? {
@@ -1510,9 +1532,10 @@ fn init_selected(
     if state.relay_command.is_none() {
         state.relay_command = options.relay_command.map(Path::to_path_buf);
     }
-    if options.email_recipient.is_some() && state.relay_command.is_none() {
+    if options.email_recipient.is_some() && state.relay_command.is_none() && !hosted_notify(&home)?
+    {
         return Err(error(
-            "configure an owner-private relay command with the email recipient",
+            "configure a hosted enrollment or --orca-relay-command with the email recipient",
         ));
     }
     if selected {

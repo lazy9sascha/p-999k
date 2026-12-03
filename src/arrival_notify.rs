@@ -1,4 +1,4 @@
-//! A local notifier passes a destination and message identifier to an owner-selected command.
+//! Deliver eligible arrival identifiers through a hosted enrollment or a private command.
 use crate::{mailbox_engine::PLAIN_MESSAGE, private_file, registration};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,8 @@ fn allowed(path: &Path, mailbox: &str, sender: &str) -> io::Result<bool> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProviderFailure {
+    Rejected,
+    Uncertain,
     Start,
     Timeout,
     Exit,
@@ -183,6 +185,8 @@ enum ProviderFailure {
 impl ProviderFailure {
     fn diagnostic(&self) -> &'static str {
         match self {
+            Self::Rejected => "hosted provider rejected the arrival notification",
+            Self::Uncertain => "hosted delivery uncertain; retry pending",
             Self::Start => "provider_start_failed. Check the command and interpreter paths.",
             Self::Timeout => "provider_timed_out. Check provider connectivity and response time.",
             Self::Exit => {
@@ -290,8 +294,17 @@ fn sweep(
                     started_at: started,
                 });
                 save(state_path, state)?;
-                send(recipient, &id)?;
-                delivered += 1;
+                match send(recipient, &id) {
+                    Ok(()) => delivered += 1,
+                    Err(ProviderFailure::Rejected) => {
+                        let cursor = state.mailboxes.get_mut(mailbox).ok_or_else(invalid_state)?;
+                        cursor.after = seq;
+                        cursor.reservation = None;
+                        save(state_path, state)?;
+                        return Err(ProviderFailure::Rejected.into());
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             } else {
                 expired += 1;
             }
@@ -304,20 +317,60 @@ fn sweep(
     Ok((delivered, expired))
 }
 
+pub enum Provider<'a> {
+    Command(&'a Path),
+    Hosted { endpoint: url::Url, proof: String },
+}
+
+impl<'a> From<&'a Path> for Provider<'a> {
+    fn from(path: &'a Path) -> Self {
+        Self::Command(path)
+    }
+}
+
+impl<'a> From<&'a std::path::PathBuf> for Provider<'a> {
+    fn from(path: &'a std::path::PathBuf) -> Self {
+        Self::Command(path)
+    }
+}
+
+fn hosted_send(
+    endpoint: &url::Url,
+    proof: &str,
+    recipient: &str,
+    id: &str,
+) -> Result<(), ProviderFailure> {
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| ProviderFailure::Uncertain)?;
+    let response = client
+        .post(endpoint.clone())
+        .bearer_auth(proof)
+        .json(&serde_json::json!({"to": recipient, "message_id": id}))
+        .send()
+        .map_err(|_| ProviderFailure::Uncertain)?;
+    match response.status().as_u16() {
+        200..=299 => Ok(()),
+        400 | 403 => Err(ProviderFailure::Rejected),
+        _ => Err(ProviderFailure::Uncertain),
+    }
+}
+
 fn open_run(
     queue: &Path,
     registration: &Path,
     state_path: &Path,
-    command: &Path,
+    provider: &Provider,
 ) -> Result<(fs::Metadata, File, Connection), Box<dyn std::error::Error>> {
-    if [queue, registration, command]
-        .iter()
-        .any(|path| !path.is_absolute())
-    {
+    if [queue, registration].iter().any(|path| !path.is_absolute()) {
         return Err(io::Error::other("invalid arrival notifier configuration").into());
     }
     let queue_meta = private_descriptor(queue)?.metadata()?;
-    if private_descriptor(command)?.metadata()?.mode() & 0o100 == 0 {
+    if let Provider::Command(command) = provider
+        && (!command.is_absolute() || private_descriptor(command)?.metadata()?.mode() & 0o100 == 0)
+    {
         return Err(
             io::Error::other("arrival notification command must be owner-executable").into(),
         );
@@ -352,7 +405,7 @@ fn dispatch<'a>(
     queue: &Path,
     registration: &Path,
     state_path: &Path,
-    command: &Path,
+    provider: &Provider,
     state: &mut State,
     destinations: impl IntoIterator<Item = Destination<'a>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -372,7 +425,12 @@ fn dispatch<'a>(
             state_path,
             state,
             destination,
-            |recipient, id| send(&runtime, command, recipient, id, managed, COMMAND_TIMEOUT),
+            |recipient, id| match provider {
+                Provider::Command(command) => {
+                    send(&runtime, command, recipient, id, managed, COMMAND_TIMEOUT)
+                }
+                Provider::Hosted { endpoint, proof } => hosted_send(endpoint, proof, recipient, id),
+            },
         ) {
             Ok((sent, dropped)) => {
                 delivered += sent;
@@ -414,15 +472,16 @@ pub fn validate_static_mailboxes(mailboxes: &[String]) -> io::Result<()> {
 }
 
 /// Run one bounded sweep. Installation initializes a high water mark before enabling notifications.
-pub fn run(
+pub fn run<'a>(
     queue: &Path,
     registration: &Path,
     state_path: &Path,
-    command: &Path,
+    provider: impl Into<Provider<'a>>,
     mailboxes: &[String],
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     validate_static_mailboxes(mailboxes)?;
-    let (queue_meta, _lock, conn) = open_run(queue, registration, state_path, command)?;
+    let provider = provider.into();
+    let (queue_meta, _lock, conn) = open_run(queue, registration, state_path, &provider)?;
     {
         let _dispatch = crate::mailbox_generation::lock_dispatch(queue)?;
         for mailbox in mailboxes {
@@ -480,7 +539,7 @@ pub fn run(
         queue,
         registration,
         state_path,
-        command,
+        &provider,
         &mut state,
         mailboxes.iter().map(|mailbox| Destination {
             mailbox,
@@ -517,17 +576,18 @@ fn read_config(path: &Path) -> io::Result<RelayConfig> {
 }
 
 /// Reload the private recipient map and preserve the progress of unchanged generations.
-pub fn run_config(
+pub fn run_config<'a>(
     queue: &Path,
     registration: &Path,
     state_path: &Path,
-    command: &Path,
+    provider: impl Into<Provider<'a>>,
     config_path: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     if !config_path.is_absolute() || config_path == state_path {
         return Err(io::Error::other("invalid arrival notifier recipient configuration").into());
     }
-    let (queue_meta, _lock, conn) = open_run(queue, registration, state_path, command)?;
+    let provider = provider.into();
+    let (queue_meta, _lock, conn) = open_run(queue, registration, state_path, &provider)?;
     let config = read_config(config_path)?;
     let existing = load(state_path)?;
     let fresh = existing.is_none();
@@ -565,7 +625,7 @@ pub fn run_config(
         queue,
         registration,
         state_path,
-        command,
+        &provider,
         &mut state,
         config.iter().map(|(mailbox, target)| Destination {
             mailbox,

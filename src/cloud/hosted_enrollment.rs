@@ -19,7 +19,7 @@ use std::{
 use url::Url;
 use uuid::Uuid;
 
-const FILE: &str = "hosted-enrollment.json";
+pub(crate) const FILE: &str = "hosted-enrollment.json";
 const RESUME: &str = "Run the same init --reserve-address command with the same --home to resume.";
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +110,40 @@ fn load(path: &Path) -> Result<Option<Enrollment>, String> {
         descriptor.validate(unix.as_ref().ok_or("missing hosted Unix origin intent")?)?;
     }
     Ok(Some(saved))
+}
+
+pub(crate) fn notify_provider(
+    path: &Path,
+) -> Result<Option<radio999k::arrival_notify::Provider<'static>>, String> {
+    let Some(saved) = load(path)? else {
+        return Ok(None);
+    };
+    let Some(binding) = saved.binding else {
+        return Ok(None);
+    };
+    let origin = https_origin(&saved.origin);
+    #[cfg(test)]
+    let origin = origin.or_else(|error| {
+        Url::parse(&saved.origin)
+            .ok()
+            .filter(|u| {
+                u.scheme() == "http"
+                    && matches!(u.host_str(), Some("127.0.0.1" | "[::1]"))
+                    && u.origin().ascii_serialization() + "/" == saved.origin
+            })
+            .ok_or(error)
+    });
+    let mut endpoint = origin?;
+    let id =
+        Uuid::parse_str(&binding.installation_id).map_err(|_| "invalid hosted installation ID")?;
+    if id.is_nil() || id.to_string() != binding.installation_id {
+        return Err("invalid hosted installation ID".into());
+    }
+    endpoint.set_path(&format!("/v1/enrollments/{id}/notify"));
+    Ok(Some(radio999k::arrival_notify::Provider::Hosted {
+        endpoint,
+        proof: saved.proof,
+    }))
 }
 
 fn save(path: &Path, enrollment: &Enrollment) -> Result<(), String> {
@@ -748,6 +782,107 @@ mod tests {
         let mut body = vec![0; content_length];
         reader.read_exact(&mut body).unwrap();
         (request, proof, body)
+    }
+
+    #[test]
+    fn hosted_notify_cli_retries_then_commits_the_cursor() {
+        use clap::Parser;
+        use radio999k::{Envelope, Queue};
+        let home = temp_home();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let mut enrollment = new_enrollment(&origin);
+        let installation = Uuid::new_v4();
+        enrollment.binding = Some(Binding {
+            installation_id: installation.to_string(),
+            public_url: "https://example.test".into(),
+            expires_at: "".into(),
+        });
+        let path = home.path().join(FILE);
+        save(&path, &enrollment).unwrap();
+        let db = home.path().join("queue");
+        let registration = home.path().join("registration");
+        let state = home.path().join("state");
+        let config = home.path().join("targets");
+        let recipient = "synthetic@bot.cue.im";
+        private_file::replace_private(
+            &registration,
+            br#"{"dot":{"mailbox":"dot","revoked":false},"cue":{"mailbox":"cue","revoked":false}}"#,
+        )
+        .unwrap();
+        private_file::replace_private(
+            &config,
+            serde_json::json!({"cue":{"generation":"cue","after":0,"recipient":recipient}})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut q = Queue::open(&db).unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let invoke = || {
+            crate::run_cli(crate::Cli::parse_from([
+                "999k",
+                "notify-arrivals",
+                "--queue",
+                db.to_str().unwrap(),
+                "--registration",
+                registration.to_str().unwrap(),
+                "--state",
+                state.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--hosted-enrollment",
+                path.to_str().unwrap(),
+            ]))
+        };
+        invoke().unwrap();
+        for statuses in [&[502, 429, 200][..], &[403][..], &[400][..]] {
+            let id = q
+                .send(Envelope {
+                    sender: "dot".into(),
+                    recipient: "cue".into(),
+                    body: "private body".into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: None,
+                })
+                .unwrap()
+                .message
+                .id;
+            for &status in statuses {
+                thread::scope(|scope| {
+                    let server = scope.spawn(|| {
+                        let (mut stream, _) = listener.accept().unwrap();
+                        let (request, auth, body) = read_request(&stream);
+                        assert_eq!(
+                            request,
+                            format!("POST /v1/enrollments/{installation}/notify HTTP/1.1")
+                        );
+                        assert!(auth == format!("Bearer {}", enrollment.proof));
+                        assert_eq!(
+                            serde_json::from_slice::<Value>(&body).unwrap(),
+                            serde_json::json!({"to":recipient,"message_id":id})
+                        );
+                        write!(
+                            stream,
+                            "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n"
+                        )
+                        .unwrap();
+                    });
+                    let result = invoke();
+                    if status == 200 {
+                        result.unwrap()
+                    } else {
+                        let error = result.unwrap_err().to_string();
+                        for secret in [origin.as_str(), recipient, enrollment.proof.as_str()] {
+                            assert!(!error.contains(secret));
+                        }
+                    }
+                    server.join().unwrap();
+                });
+            }
+            invoke().unwrap();
+        }
     }
 
     fn operator(

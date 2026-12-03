@@ -457,6 +457,21 @@ fn orca_bootstraps_after_address_only_reservation() {
         .unwrap();
     assert_eq!(id_after, id);
     assert!(scope.mcp_paths.is_empty());
+    for (peer, recipient) in [
+        ("cue", "test@bot.cue.im"),
+        ("instinct", "test@mail.instinct.com"),
+    ] {
+        let options = Options {
+            email_recipient: Some(recipient),
+            ..orca_options()
+        };
+        init_selected(&home, peer, &options, Some(&jobs), true).unwrap();
+        assert!(state(&home).relay_command.is_none());
+        assert_eq!(email_wake(&home).unwrap()["state"], "configured");
+    }
+    let plist = fs::read_to_string(directory.join(format!("{RELAY_LABEL}.plist"))).unwrap();
+    assert!(plist.contains("--hosted-enrollment"));
+    assert!(!plist.contains("--command"));
 }
 
 #[test]

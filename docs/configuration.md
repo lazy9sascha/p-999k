@@ -128,7 +128,7 @@ Set `--port` at first staging to select a port other than 54843.
 Each macOS login uses one managed home and one fixed pair of labels, `pigeonmq.hub` and `pigeonmq.email-relay`.
 The hub binds only to loopback. Apply and remove all profiles for that login against the same home.
 
-For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. If the hub has no saved relay command, also supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or relay command.
+For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or delivery provider.
 
 Cue and Instinct can stage a protected Bearer on a new installation.
 Dot, Codex Cloud, Muse, and Grok Bot need a prepared connector policy and registration.
@@ -148,12 +148,14 @@ Reconfigure the app with the new Bearer. Earlier messages remain outside the rep
 ### Opt in to email arrivals
 
 For Cue, supply its approved address with `--email-recipient` when staging automatic notifications. The observed Cue exchange used a manual ID-only email. Instinct’s verified arrival used a manual iMessage in its existing conversation. The CLI also supports an explicitly configured Instinct email address.
-On first email setup pass `--relay-command` with an absolute path to an owner-private executable.
+On first self-hosted email setup pass `--relay-command` with an absolute path to an owner-private executable.
 The command receives two arguments, the email destination and the 999K message ID.
 Use an absolute interpreter path in scripts and absolute paths to their dependencies.
 The managed relay supplies a restricted system `PATH`.
 Configure the command using your existing provider login and use the ID as its idempotency key.
 The provider must suppress repeat sends for at least 24 hours.
+
+The managed hosted job runs `999k notify-arrivals --hosted-enrollment <PATH>` with the private enrollment file and recipient map. A self-hosted job uses `--command <PATH>` instead.
 
 Email membership is stored in an owner-private configuration file.
 The `pigeonmq.email-relay` service is created for the first selected mailbox.

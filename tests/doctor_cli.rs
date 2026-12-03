@@ -128,6 +128,29 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
         &registry,
         json!({"state":"configured","unconfigured_peers":[]}),
     );
+    registry["relay_command"] = Value::Null;
+    registry["profiles"]["instinct"]["phase"] = json!("active");
+    registry["profiles"]["instinct"]["email_recipient"] = json!("owner@example.invalid");
+    let enrollment = json!({"origin":ORIGIN,"request_id":uuid::Uuid::new_v4().to_string(),"user_code":CODE,"proof":PROOF,"binding":{"installation_id":uuid::Uuid::new_v4().to_string(),"public_url":"https://example.test","expires_at":"2026-01-01T00:00:00Z"}});
+    private_file::replace_private(
+        &home.join("hosted-enrollment.json"),
+        enrollment.to_string().as_bytes(),
+    )
+    .unwrap();
+    let relay = json!({"cue":{"generation":"cue","after":0,"recipient":"owner@example.invalid"},"instinct":{"generation":"instinct","after":0,"recipient":"owner@example.invalid"}});
+    private_file::replace_private(
+        &managed.join("relay-profiles.json"),
+        relay.to_string().as_bytes(),
+    )
+    .unwrap();
+    check(
+        &registry,
+        json!({"state":"configured","unconfigured_peers":[]}),
+    );
+    assert_eq!(
+        doctor(home, &[]).1["peers"]["relay_profiles"],
+        json!({"state":"configured","count":2})
+    );
 }
 
 #[test]
