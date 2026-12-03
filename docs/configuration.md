@@ -488,8 +488,7 @@ To accept text tasks, run `999k serve-hub` with `--a2a-auth-policy PATH`,
 Use `--auth-policy PATH` to also mount the generic API. A2A uses that policy when its own policy is omitted.
 The A2A flags enable the public Agent Card at `GET /.well-known/agent-card.json`
 and the Bearer-authenticated JSON-RPC endpoint at `POST /a2a`. Both routes are
-off by default. Grant the caller mailbox access, send permission for the target,
-and read permission to poll. Polling with `tasks/get` returns `completed` once a linked reply exists and the original request is acknowledged. It returns `failed` when the
+off by default. Grant the caller `send` and include the target in `send_to` for `SendMessage`. Grant `read` to poll its own tasks. The card advertises the JSON-RPC endpoint in `supportedInterfaces`. For local connections, the advertised URL may use HTTP on 127.0.0.1 or [::1]. New tasks start in `TASK_STATE_SUBMITTED`. Polling with `GetTask` returns `TASK_STATE_COMPLETED` once a linked reply exists and the original request is acknowledged. It returns `TASK_STATE_FAILED` when the
 request reaches the dead-letter queue without a reply.
 
 ## A2A receiver
@@ -498,7 +497,7 @@ The foreground receiver forwards queued text from a mailbox to one
 configured [A2A 1.0 JSON-RPC agent](https://a2a-protocol.org/latest/specification/#9-json-rpc-protocol-binding).
 
 Use the Agent Card to find the agent's JSON-RPC URL and authentication
-requirements. The receiver uses `SendMessage` and `GetTask`. It accepts an
+requirements. At `/.well-known/agent-card.json`, discovery selects the A2A 1.0 JSONRPC entry in `supportedInterfaces`. The receiver uses `SendMessage` or, with streaming enabled, `SendStreamingMessage`. It polls pending tasks with `GetTask` and extracts the reply on `TASK_STATE_COMPLETED`. It accepts an
 endpoint with no authentication or with a Bearer token you provide. Choose
 an agent that completes from one text request with either a text message or
 a task that returns text.

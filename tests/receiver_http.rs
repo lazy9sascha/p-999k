@@ -53,7 +53,7 @@ impl Hub {
         drop(Queue::open(&db).unwrap());
         fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
         let policy = home.path().join("policy.json");
-        let principals: Vec<Value> = [("receiver-test", TOKEN), ("other-owner", OTHER_TOKEN)]
+        let mut principals: Vec<Value> = [("receiver-test", TOKEN), ("other-owner", OTHER_TOKEN)]
             .into_iter()
             .map(|(id, token)| {
                 json!({
@@ -64,6 +64,16 @@ impl Hub {
                 })
             })
             .collect();
+        if recipient == "inbound" {
+            let hash = Sha256::digest(A2A_TOKEN)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            principals.push(json!({
+                "id":"a2a-client", "token_sha256":hash, "revoked":false,
+                "operations":["send","read"], "send_to":[recipient], "mailboxes":[]
+            }));
+        }
         fs::write(&policy, json!({"principals": principals}).to_string()).unwrap();
         let registry = home.path().join("registration.json");
         fs::write(
@@ -105,6 +115,14 @@ impl Hub {
             command.arg("--profiles-file").arg(manifest);
         } else {
             command.arg("--auth-policy").arg(&policy);
+        }
+        if recipient == "inbound" {
+            command.args([
+                "--a2a-inbound-mailbox",
+                recipient,
+                "--a2a-public-url",
+                &format!("http://127.0.0.1:{port}/a2a"),
+            ]);
         }
         let mut hub = Self {
             child: command.spawn().unwrap(),
@@ -178,14 +196,83 @@ impl Hub {
 }
 
 #[test]
+fn a2a_receiver_round_trip() {
+    let origin = Hub::start_for(true, "a2a");
+    let target = Hub::start_for(false, "inbound");
+    let home = origin._home.path();
+    let binding = home.join("binding");
+    let token = home.join("token");
+    let agent = home.join("agent");
+    for (path, bytes) in [(&token, TOKEN.as_bytes()), (&agent, A2A_TOKEN.as_bytes())] {
+        radio999k::private_file::replace_private(path, bytes).unwrap();
+    }
+    let config = json!({
+        "hub_port":origin.port, "hub_token_file":token, "agent_token_file":agent,
+        "agent_card_url":format!("http://127.0.0.1:{}/.well-known/agent-card.json",target.port)
+    });
+    radio999k::private_file::replace_private(&binding, &serde_json::to_vec(&config).unwrap())
+        .unwrap();
+    let original = origin.send_to("a2a");
+    let mut receiver = Command::new(env!("CARGO_BIN_EXE_999k"))
+        .env_clear()
+        .env("HOME", home)
+        .args(["a2a-receiver", "--once", "--binding"])
+        .arg(binding)
+        .spawn()
+        .unwrap();
+    let mut queue = Queue::open_existing(&target.db).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let delivery = loop {
+        if let Some(d) = queue.receive("inbound", Duration::from_secs(30)).unwrap() {
+            break d;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(delivery.message.envelope.body, original.envelope.body);
+    let id = delivery.message.id;
+    queue
+        .reply_and_ack(
+            "inbound",
+            &id,
+            &delivery.receipt,
+            Envelope {
+                sender: "inbound".into(),
+                recipient: delivery.message.envelope.sender,
+                body: "round trip answer".into(),
+                correlation_id: Some(id.clone()),
+                in_reply_to: Some(id.clone()),
+                idempotency_key: None,
+            },
+        )
+        .unwrap();
+    assert!(receiver.wait().unwrap().success());
+    assert_eq!(target.stored(&id), (1, true, 1));
+    assert_eq!(origin.stored(&original.id), (1, true, 1));
+    let origin = Queue::open_existing(&origin.db).unwrap();
+    let reply = origin
+        .acknowledged_reply_id(&original.id, "a2a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        origin
+            .observe_ordinary(&reply, "peer")
+            .unwrap()
+            .envelope
+            .body,
+        "round trip answer"
+    );
+}
+
+#[test]
 fn a2a_receiver_commits_one_reply_and_resumes_only_known_tasks() {
     let hub = Hub::start_for(true, "a2a");
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let working = json!({"id":"fixture-task","status":{"state":"TASK_STATE_WORKING"}});
-        let completed = json!({"id":"fixture-task","status":{"state":"TASK_STATE_COMPLETED"},
-            "artifacts":[{"parts":[{"text":"delayed fixture answer"}]}]});
+        let working = json!({"id":"fixture-task","contextId":"fixture-context","status":{"state":"TASK_STATE_WORKING"}});
+        let completed = json!({"id":"fixture-task","contextId":"fixture-context","status":{"state":"TASK_STATE_COMPLETED"},
+            "artifacts":[{"artifactId":"answer","parts":[{"text":"delayed fixture answer"}]}]});
         let steps = [
             (
                 "SendMessage",

@@ -122,6 +122,8 @@ struct Part {
 
 #[derive(Deserialize)]
 struct Artifact {
+    #[serde(rename = "artifactId")]
+    id: Option<String>,
     parts: Vec<Part>,
 }
 
@@ -271,29 +273,101 @@ fn rpc_result<T: DeserializeOwned>(id: u8, bytes: &[u8]) -> Result<T> {
     serde_json::from_value(reply["result"].clone()).map_err(|_| "invalid_a2a_response")
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum StreamEvent {
+    Task(Task),
+    Message(AgentMessage),
+    StatusUpdate {
+        task_id: String,
+        status: TaskStatus,
+    },
+    ArtifactUpdate {
+        task_id: String,
+        artifact: Artifact,
+        #[serde(default)]
+        append: bool,
+    },
+}
+
+fn merge_event(last: Option<Submission>, event: StreamEvent) -> Result<Submission> {
+    let previous = match last {
+        Some(Submission::Task(task))
+            if matches!(task.status.state, TaskState::Submitted | TaskState::Working) =>
+        {
+            Some(task)
+        }
+        None => None,
+        _ => return Err("invalid_a2a_response"),
+    };
+    if previous.is_some() && matches!(event, StreamEvent::Message(_)) {
+        return Err("invalid_a2a_response");
+    }
+    let task_for = |id: String| -> Result<Task> {
+        match previous {
+            Some(task) if task.id != id => Err("a2a_task_id_mismatch"),
+            Some(task) => Ok(task),
+            None => Ok(Task {
+                id,
+                status: TaskStatus {
+                    state: TaskState::Working,
+                    message: None,
+                },
+                artifacts: vec![],
+            }),
+        }
+    };
+    let task = match event {
+        StreamEvent::Message(m) => return Ok(Submission::Message(m)),
+        StreamEvent::Task(mut task) => {
+            let previous = task_for(task.id.clone())?;
+            if task.artifacts.is_empty() {
+                task.artifacts = previous.artifacts;
+            }
+            task
+        }
+        StreamEvent::StatusUpdate { task_id, status } => {
+            let mut task = task_for(task_id)?;
+            task.status = status;
+            task
+        }
+        StreamEvent::ArtifactUpdate {
+            task_id,
+            mut artifact,
+            append,
+        } => {
+            let mut task = task_for(task_id)?;
+            if artifact.id.as_deref().is_none_or(str::is_empty) {
+                return Err("invalid_a2a_response");
+            }
+            match task.artifacts.iter_mut().find(|a| a.id == artifact.id) {
+                Some(existing) if append => {
+                    if let Some(tail) = existing.parts.last_mut().and_then(|p| p.text.as_mut())
+                        && let Some(head) = artifact.parts.first_mut().and_then(|p| p.text.take())
+                    {
+                        tail.push_str(&head);
+                    }
+                    existing
+                        .parts
+                        .extend(artifact.parts.into_iter().filter(|p| p.text.is_some()));
+                }
+                Some(existing) => *existing = artifact,
+                None => task.artifacts.push(artifact),
+            }
+            task
+        }
+    };
+    Ok(Submission::Task(task))
+}
+
 fn stream_result(bytes: &[u8]) -> Result<Submission> {
     let stream = std::str::from_utf8(bytes).map_err(|_| "invalid_a2a_response")?;
     let mut last = None;
     let mut frame = String::new();
     for line in stream.lines().chain(std::iter::once("")) {
         if line.is_empty() && !frame.is_empty() {
-            let next = rpc_result(1, frame.as_bytes())?;
-            if let Some(previous) = &last {
-                match previous {
-                    Submission::Task(task)
-                        if matches!(
-                            task.status.state,
-                            TaskState::Working | TaskState::Submitted
-                        ) =>
-                    {
-                        if matches!(&next, Submission::Task(next_task) if next_task.id != task.id) {
-                            return Err("a2a_task_id_mismatch");
-                        }
-                    }
-                    _ => return Err("invalid_a2a_response"),
-                }
-            }
-            last = Some(next);
+            let event: StreamEvent = rpc_result(1, frame.as_bytes())?;
+            last = Some(merge_event(last, event)?);
             frame.clear();
         } else if let Some(data) = line.strip_prefix("data:") {
             frame.push_str(data.strip_prefix(' ').unwrap_or(data));
@@ -357,7 +431,19 @@ impl Agent {
                 let bytes = request_bytes(client.get(card.clone()), token.as_deref())?;
                 let value =
                     mcp_request::strict_json(&bytes).map_err(|_| "invalid_a2a_agent_card")?;
-                let url = endpoint_url(value["url"].as_str().ok_or("invalid_a2a_agent_card")?)?;
+                let interface = match value.get("supportedInterfaces") {
+                    Some(interfaces) => interfaces
+                        .as_array()
+                        .and_then(|entries| {
+                            entries.iter().find(|entry| {
+                                entry["protocolBinding"] == "JSONRPC"
+                                    && entry["protocolVersion"] == "1.0"
+                            })
+                        })
+                        .ok_or("invalid_a2a_agent_card")?,
+                    None => &value,
+                };
+                let url = endpoint_url(interface["url"].as_str().ok_or("invalid_a2a_agent_card")?)?;
                 if url.origin() != card.origin() {
                     return Err("a2a_credential_origin_mismatch");
                 }
@@ -386,7 +472,7 @@ impl Agent {
             "configuration":{"returnImmediately":true,"historyLength":0,"acceptedOutputModes":["text/plain"]}
         });
         let request = if self.stream {
-            self.request(1, "message/stream", params)
+            self.request(1, "SendStreamingMessage", params)
                 .header("Accept", "text/event-stream")
         } else {
             self.request(1, "SendMessage", params)
@@ -400,7 +486,7 @@ impl Agent {
     }
 
     fn get_task(&self, id: &str) -> Result<Task> {
-        let method = if self.stream { "tasks/get" } else { "GetTask" };
+        let method = "GetTask";
         let request = self.request(2, method, json!({"id":id,"historyLength":0}));
         let task: Task = rpc_result(2, &request_bytes(request, self.token.as_deref())?)?;
         if task.id != id {
@@ -673,13 +759,13 @@ mod tests {
                     reader.read_exact(&mut body).unwrap();
                     let rpc: Value = serde_json::from_slice(&body).unwrap();
                     assert_eq!(rpc["method"], method);
-                    if method == "message/stream" {
+                    if method == "SendStreamingMessage" {
                         assert!(headers.contains("accept: text/event-stream\r\n"));
-                    } else if method == "tasks/get" {
+                    } else if method == "GetTask" {
                         assert_eq!(rpc["params"]["id"], "fixture-task");
                     }
                 }
-                let mime = if reply.method == Some("message/stream") {
+                let mime = if reply.method == Some("SendStreamingMessage") {
                     "text/event-stream"
                 } else {
                     "application/json"
@@ -717,7 +803,10 @@ mod tests {
         let (base, server) = mock_agent(
             |base| {
                 vec![
-                    card(json!({"url":format!("{base}/rpc")}).to_string()),
+                    card(json!({"url":"https://example.invalid/legacy","supportedInterfaces":[
+                        {"url":"https://example.invalid/grpc","protocolBinding":"GRPC","protocolVersion":"1.0"},
+                        {"url":format!("{base}/rpc"),"protocolBinding":"JSONRPC","protocolVersion":"1.0"}
+                    ]}).to_string()),
                     post(
                         "SendMessage",
                         rpc_reply(
@@ -768,6 +857,10 @@ mod tests {
                 "a2a_credential_origin_mismatch",
             ),
             (json!({}), "invalid_a2a_agent_card"),
+            (
+                json!({"supportedInterfaces":[],"url":invalid}),
+                "invalid_a2a_agent_card",
+            ),
         ] {
             let (base, server) = mock_agent(|_| vec![card(body.to_string())], false);
             config.agent_card_url = Some(format!("{base}/card"));
@@ -841,29 +934,30 @@ mod tests {
 
     #[test]
     fn stream_completes_or_recovers_admitted_task() {
-        let task = |state| json!({"id":"fixture-task","status":{"state":state}});
+        let task = |state| json!({"id":"fixture-task","contextId":"fixture-context","status":{"state":state}});
         let working = format!(
             ": heartbeat\r\ndata: {}\r\n\r\n",
             rpc_reply(1, json!({"task":task("TASK_STATE_WORKING")}))
         );
         let mut completed = task("TASK_STATE_COMPLETED");
-        completed["artifacts"] = json!([{"parts":[{"text":"fixture answer"}]}]);
+        completed["artifacts"] =
+            json!([{"artifactId":"answer","parts":[{"text":"fixture answer"}]}]);
         for recover in [false, true] {
             let (base, server) = mock_agent(
                 |_| {
                     if recover {
-                        let mut failure = post("tasks/get", String::new());
+                        let mut failure = post("GetTask", String::new());
                         failure.status = "503 Unavailable";
                         vec![
-                            post("message/stream", working.clone()),
+                            post("SendStreamingMessage", working.clone()),
                             failure,
-                            post("tasks/get", rpc_reply(2, completed.clone())),
+                            post("GetTask", rpc_reply(2, completed.clone())),
                         ]
                     } else {
                         let frame =
                             rpc_reply(1, json!({"task":completed})).replacen(',', ",\ndata:", 1);
                         vec![post(
-                            "message/stream",
+                            "SendStreamingMessage",
                             format!("{working}data: {frame}\n\n"),
                         )]
                     }
@@ -920,6 +1014,33 @@ mod tests {
     }
 
     #[test]
+    fn stream_assembles_artifact_chunks_before_completion() {
+        let frames = [
+            json!({"task":{"id":"one","status":{"state":"TASK_STATE_WORKING"}}}),
+            json!({"artifactUpdate":{"taskId":"one","artifact":{"artifactId":"answer","parts":[{"text":"hel"}]}}}),
+            json!({"artifactUpdate":{"taskId":"one","append":true,"artifact":{"artifactId":"answer","parts":[{"text":"lo"}]}}}),
+            json!({"statusUpdate":{"taskId":"one","status":{"state":"TASK_STATE_COMPLETED"}}}),
+        ];
+        let stream = frames
+            .map(|f| format!("data: {}\n\n", rpc_reply(1, f)))
+            .concat();
+        let Submission::Task(task) = stream_result(stream.as_bytes()).unwrap() else {
+            panic!("expected task")
+        };
+        assert_eq!(task.answer(), Ok("hello".into()));
+        assert!(matches!(task.status.state, TaskState::Completed));
+        assert_eq!(
+            stream_result(
+                stream
+                    .replace(r#""taskId":"one""#, r#""taskId":"two""#)
+                    .as_bytes()
+            )
+            .err(),
+            Some("a2a_task_id_mismatch")
+        );
+    }
+
+    #[test]
     fn stream_handles_agent_messages_and_rejects_invalid_events() {
         let frame = rpc_reply(
             1,
@@ -957,7 +1078,7 @@ mod tests {
         let (base, server) = mock_agent(
             |_| {
                 vec![post(
-                    "message/stream",
+                    "SendStreamingMessage",
                     ":".repeat(MAX_RESPONSE_BYTES as usize + 1),
                 )]
             },

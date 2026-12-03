@@ -160,6 +160,8 @@ adapter's mailbox policy, registration, and limits.
 | `POST /codex/mcp` | Codex Cloud | `pigeonmq-cloud-codex-policy.json` exists. `run` uses the central registration. |
 | `POST /cue/mcp` | Cue | The hub mounts Cue's protected policy and registration. Email is optional. |
 | `POST /instinct/mcp` | Instinct | The hub mounts Instinct's protected policy and registration. Email is optional. |
+| `GET /.well-known/agent-card.json` | Public A2A 1.0 Agent Card | Inbound A2A configured |
+| `POST /a2a` | Bearer-authenticated A2A JSON-RPC | Inbound A2A configured |
 | `POST /receiver` | Common leased receiver | `pigeonmq-cloud-codex-local-policy.json` exists. `run` uses the central registration. |
 
 A route whose policy is missing returns `404 profile_disabled`.

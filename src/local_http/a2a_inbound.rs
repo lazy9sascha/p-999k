@@ -3,7 +3,6 @@
 
 use crate::auth::{self, Operation};
 use radio999k::{Envelope, Error, Queue};
-use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use url::Url;
@@ -31,7 +30,9 @@ impl InboundConfig {
             return Err("invalid_mailbox");
         }
         let url = Url::parse(public_url).map_err(|_| "invalid_public_url")?;
-        if url.scheme() != "https"
+        let local_http =
+            url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+        if (url.scheme() != "https" && !local_http)
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -52,13 +53,12 @@ impl InboundConfig {
 
 pub fn agent_card(config: &InboundConfig) -> Value {
     json!({"name":"999K", "description":"Queue text tasks for a local agent.",
-        "url":config.public_url.as_str(), "version":env!("CARGO_PKG_VERSION"),
+        "version":env!("CARGO_PKG_VERSION"),
         "supportedInterfaces":[{"url":config.public_url.as_str(),"protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
-        "capabilities":{"streaming":false,"pushNotifications":false,"stateTransitionHistory":false},
+        "capabilities":{"streaming":false,"pushNotifications":false},
         "defaultInputModes":["text/plain"], "defaultOutputModes":["text/plain"], "skills":[],
         "securitySchemes":{"bearer":{"httpAuthSecurityScheme":{"scheme":"bearer"}}},
-        "securityRequirements":[{"schemes":{"bearer":{"list":[]}}}],
-        "authentication":{"schemes":["Bearer"]}})
+        "securityRequirements":[{"schemes":{"bearer":{"list":[]}}}]})
 }
 
 type Fault = (u16, i32, &'static str);
@@ -90,9 +90,6 @@ pub fn handle(
         Ok(p) => p,
         Err(e) => return error(&Value::Null, auth_error(e)),
     };
-    if let Err(e) = principal.mailbox(&config.mailbox) {
-        return error(&Value::Null, auth_error(e));
-    }
     if body.len() > MAX_WIRE_BYTES {
         return error(&Value::Null, (413, -32602, "request_too_large"));
     }
@@ -107,8 +104,8 @@ pub fn handle(
         return error(&Value::Null, (400, -32600, "invalid_request"));
     }
     let op = match request["method"].as_str() {
-        Some("message/send") => Operation::Send,
-        Some("tasks/get") => Operation::Read,
+        Some("SendMessage") => Operation::Send,
+        Some("GetTask") => Operation::Read,
         _ => return error(id, (200, -32601, "method_not_found")),
     };
     if let Err(e) = principal.operation(op) {
@@ -125,10 +122,16 @@ pub fn handle(
             || params.get("pushNotificationConfig").is_some()
             || request.get("pushNotificationConfig").is_some()
         {
-            return error(id, (200, -32602, "push_notifications_unsupported"));
+            return error(id, (200, -32003, "push_notifications_unsupported"));
         }
-        send(config, principal.id, &params["message"])
+        send(config, principal.id, &params["message"]).map(|task| json!({"task":task}))
     } else {
+        if let Err(e) = principal
+            .mailbox(&config.mailbox)
+            .or_else(|_| principal.target(&config.mailbox))
+        {
+            return error(id, auth_error(e));
+        }
         get(config, &principal.id, params)
     };
     match result {
@@ -142,12 +145,9 @@ fn send(config: &InboundConfig, sender: String, message: &Value) -> Result<Value
     let mut body = String::new();
     for (i, part) in parts.iter().enumerate() {
         let fields = part.as_object().ok_or(INVALID)?;
-        if fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "text" | "kind" | "metadata" | "mediaType" | "filename"
-            )
-        }) || fields.get("kind").is_some_and(|kind| kind != "text")
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "text" | "metadata" | "mediaType" | "filename"))
         {
             return Err(INVALID);
         }
@@ -175,40 +175,41 @@ fn send(config: &InboundConfig, sender: String, message: &Value) -> Result<Value
         sender: sender.clone(),
         recipient: config.mailbox.clone(),
         body,
-        correlation_id: None,
+        correlation_id: message["contextId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 128)
+            .map(str::to_owned),
         in_reply_to: None,
         idempotency_key: key.map(str::to_owned),
     };
     let mut queue = Queue::open_existing(&config.queue_path).map_err(|_| INTERNAL)?;
-    let reader = Connection::open_with_flags(&config.queue_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| INTERNAL)?;
-    // send_checked repeats this check under its IMMEDIATE writer transaction.
-    // The reader sees committed rows, excluding this transaction's own insert.
+    let reader = Queue::open_existing(&config.queue_path).map_err(|_| INTERNAL)?;
     let sent = queue
         .send_checked(envelope, || {
-            let allowed: bool = reader.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)
-                 OR (SELECT count(*) FROM (SELECT 1 FROM messages WHERE recipient=?2
-                     AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL LIMIT ?4)) < ?4",
-                params![sender, config.mailbox, key, config.max_pending_per_mailbox],
-                |row| row.get(0),
-            )?;
-            if allowed {
-                Ok(())
-            } else {
-                Err(Error::Invalid(FULL))
-            }
+            reader.check_pending_limit(
+                &sender,
+                &config.mailbox,
+                key,
+                config.max_pending_per_mailbox,
+            )
         })
         .map_err(|error| match error {
-            Error::Invalid(FULL) => (429, -32002, FULL),
+            Error::Invalid(FULL) => (429, -32000, FULL),
             Error::Conflict => (409, -32602, "message_id_conflict"),
             _ => INTERNAL,
         })?;
-    Ok(submitted(&sent.message.id))
+    Ok(submitted(
+        &sent.message.id,
+        sent.message
+            .envelope
+            .correlation_id
+            .as_deref()
+            .unwrap_or(&sent.message.id),
+    ))
 }
 
-fn submitted(id: &str) -> Value {
-    json!({"id":id,"status":{"state":"submitted"}})
+fn submitted(id: &str, context: &str) -> Value {
+    json!({"id":id,"contextId":context,"status":{"state":"TASK_STATE_SUBMITTED"}})
 }
 
 fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fault> {
@@ -226,6 +227,7 @@ fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fa
     if original.envelope.in_reply_to.is_some() || original.envelope.sender != caller {
         return Err((200, -32001, "task_not_found"));
     }
+    let context = original.envelope.correlation_id.as_deref().unwrap_or(id);
     let reply_id = queue
         .acknowledged_reply_id(id, &config.mailbox)
         .map_err(|_| INTERNAL)?;
@@ -234,14 +236,14 @@ fn get(config: &InboundConfig, caller: &str, params: &Value) -> Result<Value, Fa
             .observe_ordinary(&reply_id, &original.envelope.sender)
             .map_err(|_| INTERNAL)?;
         Ok(
-            json!({"id":id,"status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":reply.envelope.body}]}]}),
+            json!({"id":id,"contextId":context,"status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"artifactId":reply_id,"parts":[{"text":reply.envelope.body}]}]}),
         )
     } else if queue
         .is_dead_lettered(id, &config.mailbox)
         .map_err(|_| INTERNAL)?
     {
-        Ok(json!({"id":id,"status":{"state":"failed"}}))
+        Ok(json!({"id":id,"contextId":context,"status":{"state":"TASK_STATE_FAILED"}}))
     } else {
-        Ok(submitted(id))
+        Ok(submitted(id, context))
     }
 }

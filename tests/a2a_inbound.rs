@@ -42,7 +42,7 @@ impl Fixture {
                     .map(|b| format!("{b:02x}"))
                     .collect();
                 json!({"id":id, "token_sha256":digest, "revoked":false, "operations":operations,
-                "send_to":[mailbox], "mailboxes":[mailbox]})
+                "send_to":[mailbox], "mailboxes":if id=="client" {vec![]} else {vec![mailbox]}})
             })
             .collect();
         fs::write(
@@ -67,7 +67,7 @@ impl Fixture {
         )
     }
     fn send(&self, key: &str) -> (u16, Value) {
-        self.call("client", "message/send", message(key))
+        self.call("client", "SendMessage", message(key))
     }
     fn count(&self) -> i64 {
         Connection::open(&self.cfg.queue_path)
@@ -83,31 +83,34 @@ fn message(key: &str) -> Value {
 #[test]
 fn methods_require_bearer_mailbox_and_operation() {
     let f = Fixture::new();
-    for method in ["message/send", "tasks/get"] {
+    for method in ["SendMessage", "GetTask"] {
         for who in ["", "invalid"] {
             assert_eq!(f.call(who, method, message("x")).0, 401);
         }
         assert_eq!(f.call("other", method, message("x")).0, 403);
     }
-    assert_eq!(f.call("reader", "message/send", message("x")).0, 403);
-    assert_eq!(f.call("writer", "tasks/get", json!({"id":"x"})).0, 403);
+    assert_eq!(f.call("reader", "SendMessage", message("x")).0, 403);
+    assert_eq!(f.call("writer", "GetTask", json!({"id":"x"})).0, 403);
     assert_eq!(
         f.call("client", "tasks/cancel", json!({})).1["error"]["code"],
         -32601
     );
+    for legacy in ["message/send", "tasks/get"] {
+        assert_eq!(
+            f.call("client", legacy, message("x")).1["error"]["code"],
+            -32601
+        );
+    }
     assert_eq!(f.count(), 0);
 }
 #[test]
 fn foreign_task_is_indistinguishable_from_missing() {
     let mut f = Fixture::new();
-    let id = f.send("x").1["result"]["id"].clone();
+    let id = f.send("x").1["result"]["task"]["id"].clone();
     assert!(id.is_string());
     f.cfg.mailbox = "second".into();
-    let foreign = f.call("other", "tasks/get", json!({"id":id}));
-    assert_eq!(
-        foreign,
-        f.call("other", "tasks/get", json!({"id":"missing"}))
-    );
+    let foreign = f.call("other", "GetTask", json!({"id":id}));
+    assert_eq!(foreign, f.call("other", "GetTask", json!({"id":"missing"})));
     assert_eq!(
         foreign.1["error"],
         json!({"code":-32001,"message":"task_not_found"})
@@ -125,8 +128,8 @@ fn callback_configuration_rejected_before_queue_access() {
             .unwrap()
             .extend(configuration.as_object().unwrap().clone());
         assert_eq!(
-            f.call("client", "message/send", p).1["error"],
-            json!({"code":-32602,"message":"push_notifications_unsupported"})
+            f.call("client", "SendMessage", p).1["error"],
+            json!({"code":-32003,"message":"push_notifications_unsupported"})
         );
     }
     assert_eq!(f.count(), 0);
@@ -142,7 +145,7 @@ fn only_bounded_text_is_accepted() {
         json!([{"text":"a".repeat(MAX_BODY_BYTES)},{"text":"b"}]),
     ] {
         assert_eq!(
-            f.call("client", "message/send", json!({"message":{"parts":parts}}))
+            f.call("client", "SendMessage", json!({"message":{"parts":parts}}))
                 .1["error"]["code"],
             -32602
         );
@@ -151,10 +154,10 @@ fn only_bounded_text_is_accepted() {
     assert!(
         f.call(
             "client",
-            "message/send",
-            json!({"message":{"parts":[{"kind":"text","text":"a".repeat(MAX_BODY_BYTES)}]}})
+            "SendMessage",
+            json!({"message":{"parts":[{"text":"a".repeat(MAX_BODY_BYTES)}]}})
         )
-        .1["result"]["id"]
+        .1["result"]["task"]["id"]
             .is_string()
     );
 }
@@ -162,20 +165,24 @@ fn only_bounded_text_is_accepted() {
 fn backlog_counts_leased_tasks_and_allows_replay_at_capacity() {
     let mut f = Fixture::new();
     f.cfg.max_pending_per_mailbox = 2;
+    radio999k::mailbox_generation::retire(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
+    radio999k::mailbox_generation::reactivate(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
     let first = f.send("one");
-    assert!(first.1["result"]["id"].is_string());
-    assert!(f.send("two").1["result"]["id"].is_string());
+    assert!(first.1["result"]["task"]["id"].is_string());
+    assert!(f.send("two").1["result"]["task"]["id"].is_string());
     let mut q = Queue::open_existing(&f.cfg.queue_path).unwrap();
     let lease = q
         .receive(&f.cfg.mailbox, Duration::from_secs(30))
         .unwrap()
         .unwrap();
-    assert_eq!(f.send("three").0, 429);
+    let (status, full) = f.send("three");
+    assert_eq!(status, 429);
+    assert_eq!(full["error"]["code"], -32000);
     assert_eq!(f.send("one"), first);
     assert_eq!(f.count(), 2);
     q.ack(&f.cfg.mailbox, &lease.message.id, &lease.receipt)
         .unwrap();
-    assert!(f.send("three").1["result"]["id"].is_string());
+    assert!(f.send("three").1["result"]["task"]["id"].is_string());
 }
 #[test]
 fn concurrent_sends_cannot_overbook() {
@@ -202,14 +209,16 @@ fn concurrent_sends_cannot_overbook() {
 #[test]
 fn linked_local_reply_completes_task() {
     let f = Fixture::new();
-    let req = f.send("one").1;
-    let id = req["result"]["id"].as_str().unwrap();
+    let mut params = message("one");
+    params["message"]["contextId"] = json!("shared-context");
+    let req = f.call("client", "SendMessage", params).1;
+    let id = req["result"]["task"]["id"].as_str().unwrap();
     assert_eq!(
-        req["result"],
-        json!({"id":id,"status":{"state":"submitted"}})
+        req["result"]["task"],
+        json!({"id":id,"contextId":"shared-context","status":{"state":"TASK_STATE_SUBMITTED"}})
     );
-    let get = || f.call("client", "tasks/get", json!({"id":id})).1;
-    assert_eq!(get(), req);
+    let get = || f.call("client", "GetTask", json!({"id":id})).1;
+    assert_eq!(get()["result"], req["result"]["task"]);
     let mut q = Queue::open_existing(&f.cfg.queue_path).unwrap();
     let lease = q
         .receive(&f.cfg.mailbox, Duration::from_secs(30))
@@ -224,7 +233,7 @@ fn linked_local_reply_completes_task() {
             sender: f.cfg.mailbox.clone(),
             recipient: "client".into(),
             body: "exact\nreply".into(),
-            correlation_id: Some(id.into()),
+            correlation_id: Some("shared-context".into()),
             in_reply_to: Some(id.into()),
             idempotency_key: None,
         },
@@ -232,7 +241,7 @@ fn linked_local_reply_completes_task() {
     .unwrap();
     assert_eq!(
         get()["result"],
-        json!({"id":id,"status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"exact\nreply"}]}]})
+        json!({"id":id,"contextId":"shared-context","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"artifactId":q.acknowledged_reply_id(id,&f.cfg.mailbox).unwrap().unwrap(),"parts":[{"text":"exact\nreply"}]}]})
     );
     Connection::open(&f.cfg.queue_path)
         .unwrap()
@@ -241,9 +250,9 @@ fn linked_local_reply_completes_task() {
             [id],
         )
         .unwrap();
-    assert_eq!(get(), req);
+    assert_eq!(get()["result"], req["result"]["task"]);
     // Another principal authorized on the same mailbox must not read this caller's task.
-    let (status, denied) = f.call("reader", "tasks/get", json!({"id":id}));
+    let (status, denied) = f.call("reader", "GetTask", json!({"id":id}));
     assert_eq!(status, 200);
     assert_eq!(denied["error"]["code"], -32001);
     assert_eq!(denied["error"]["message"], "task_not_found");
@@ -254,9 +263,13 @@ fn card_exposes_only_public_identity() {
     let card = agent_card(&f.cfg);
     assert_eq!(
         card["capabilities"],
-        json!({"pushNotifications":false,"streaming":false,"stateTransitionHistory":false})
+        json!({"pushNotifications":false,"streaming":false})
     );
-    assert_eq!(card["url"], "https://example.invalid/a2a");
+    assert_eq!(
+        card["supportedInterfaces"][0]["url"],
+        "https://example.invalid/a2a"
+    );
+    assert!(card.get("authentication").is_none() && card.get("url").is_none());
     assert_eq!(f.cfg.max_pending_per_mailbox, 64);
     for private in [
         &f.cfg.mailbox,
@@ -271,7 +284,7 @@ fn card_exposes_only_public_identity() {
 fn dead_letter_without_reply_fails_task() {
     let f = Fixture::new();
     let task = f.send("expired").1;
-    let id = task["result"]["id"].as_str().unwrap();
+    let id = task["result"]["task"]["id"].as_str().unwrap();
     let mut q = Queue::open_existing(&f.cfg.queue_path).unwrap();
     q.receive(&f.cfg.mailbox, Duration::from_secs(30))
         .unwrap()
@@ -289,8 +302,8 @@ fn dead_letter_without_reply_fails_task() {
             .is_none()
     );
     assert_eq!(
-        f.call("client", "tasks/get", json!({"id":id})).1["result"],
-        json!({"id":id,"status":{"state":"failed"}})
+        f.call("client", "GetTask", json!({"id":id})).1["result"],
+        json!({"id":id,"contextId":id,"status":{"state":"TASK_STATE_FAILED"}})
     );
 }
 
@@ -370,7 +383,10 @@ fn check_mount(policy_flag: &str) {
         .unwrap()
         .json::<Value>()
         .unwrap();
-    assert_eq!(card["url"], "https://example.invalid/a2a");
+    assert_eq!(
+        card["supportedInterfaces"][0]["url"],
+        "https://example.invalid/a2a"
+    );
     let card_url = format!("http://{addr}{}", inbound::CARD_PATH);
     assert_eq!(
         client
@@ -422,9 +438,15 @@ fn check_mount(policy_flag: &str) {
             .json::<Value>()
             .unwrap()
     };
-    let sent = call("message/send", message("http"));
-    assert_eq!(sent["result"]["status"]["state"], "submitted");
-    assert_eq!(call("tasks/get", json!({"id":sent["result"]["id"]})), sent);
+    let sent = call("SendMessage", message("http"));
+    assert_eq!(
+        sent["result"]["task"]["status"]["state"],
+        "TASK_STATE_SUBMITTED"
+    );
+    assert_eq!(
+        call("GetTask", json!({"id":sent["result"]["task"]["id"]}))["result"],
+        sent["result"]["task"]
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

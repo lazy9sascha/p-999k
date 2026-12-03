@@ -30,6 +30,25 @@ fn read_dead_letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeadLetterEntry
 const PAGE_SIZE: usize = 20;
 
 impl Queue {
+    pub fn check_pending_limit(
+        &self,
+        sender: &str,
+        mailbox: &str,
+        key: Option<&str>,
+        limit: u32,
+    ) -> Result<()> {
+        let allowed: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)
+             OR (SELECT count(*) FROM (SELECT 1 FROM messages WHERE recipient=?2
+                 AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL LIMIT ?4)) < ?4",
+            params![sender, mailbox, key, limit], |row| row.get(0))?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::Invalid("backlog_full"))
+        }
+    }
+
     /// Trusted-host observation only: no claim, receipt, ACK, or RPC visibility.
     // OBS-01, OBS-02: observation without claim or ACK.
     pub fn observe_ordinary(&self, id: &str, recipient: &str) -> Result<Message> {
