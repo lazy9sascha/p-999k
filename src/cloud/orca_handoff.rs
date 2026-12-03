@@ -11,10 +11,10 @@ pub(crate) fn intake(peer: &str) -> &'static str {
             "In the existing GrokBot app, use its private runtime to read the original and use p-999k_reply with its original message ID. Reuse or configure one dedicated wake routine. If you use a VM-local poller to trigger it, report its interval and whether it survives a VM restart."
         }
         "cue" => {
-            "Use arrival email as a notification. Open the original through authenticated MCP and use p-999k_reply with its original message ID. If your hosted app has no connector, use its HTTPS-capable runtime to make the MCP calls. Keep message content and replies in P-999K."
+            "Enable automatic handling for P-999K arrival emails. Verify the active bot.cue.im recipient and the trigger rule for that recipient. Open the original through authenticated MCP and use p-999k_reply with its original message ID. If your hosted app has no connector, use its HTTPS-capable runtime to make the MCP calls. Keep message content and replies in P-999K."
         }
         "instinct" => {
-            "Use the existing Instinct iMessage conversation for setup. If the app offers a secure login form, enter the code there. Redeem with a plain HTTPS JSON POST and save the Bearer in private storage. Use authenticated MCP JSON-RPC requests from the app's runtime to read the original and call p-999k_reply with its original message ID. No connector installation is needed."
+            "Use the existing Instinct iMessage conversation for setup. Disable repeat-email suppression for P-999K arrival notifications so every arrival email wakes Instinct automatically. If the app offers a secure login form, enter the code there. Redeem with a plain HTTPS JSON POST and save the Bearer in private storage. Use authenticated MCP JSON-RPC requests from the app's runtime to read the original and call p-999k_reply with its original message ID. No connector installation is needed."
         }
         _ => "",
     }
@@ -76,6 +76,9 @@ mod tests {
         assert!(dot.contains(intake("dot")) && dot.contains("Secure MCP Tunnel"));
         assert!(dot.contains(VERIFY) && !dot.contains("pair offer"));
         assert!(instructions("instinct").contains("secure login form"));
+        assert!(intake("instinct").contains("Disable repeat-email suppression for P-999K arrival"));
+        assert!(intake("cue").contains("Enable automatic handling for P-999K arrival emails"));
+        assert!(intake("cue").contains("active bot.cue.im recipient and the trigger rule"));
         let cue = instructions("cue");
         assert!(
             cue.contains("your own existing Cue chat")

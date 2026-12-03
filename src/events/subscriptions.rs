@@ -91,11 +91,10 @@ pub fn timestamp(seconds: f64) -> Result<String> {
         format!("{base}.{fraction:06}Z")
     })
 }
-/// Zero is an explicit nonexpiring request only with deployment opt-in.
+/// Omitted and null TTLs follow the deployment default. Zero duration means no expiry.
 pub fn subscription_duration(params: &Value, allow_nonexpiring: bool) -> Result<f64> {
     match params.get("ttlMs") {
-        None => Ok(3600.0),
-        Some(Value::Null) => Ok(if allow_nonexpiring { 0.0 } else { 3600.0 }),
+        None | Some(Value::Null) => Ok(if allow_nonexpiring { 0.0 } else { 3600.0 }),
         Some(value) => value
             .as_u64()
             .filter(|v| *v >= 1000)
@@ -702,8 +701,18 @@ fn rejected_callback_hostname(raw: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod hostname_diagnostic_tests {
-    use super::rejected_callback_hostname;
+mod tests {
+    use super::{rejected_callback_hostname, subscription_duration};
+    use serde_json::json;
+
+    #[test]
+    fn omitted_and_null_ttl_follow_nonexpiring_policy() {
+        for params in [json!({}), json!({"ttlMs": null})] {
+            assert_eq!(subscription_duration(&params, true).unwrap(), 0.0);
+            assert_eq!(subscription_duration(&params, false).unwrap(), 3600.0);
+        }
+    }
+
     #[test]
     fn emits_only_a_valid_https_hostname() {
         assert_eq!(

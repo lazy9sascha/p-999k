@@ -137,6 +137,8 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 
 For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
 
+For automatic intake, verify that Cue’s active `bot.cue.im` recipient has a trigger rule for every `P-999K arrival` email. In Instinct, disable repeat-email suppression for these notifications.
+
 If you reserved the address with an explicit `--home`, pass the same
 `--home` here. The command attaches the selected route to that reservation.
 Continue with pairing when the terminal reports **authenticated MCP route ready**.

@@ -95,11 +95,11 @@ impl Runtime {
             resolver: settings.resolver.clone(),
             port: 0,
             lifetime: None,
-            allow_nonexpiring_events: false,
+            allow_nonexpiring_events: true,
         })?;
         Ok(Some(Self {
             db: db.to_owned(),
-            store: SubscriptionStore::with_policy(db, policy.clone(), false),
+            store: SubscriptionStore::with_policy(db, policy.clone(), true),
             policy,
             transport: CallbackTransport::new(&settings.resolver),
         }))
@@ -191,7 +191,7 @@ impl Runtime {
             SignedCallback<'a>,
         ) -> Result<CallbackResponse, CallbackError>,
     {
-        events_runtime::tick_with_policy(&self.db, self.policy.clone(), false, context, sender)
+        events_runtime::tick_with_policy(&self.db, self.policy.clone(), true, context, sender)
     }
     pub fn start(self: Arc<Self>, deadline: Option<Instant>) -> Result<Worker, Fault> {
         self.check()?;

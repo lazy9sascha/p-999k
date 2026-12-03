@@ -347,10 +347,11 @@ Do not use a build directory as the installed binary location.
 2. Run `dot-prepare` with the same queue and protected Dot policy.
 3. Start the updated Dot listener with its existing transport and Bearer authentication.
 4. Refresh the installed plugin discovery in the intended account.
-5. Bind an expiring platform subscription to the intended Dot conversation with recipient `dot`.
+5. Bind a platform subscription to the intended Dot conversation with recipient `dot`.
 6. Check a separately authorized reply through that conversation.
 
 Discovery advertises `events/list`, `events/subscribe`, and `events/unsubscribe` through MCP Events.
+A Dot Watch with omitted or null `ttlMs` has no expiry. An explicit duration is capped at one hour.
 The subscription owner is the authenticated Dot principal. A caller cannot select another recipient.
 The worker checks current registration and policy before subscription changes and callback delivery.
 It uses the Dot instance lock. Codex keeps its separate policy and lock.

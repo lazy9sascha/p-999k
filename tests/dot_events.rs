@@ -283,7 +283,7 @@ fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(expires > radio999k::events::runtime::wall_time());
+    assert_eq!(expires, 0.0);
 
     put(
         &f.registry,
@@ -470,6 +470,36 @@ fn invalid_events_preparation_makes_no_schema_change() {
     );
     assert!(runtime.start(None).is_err());
     assert_eq!(std::fs::read(&old.db).unwrap(), before);
+}
+
+#[test]
+fn omitted_ttl_watch_delivers_after_an_hour() {
+    let f = Fixture::new();
+    let runtime = Arc::new(f.prepared());
+    let authority = runtime.clone();
+    let store = radio999k::events::subscriptions::SubscriptionStore::with_policy(
+        &f.db,
+        Arc::new(move || Ok(authority.authorize().unwrap())),
+        true,
+    );
+    let granted_at = radio999k::events::runtime::wall_time() - 3601.0;
+    let owner = runtime.authorize().unwrap().principal().to_owned();
+    store
+        .subscribe(&owner, TOKEN, &grant("dot"), || granted_at, echo)
+        .unwrap();
+    let message = f.send("muse", "dot");
+    let mut delivered = Vec::new();
+    runtime
+        .tick_with(&context(), |_, req| {
+            let body: Value = serde_json::from_slice(req.body).unwrap();
+            delivered.push(body["data"]["message_id"].clone());
+            Ok(CallbackResponse {
+                status: 200,
+                body: vec![],
+            })
+        })
+        .unwrap();
+    assert_eq!(delivered, vec![json!(message)]);
 }
 
 #[test]
