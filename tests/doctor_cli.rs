@@ -93,6 +93,44 @@ fn staged_managed_home_reports_an_inactive_hub_and_invalid_enrollment() {
 }
 
 #[test]
+fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let managed = home.join(".pigeonmq-lifecycle");
+    std::fs::create_dir(&managed).unwrap();
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let profile =
+        json!({"phase":"active","policy":home,"source":{"policy":home,"route":"/cue/mcp"}});
+    let mut registry = json!({"port":54843,"registration":home,"relay_command":null,
+        "profiles":{"cue":profile,"instinct":profile}});
+    registry["profiles"]["cue"]["email_recipient"] = json!("owner@example.invalid");
+    let check = |registry: &Value, expected: Value| {
+        private_file::replace_private(
+            &managed.join("profiles.json"),
+            registry.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(doctor(home, &[]).1["peers"]["email_wake"], expected);
+    };
+    check(
+        &registry,
+        json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]}),
+    );
+    registry["relay_command"] = json!(home.join("private-relay"));
+    check(
+        &registry,
+        json!({"state":"manual_only","unconfigured_peers":["instinct"]}),
+    );
+    registry["profiles"]["instinct"]["phase"] = json!("staged");
+    check(
+        &registry,
+        json!({"state":"configured","unconfigured_peers":[]}),
+    );
+}
+
+#[test]
 fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("hub");
@@ -266,6 +304,7 @@ fn quickstart_runs_local_only_and_passes_doctor_without_manual_registration() {
     assert_eq!(
         status["peers"],
         json!({
+            "email_wake":{"state":"absent","unconfigured_peers":[]},
             "relay_profiles":{"state":"absent"},
             "grok_wake":{"state":"absent"},
             "mailboxes":{"state":"configured","active_count":1}
@@ -308,6 +347,7 @@ fn private_peer_files_report_only_configuration_state() {
     assert_eq!(
         state["peers"],
         json!({
+            "email_wake":{"state":"absent","unconfigured_peers":[]},
             "relay_profiles":{"state":"configured","count":1},
             "mailboxes":{"state":"configured","active_count":1},
             "grok_wake":{"state":"configured","source":"files"}

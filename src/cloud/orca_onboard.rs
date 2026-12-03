@@ -450,30 +450,55 @@ pub(crate) struct OnboardOptions<'a> {
     pub(crate) selected: Option<&'a str>,
     pub(crate) retry: bool,
     pub(crate) may_provision: bool,
+    pub(crate) manual_wake: bool,
     pub(crate) remote: RemoteOptions<'a>,
     pub(crate) proof_original: Option<&'a str>,
     pub(crate) email_recipient: Option<&'a str>,
     pub(crate) relay_command: Option<&'a Path>,
 }
 
+impl OnboardOptions<'_> {
+    fn validate_wake(&self, home: &Path) -> Result<()> {
+        if self.email_recipient.is_some() && !matches!(self.selected, Some("cue" | "instinct")) {
+            return Err("Email arrival setup is available for Cue and Instinct only.".into());
+        }
+        if self.manual_wake && !matches!(self.selected, Some("cue" | "instinct")) {
+            return Err("--orca-manual-wake is available for Cue and Instinct only.".into());
+        }
+        if self.email_recipient.is_some() && (!self.may_provision || self.retry) {
+            return Err("Configure email arrivals with the default managed local sender.".into());
+        }
+        if let Some(peer @ ("cue" | "instinct")) = self.selected
+            && self.may_provision
+            && !self.retry
+            && self.proof_original.is_none()
+            && self.email_recipient.is_none()
+            && !self.manual_wake
+            && !crate::lifecycle::has_email_recipient(home, peer)?
+        {
+            return Err("Cue and Instinct require --orca-email-recipient <EMAIL> for arrival wake notifications (or pass --orca-manual-wake for manual pull only).".into());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn onboard(
     home: &Path,
     sender: &str,
-    bearer_file: &Path,
+    bearer_file: Option<&Path>,
     options: OnboardOptions<'_>,
 ) -> Result<()> {
+    options.validate_wake(home)?;
     let OnboardOptions {
         selected,
         retry,
         may_provision,
+        manual_wake: _,
         remote,
         proof_original,
         email_recipient,
         relay_command,
     } = options;
-    if email_recipient.is_some() && !matches!(selected, Some("cue" | "instinct")) {
-        return Err("Email arrival setup is available for Cue and Instinct only.".into());
-    }
     if sender.is_empty()
         || !sender
             .bytes()
@@ -481,9 +506,18 @@ pub(crate) fn onboard(
     {
         return Err("Invalid sender mailbox".into());
     }
-    if email_recipient.is_some() && (!may_provision || retry) {
-        return Err("Configure email arrivals with the default managed local sender.".into());
-    }
+    let resolved;
+    let bearer_file = match bearer_file {
+        Some(file) => file,
+        None => {
+            resolved = if may_provision {
+                crate::lifecycle::orca_sender_file(home)?
+            } else {
+                resolve_bearer_file(home, sender)?
+            };
+            &resolved
+        }
+    };
     let home = cloud_setup::require_home(home)?;
     let mut configured_email = false;
     let peer = match authorized_peer(
@@ -625,6 +659,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         dir
+    }
+
+    #[test]
+    fn managed_email_peers_require_a_recipient_or_explicit_manual_wake() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("fresh");
+        for peer in ["cue", "instinct"] {
+            let mut options = OnboardOptions {
+                selected: Some(peer),
+                retry: false,
+                may_provision: true,
+                manual_wake: false,
+                remote: RemoteOptions {
+                    provider: None,
+                    bearer_file: None,
+                },
+                proof_original: None,
+                email_recipient: None,
+                relay_command: None,
+            };
+            assert_eq!(
+                options.validate_wake(&home).unwrap_err().to_string(),
+                "Cue and Instinct require --orca-email-recipient <EMAIL> for arrival wake notifications (or pass --orca-manual-wake for manual pull only)."
+            );
+            options.email_recipient = Some("arrival@example.invalid");
+            options.validate_wake(&home).unwrap();
+            options.email_recipient = None;
+            options.manual_wake = true;
+            options.validate_wake(&home).unwrap();
+            options.selected = Some("muse");
+            assert!(
+                options
+                    .validate_wake(&home)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("--orca-manual-wake")
+            );
+        }
     }
 
     #[test]

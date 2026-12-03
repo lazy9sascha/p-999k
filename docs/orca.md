@@ -135,6 +135,8 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 "$HOME/.local/bin/999k" init --orca --orca-peer muse --orca-reserve-address
 ```
 
+For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. If the hub has no saved relay command, also supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
+
 If you reserved the address with an explicit `--home`, pass the same
 `--home` here. The command attaches the selected route to that reservation.
 Continue with pairing when the terminal reports **authenticated MCP route ready**.

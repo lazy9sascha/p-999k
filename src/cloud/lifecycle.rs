@@ -515,6 +515,48 @@ pub(crate) fn hosted_connector_running(home: &Path) -> io::Result<Option<bool>> 
     ))
 }
 
+fn optional_registry(home: &Path) -> io::Result<Option<Registry>> {
+    let path = home.join(DIRECTORY).join(STATE);
+    if absent(&path)? {
+        Ok(None)
+    } else {
+        read_json(&path).map(Some)
+    }
+}
+
+pub(crate) fn has_email_recipient(home: &Path, name: &str) -> io::Result<bool> {
+    if absent(home)? {
+        return Ok(false);
+    }
+    let home = crate::cloud_setup::require_home(home)?;
+    Ok(optional_registry(&home)?.is_some_and(|state| {
+        state.profiles.get(name).is_some_and(|profile| {
+            profile.phase != Phase::Retired && profile.email_recipient.is_some()
+        })
+    }))
+}
+
+pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
+    let mut missing = Vec::new();
+    let mut status = "absent";
+    if let Some(state) = optional_registry(home)? {
+        for name in ["cue", "instinct"] {
+            if let Some(profile) = state.profiles.get(name)
+                && profile.phase == Phase::Active
+            {
+                status = "configured";
+                if state.relay_command.is_none() || profile.email_recipient.is_none() {
+                    missing.push(name);
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        status = "manual_only";
+    }
+    Ok(json!({"state": status, "unconfigured_peers": missing}))
+}
+
 pub(crate) fn hosted_cue_mode(home: &Path, installation: uuid::Uuid) -> io::Result<bool> {
     let state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
     match state.finite_cue_installation {

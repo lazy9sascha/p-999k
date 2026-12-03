@@ -161,8 +161,8 @@ adapter's mailbox policy, registration, and limits.
 | `POST /grok/mcp` | Grok Bot | `pigeonmq-cloud-grok-bot-policy.json` exists |
 | `POST /dot/mcp` | Dot | `pigeonmq-cloud-dot-policy.json` exists |
 | `POST /codex/mcp` | Codex Cloud | `pigeonmq-cloud-codex-policy.json` exists. `run` uses the central registration. |
-| `POST /cue/mcp` | Cue | The hub mounts Cue's protected policy and registration. Email is optional. |
-| `POST /instinct/mcp` | Instinct | The hub mounts Instinct's protected policy and registration. Email is optional. |
+| `POST /cue/mcp` | Cue | The hub mounts Cue's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
+| `POST /instinct/mcp` | Instinct | The hub mounts Instinct's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
 | `GET /.well-known/agent-card.json` | Public A2A 1.0 Agent Card | Inbound A2A configured |
 | `POST /a2a` | Bearer-authenticated A2A JSON-RPC | Inbound A2A configured |
 | `POST /receiver` | Common leased receiver | `pigeonmq-cloud-codex-local-policy.json` exists. `run` uses the central registration. |

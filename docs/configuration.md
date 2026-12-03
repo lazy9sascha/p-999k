@@ -128,6 +128,8 @@ Set `--port` at first staging to select a port other than 54843.
 Each macOS login uses one managed home and one fixed pair of labels, `pigeonmq.hub` and `pigeonmq.email-relay`.
 The hub binds only to loopback. Apply and remove all profiles for that login against the same home.
 
+For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. If the hub has no saved relay command, also supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or relay command.
+
 Cue and Instinct can stage a protected Bearer on a new installation.
 Dot, Codex Cloud, Muse, and Grok Bot need a prepared connector policy and registration.
 Use the existing adapter setup and the exact active manifest with `--profiles-file PATH` when applicable.

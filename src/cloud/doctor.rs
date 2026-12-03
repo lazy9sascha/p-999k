@@ -92,6 +92,7 @@ fn peer_diagnostics(home: &Path) -> Value {
         result.unwrap_or_else(|_| json!({"state":"invalid","hint":hint}))
     };
     json!({
+        "email_wake": status(crate::lifecycle::email_wake(home).map_err(|_| ()), "Check the managed peer profiles."),
         "relay_profiles": status(relay_profiles(home), "Check the private relay profile file and its recipients."),
         "mailboxes": status(mailboxes(home), "Check the private mailbox registration file."),
         "grok_wake": status(grok_config(home), "Check the Grok wake marker or both private webhook files.")

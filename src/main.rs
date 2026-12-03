@@ -266,9 +266,12 @@ enum Command {
         /// Check for a matching reply to this original request without sending mail.
         #[arg(long, requires = "orca_peer", conflicts_with_all = ["orca_reserve_address", "orca_email_recipient", "retry_orca_offer"])]
         orca_proof_original: Option<String>,
-        /// Opt in to email arrival notifications for Cue or Instinct.
+        /// Arrival email for managed Cue or Instinct setup (required unless saved or using manual wake).
         #[arg(long, requires = "orca_peer", conflicts_with = "retry_orca_offer")]
         orca_email_recipient: Option<String>,
+        /// Use manual pull only for Cue or Instinct.
+        #[arg(long, requires = "orca_peer", conflicts_with_all = ["orca_email_recipient", "orca_relay_command", "retry_orca_offer"])]
+        orca_manual_wake: bool,
         /// Approved owner-private command for email arrival notifications.
         #[arg(long, requires = "orca_email_recipient")]
         orca_relay_command: Option<PathBuf>,
@@ -494,6 +497,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             orca_remote_bearer_file,
             orca_proof_original,
             orca_email_recipient,
+            orca_manual_wake,
             orca_relay_command,
             retry_orca_offer,
         } => {
@@ -526,15 +530,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && orca_bearer_file.is_none();
                 let managed_nonretry =
                     default_managed_sender && retry.is_none() && orca_proof_original.is_none();
-                let bearer_file = match orca_bearer_file {
-                    Some(path) => path.clone(),
-                    None if managed_nonretry => lifecycle::orca_sender_file(&home)?,
-                    None => orca_onboard::resolve_bearer_file(&home, sender)?,
-                };
                 return orca_onboard::onboard(
                     &home,
                     sender,
-                    &bearer_file,
+                    orca_bearer_file.as_deref(),
                     orca_onboard::OnboardOptions {
                         selected: explicit_peer.or(retry),
                         retry: retry.is_some(),
@@ -544,6 +543,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             bearer_file: orca_remote_bearer_file.as_deref(),
                         },
                         proof_original: orca_proof_original.as_deref(),
+                        manual_wake: *orca_manual_wake,
                         email_recipient: orca_email_recipient.as_deref(),
                         relay_command: orca_relay_command.as_deref(),
                     },

@@ -22,10 +22,12 @@ export const ownDomainSetupGuide = [
 ]
 
 const peerIds = setupTargets.filter(({ value }) => value !== initialTarget).map(({ value }) => value)
+const emailWakeSetup = 'For Cue and Instinct, ask the owner for each peer’s arrival email address and pass --orca-email-recipient <email>. If the hub has no saved relay command, also pass --orca-relay-command with the approved private mail relay path. Pass --orca-manual-wake only if the owner explicitly declines email wake for that peer.'
 export const allPeersSetupRequest = [
   'Set up P-999K on this Mac from this Orca workspace. Use Computer Use for the existing peer apps.',
   'For hosted setup, start with "$HOME/.local/bin/999k" init --reserve-address. Let me approve the email verification in the browser if prompted. If I choose my own HTTPS domain, use my private ingress configuration and skip address reservation.',
   `Then run ${setupCommand} --orca-peer <id> for each of ${peerIds.join(', ')}. For a hosted address, add --orca-reserve-address for ${pairingPeers.join(', ')} to attach their paths to the saved address. Keep the same hub home, existing conversations and matching relays.`,
+  emailWakeSetup,
   'For Dot, use the configured OAuth endpoint or its existing private Secure MCP Tunnel. For Cue, Muse, GrokBot and Instinct, follow the terminal handoff in each existing app. Open its private setup form before requesting a one-time code. Transfer the saved address and code directly into the form. Keep both out of chat.',
   'Ask me only for an approval or a step that needs me. If one app is blocked, continue with the others.',
   'Check that each peer returns a linked answer to this Orca project chat. Report which peers answered and what is still pending.'
@@ -36,6 +38,7 @@ export const managementBotPurpose = [
   previewNotice,
   `When asked to list peers, run ${setupCommand}.`,
   `When asked to connect one peer, run ${setupCommand} --orca-peer <id>. Use one of these IDs: ${peerIds.join(', ')}.`,
+  emailWakeSetup,
   `If the owner chose hosted setup, add --orca-reserve-address for ${pairingPeers.join(', ')} to attach their paths to the saved address.`,
   'To reserve a hosted address before connecting peers, run "$HOME/.local/bin/999k" init --reserve-address. The owner approves registration in their browser.',
   'When asked “Use my own domain” or “Switch to my own domain”, explain these steps before running setup. Let the owner configure their own DNS and proxy, and keep live endpoints and credentials out of chat.',

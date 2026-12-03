@@ -589,6 +589,11 @@ fn orca_adds_email_to_an_active_peer_without_restarting_the_hub_or_backfilling()
     };
     launch.changes.borrow_mut().clear();
     let applied = init_selected(&home, "cue", &options, Some(&jobs), true).unwrap();
+    assert_eq!(
+        state(&home).profiles["cue"].email_recipient.as_deref(),
+        options.email_recipient
+    );
+    assert!(has_email_recipient(&home, "cue").unwrap());
     assert_eq!(staged_token(&applied), original_credential);
     assert_eq!(fs::read(&prior.registration).unwrap(), registry);
     assert_eq!(fs::read(&prior.profiles["cue"].policy).unwrap(), policy);
