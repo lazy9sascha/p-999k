@@ -10,7 +10,8 @@ use std::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 const CUSTODY: &str = "installation";
@@ -34,6 +35,8 @@ pub(super) fn new_origin() -> io::Result<UnixOrigin> {
 /// Keep custody for the full listener lifetime. A second hub cannot unlink its socket.
 pub(super) struct OriginListener {
     pub(super) listener: UnixListener,
+    dir: PathBuf,
+    expected: String,
     _guard: File,
 }
 
@@ -86,12 +89,21 @@ pub(super) fn attest_system_path(
     Ok(path)
 }
 
-fn verify_custody(dir: &Path, expected: &str) -> io::Result<()> {
+fn verify_directory(dir: &Path) -> io::Result<()> {
     let state = dir.symlink_metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
-    if !state.is_dir() || state.uid() != uid || state.mode() & 0o777 != 0o700 {
+    if !state.is_dir() || state.uid() != uid || state.mode() & 0o7777 != 0o700 {
         return Err(failure("hosted origin directory is not private"));
+    }
+    Ok(())
+}
+
+fn verify_custody(dir: &Path, expected: &str) -> io::Result<()> {
+    verify_directory(dir)?;
+    let state = dir.join(CUSTODY).symlink_metadata()?;
+    if state.mode() & 0o7777 != 0o600 {
+        return Err(failure("invalid hosted custody permissions"));
     }
     let mut existing = String::new();
     private_file::open_private_file(&dir.join(CUSTODY))
@@ -174,31 +186,78 @@ pub(crate) fn bind_in(
         Err(err) => return Err(err),
         Ok(_) => {}
     }
-    verify_custody(&dir, &expected)?;
-    // SAFETY: geteuid has no arguments or preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let recover = || -> io::Result<bool> {
+        verify_directory(&dir)?;
+        match dir.join(CUSTODY).symlink_metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                for entry in dir.read_dir()? {
+                    if !matches!(
+                        entry?.file_name().to_str(),
+                        Some("hub.sock" | "socket.lock" | "socket.state")
+                    ) {
+                        return Err(failure("unexpected entry in hosted origin directory"));
+                    }
+                }
+                verify_stale_socket(&path)?;
+                Ok(true)
+            }
+            Err(err) => Err(err),
+            Ok(_) => verify_custody(&dir, &expected).map(|()| false),
+        }
+    };
+    recover()?;
     let guard = arrival_notify::lock_state(&dir.join("socket.state"))
         .map_err(|_| failure("hosted origin is already in use"))?;
-    match path.symlink_metadata() {
-        Ok(state) => {
-            if !state.file_type().is_socket() || state.uid() != uid || state.nlink() != 1 {
-                return Err(failure("unexpected file at hosted origin"));
-            }
-            match UnixStream::connect(&path) {
-                Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
-                    fs::remove_file(&path)?
-                }
-                _ => return Err(failure("hosted origin socket is already in use")),
-            }
+    if recover()? {
+        private_file::replace_private(&dir.join(CUSTODY), expected.as_bytes())?;
+        fs::remove_file(&path)?;
+    } else {
+        match verify_stale_socket(&path) {
+            Ok(()) => fs::remove_file(&path)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
     }
     let listener = UnixListener::bind(&path)?;
     Ok(OriginListener {
         listener,
+        dir,
+        expected,
         _guard: guard,
     })
+}
+
+fn verify_stale_socket(path: &Path) -> io::Result<()> {
+    let state = path.symlink_metadata()?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if !state.file_type().is_socket()
+        || state.uid() != unsafe { libc::geteuid() }
+        || state.nlink() != 1
+    {
+        return Err(failure("unexpected file at hosted origin"));
+    }
+    match UnixStream::connect(path) {
+        Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
+        _ => Err(failure("hosted origin socket is already in use")),
+    }
+}
+
+impl OriginListener {
+    pub(crate) fn refresh_custody(&self) -> io::Result<()> {
+        verify_directory(&self.dir)?;
+        let path = self.dir.join(CUSTODY);
+        match path.symlink_metadata() {
+            Ok(state) => {
+                verify_custody(&self.dir, &self.expected)?;
+                if state.modified()?.elapsed().unwrap_or_default() < Duration::from_secs(3600) {
+                    return Ok(());
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        private_file::replace_private(&path, self.expected.as_bytes())
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +270,51 @@ mod tests {
             .prefix("po")
             .tempdir_in("/tmp")
             .unwrap()
+    }
+
+    #[test]
+    fn recovers_after_tmp_cleanup() {
+        let root = fixture();
+        let origin = new_origin().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let holder = bind_in(root.path(), &origin, id).unwrap();
+        let dir = holder.dir.clone();
+        let marker = dir.join(CUSTODY);
+        drop(holder);
+        fs::remove_file(&marker).unwrap();
+        fs::remove_file(dir.join("socket.lock")).unwrap();
+        fs::write(dir.join("unrelated"), []).unwrap();
+        assert!(bind_in(root.path(), &origin, id).is_err());
+        fs::remove_file(dir.join("unrelated")).unwrap();
+        let holder = bind_in(root.path(), &origin, id).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), id.to_string());
+        assert_eq!(marker.metadata().unwrap().mode() & 0o777, 0o600);
+        UnixStream::connect(dir.join("hub.sock")).unwrap();
+        holder.listener.accept().unwrap();
+        fs::remove_file(&marker).unwrap();
+        holder.refresh_custody().unwrap();
+        verify_custody(&dir, &id.to_string()).unwrap();
+        File::open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        holder.refresh_custody().unwrap();
+        assert!(
+            marker
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .unwrap()
+                < Duration::from_secs(3600)
+        );
+        let other = uuid::Uuid::new_v4().to_string();
+        private_file::replace_private(&marker, other.as_bytes()).unwrap();
+        assert!(holder.refresh_custody().is_err());
+        drop(holder);
+        assert!(bind_in(root.path(), &origin, id).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), other);
     }
 
     #[test]

@@ -42,6 +42,9 @@ originating project chat. [Pending replies](troubleshooting.md#check-a-pending-o
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote
 MCP traffic. The queue and mailbox credentials stay on your Mac.
+On macOS, the hub refreshes the installation marker beside its hosted Unix
+socket every hour. If temporary-file cleanup removed the marker before a
+restart, the hub can restore it after checking the private directory and stale socket.
 The registrar can revoke its hosted tunnel addresses on a five-day schedule
 and email the operator the time of each installation's first address issue.
 It uses a keyed email digest to limit each verified address to one hosted

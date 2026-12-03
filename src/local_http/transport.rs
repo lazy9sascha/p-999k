@@ -363,6 +363,7 @@ pub(super) fn serve_profile_listeners(
     listeners: Vec<(ProfileListener, Arc<ProfileHandler>)>,
     deadline: Option<Instant>,
     max_workers: usize,
+    mut maintenance: impl FnMut(),
 ) -> io::Result<()> {
     let listeners = listeners
         .into_iter()
@@ -374,6 +375,7 @@ pub(super) fn serve_profile_listeners(
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     let mut failure = None;
     'accept: while deadline.is_none_or(|end| Instant::now() < end) {
+        maintenance();
         let mut index = 0;
         while index < workers.len() {
             if workers[index].is_finished() {

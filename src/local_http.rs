@@ -1415,5 +1415,13 @@ fn serve_hub_on(
     }
     println!("{ready}");
     io::stdout().flush()?;
-    serve_profile_listeners(listeners, deadline, MAX_HTTP_CONNECTION_WORKERS)
+    let mut next_refresh = Instant::now();
+    serve_profile_listeners(listeners, deadline, MAX_HTTP_CONNECTION_WORKERS, || {
+        if let Some(holder) = &hosted_listener
+            && Instant::now() >= next_refresh
+        {
+            let _ = holder.refresh_custody();
+            next_refresh = Instant::now() + Duration::from_secs(3600);
+        }
+    })
 }
