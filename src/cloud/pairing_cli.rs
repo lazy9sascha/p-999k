@@ -18,7 +18,7 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Action {
-    /// Display one offer code in the owner's local terminal.
+    /// Display one offer code on standard output.
     Offer {
         peer: String,
         /// Override the selected peer's verified HTTPS ingress.
@@ -210,14 +210,6 @@ pub(crate) fn run(action: &Action) -> io::Result<()> {
             home,
             bearer_file,
         } => {
-            if !io::stdin().is_terminal()
-                || !io::stdout().is_terminal()
-                || std::env::var_os("ORCA_AGENT_SESSION_ID").is_some()
-            {
-                return Err(io::Error::other(
-                    "Pairing offers require the owner's local terminal",
-                ));
-            }
             let home = cloud_setup::resolve_home(home.clone());
             let bearer = match bearer_file {
                 Some(file) => file.clone(),

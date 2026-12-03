@@ -324,3 +324,108 @@ fn home_resolution_prefers_the_canonical_setting_and_preserves_legacy_homes() {
     assert!(fresh.join(queue).is_file());
     assert!(!local.join(queue).exists());
 }
+
+#[test]
+fn pair_offer_prints_origin_and_code_in_piped_orca_session() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
+
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let home = temp.path().join("hub");
+    let binary = env!("CARGO_BIN_EXE_999k");
+    assert!(
+        Command::new(binary)
+            .args(["quickstart", "--home"])
+            .arg(&home)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let registry = home.join("pigeonmq-cloud-registration.json");
+    let bearer = home.join("fixture.bearer");
+    let policy = home.join("pigeonmq-cloud-muse-policy.json");
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let digest: String = Sha256::digest(&token)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    for (path, contents) in [
+        (&registry, json!({"muse":{"mailbox":"muse","revoked":false}}).to_string()),
+        (&policy, json!({"principal":"muse","mailbox":"muse","token_sha256":digest, "operations":["read","reply","wait","send"],"enabled":true,"expires_at_ms":i64::MAX,"registration":registry}).to_string()),
+        (&home.join("profiles.json"), json!({"profiles":[{"adapter":"muse","route":"/muse/mcp","policy":policy}]}).to_string()),
+        (&bearer, token),
+    ] {
+        fs::write(path, contents).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(
+        Command::new(binary)
+            .args(["muse-prepare", "--queue"])
+            .arg(home.join("pigeonmq-cloud-queue.sqlite3"))
+            .arg("--auth-policy")
+            .arg(policy)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let mut hub = Command::new(binary)
+        .args(["serve-hub", "--queue"])
+        .arg(home.join("pigeonmq-cloud-queue.sqlite3"))
+        .arg("--profiles-file")
+        .arg(home.join("profiles.json"))
+        .args(["--port", &port, "--seconds", "15", "--stdio-socket"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if home.join("stdio-mcp.json").exists() || hub.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let output = Command::new(binary)
+        .args([
+            "pair",
+            "offer",
+            "muse",
+            "--origin",
+            "https://pairing-fixture.example.invalid",
+            "--home",
+        ])
+        .arg(home)
+        .arg("--bearer-file")
+        .arg(bearer)
+        .env("ORCA_AGENT_SESSION_ID", "fixture")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    let _ = hub.kill();
+    hub.wait().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "HTTPS hub origin: https://pairing-fixture.example.invalid")
+    );
+    let code = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Pairing code: "))
+        .unwrap();
+    assert_eq!(URL_SAFE_NO_PAD.decode(code).unwrap().len(), 32);
+}

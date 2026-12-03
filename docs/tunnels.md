@@ -114,7 +114,7 @@ Only publish the paths for the selected peer. For Dot, use the separate
 
 ### Offer and redeem
 
-Run the offer command in an owner-controlled terminal on the hub Mac.
+Run the offer command on the hub Mac. Terminals, Orca agent sessions, and pipes are supported. Keep the output private because it contains the pairing code.
 The command verifies the peer's MCP and pairing paths against
 `orca-ingress.json` or the saved hosted address. If you already verified
 the origin, use `--origin https://radio.example.com` to skip the automatic
@@ -171,7 +171,7 @@ intake, send a test request while the peer’s conversation is idle.
 
 ### Verify locally with synthetic data
 
-In a local terminal outside an Orca agent session, build the CLI and run
+Build the CLI and run
 the pairing test with Python 3 and OpenSSL. The test serves HTTPS on loopback with a temporary certificate. It uses fixture mailboxes, never prints the pairing code or Bearer, and checks rejection of wrong, consumed, and revoked codes, remote read and reply, and the original acknowledgement.
 
 ```sh

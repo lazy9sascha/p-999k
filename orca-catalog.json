@@ -15,6 +15,49 @@
       "description": "Not an API key. A local SQLite mailbox into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and A2A 1.0 agents, with atomic reply and ACK.",
       "releases": [
         {
+          "version": "0.3.8",
+          "commit": "82d268e6f6f2f079edd37414589e9760a266f14e",
+          "contentHash": "57b9c0576c7f61cb06d39fd984f309a8946d0f8080d835cf71dd52821b35fb8c",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.268",
+          "name": "P-999K",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "P-999K"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "terminal:send"
+          ],
+          "images": {
+            "icon": {
+              "path": "plugins/p-999k/images/icon.png",
+              "alt": "P-999K",
+              "sha256": "5790215a4894733d6d489bc568e8780755126a8b6a61a131d0d5867d1e9394b1",
+              "width": 512,
+              "height": 512
+            },
+            "cover": {
+              "path": "plugins/p-999k/images/cover.jpg",
+              "alt": "P-999K field radio illustration with local MCP and A2A mailbox peer badges",
+              "sha256": "b37f8fb55934a26f91b098bfaf0487eb4e7d75cd024bb70f381b7c8b2184a37b",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "plugins/p-999k/images/screenshot-chat.png",
+                "alt": "Orca project chat showing a peer reply linked to the original question",
+                "sha256": "991482dde3b2f25d004244c5fd7ead6a26fcfabf02bd430f3e2396c98011653e",
+                "width": 1600,
+                "height": 1000
+              }
+            ]
+          }
+        },
+        {
           "version": "0.3.7",
           "commit": "9b7f5d5454b16fb26eeee65688fd95c070b71dcf",
           "contentHash": "eadf72cca44d4ca0f435b7a3095cfc6d2526c17ea46f899c59fae682ff4cc173",
