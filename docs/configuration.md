@@ -206,8 +206,9 @@ Use a generation-aware build for every process serving a queue with replaced mai
 
 For direct OAuth on your own domain, use a dedicated Cloudflare Access
 application for each Dot or Codex Cloud path. Enable Managed
-OAuth and allow only the intended account and the exact OpenAI redirect URI for
-that connection. Cloudflare handles the sign-in and sends a signed assertion to
+OAuth and allow only the intended account and the OpenAI redirect URIs for
+that connection (for ChatGPT connectors, allow `https://chatgpt.com/connector/oauth/*`
+and `https://chatgpt.com/connector_platform_oauth_redirect`). Cloudflare handles the sign-in and sends a signed assertion to
 the hub. Use separate Access application audience tags for Dot and Codex Cloud.
 
 Add `cloudflare-access.json` to the private 999K hub home. Set the file mode

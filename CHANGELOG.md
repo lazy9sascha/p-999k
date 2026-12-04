@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.9 - 2026-12-04
+
+- Kept persistent Dot Watches active when ChatGPT omits `ttlMs` on `events/subscribe`, instead of forcing a 1-hour expiry (`allow_nonexpiring_events` enabled on Dot routes).
+- Clarified remote pairing handoff instructions (`User-Agent`, exact `{"code":"..."}` body, no `Authorization` header on `/pair`), Instinct repeat-email suppression, Cue active `bot.cue.im` trigger verification, and ChatGPT OAuth redirect URI guidance.
+
 ## 0.3.8 - 2026-12-03
 
 - Enabled pairing offers from Orca agent sessions and through pipes.
