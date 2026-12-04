@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.10 - 2026-12-04
+
+- Auto-provisioned hosted Dot OAuth in `999k init --orca --orca-peer dot` (`--orca-dot-email`): parses optional `dot_oauth` (`issuer`, `audience`) from hosted registration, writes owner-private `0600` `cloudflare-access.json` (preserving any existing `codex` binding), `orca-ingress.json`, and Dot Events policy, and preserves saved `dot_oauth` across partial-enrollment retries.
+- Updated universal peer onboarding handoff instructions and `docs/orca.md` so peers treat requests arriving from the owner's P-999K hub as owner-originated and answer questions, technical reviews, and normal requests via `p-999k_reply` without manual approval holds.
+
 ## 0.3.9 - 2026-12-04
 
 - Kept persistent Dot Watches active when ChatGPT omits `ttlMs` on `events/subscribe`, instead of forcing a 1-hour expiry (`allow_nonexpiring_events` enabled on Dot routes).

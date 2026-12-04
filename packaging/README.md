@@ -5,7 +5,7 @@ To build for hosted setup, set `RADIO999K_RELEASE_REGISTRATION_URL` to the appro
 Build and smoke-test each native archive before rendering its installers.
 
 ```sh
-python3 packaging/render.py 0.3.9 target/artifacts target/distribution
+python3 packaging/render.py 0.3.10 target/artifacts target/distribution
 ```
 
 The archive directory must contain `SHA256SUMS` and the archives it lists.
@@ -39,7 +39,7 @@ The release needs three native archives: macOS on Apple Silicon, Linux on x86-64
 Run `sh ./install.sh --upgrade` to upgrade the pair in `$HOME/.local/bin`.
 The installer prints the backup path for each binary it replaces.
 To select another tagged release, set `RADIO999K_VERSION` (or its older name
-`PIGEONMQ_VERSION`) to a version such as `0.3.9` or `v0.3.9`. The installer
+`PIGEONMQ_VERSION`) to a version such as `0.3.10` or `v0.3.10`. The installer
 downloads that release’s installer and uses its checksum pins. If both
 variables are set, `RADIO999K_VERSION` takes precedence.
 
@@ -60,10 +60,10 @@ and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 
 ## Orca plugin archive
 
-Install the [0.3.9 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
+Install the [0.3.10 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
 The plugin runs `$HOME/.local/bin/999k` and requires Orca 1.4.268 or later.
-Download `p-999k-0.3.9.tar.gz` and `SHA256SUMS-orca` from the
-[0.3.9 release](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.9).
+Download `p-999k-0.3.10.tar.gz` and `SHA256SUMS-orca` from the
+[0.3.10 release](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.10).
 Run these commands in the download directory.
 
 ```sh
@@ -71,9 +71,9 @@ Run these commands in the download directory.
 	set -e
 	orca_bin=$(command -v orca || printf "%s" /Applications/Orca.app/Contents/Resources/bin/orca)
 	shasum -a 256 --check SHA256SUMS-orca
-	tar -xzf p-999k-0.3.9.tar.gz
-	"$orca_bin" plugin validate ./p-999k-0.3.9
-	"$orca_bin" plugin install ./p-999k-0.3.9
+	tar -xzf p-999k-0.3.10.tar.gz
+	"$orca_bin" plugin validate ./p-999k-0.3.10
+	"$orca_bin" plugin install ./p-999k-0.3.10
 )
 ```
 
@@ -100,4 +100,4 @@ For a catalog release, commit the new plugin version in `plugins/p-999k`.
 Run `orca plugin release-entry plugins/p-999k` and add its output to the
 plugin's releases in `orca-catalog.json`. Validate the catalog with
 `orca plugin validate orca-catalog.json`. Tag the commit that contains the
-updated catalog once for both the CLI and the plugin, for example `v0.3.9`.
+updated catalog once for both the CLI and the plugin, for example `v0.3.10`.
