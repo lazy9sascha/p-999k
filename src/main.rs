@@ -263,6 +263,9 @@ enum Command {
         /// Set up one peer in Orca.
         #[arg(long, requires = "orca", value_parser = clap::builder::PossibleValuesParser::new(orca_onboard::PEERS.map(|(id, _)| id)))]
         orca_peer: Option<String>,
+        /// Cloudflare Access sign-in email for hosted Dot. Defaults to the saved email.
+        #[arg(long, requires = "orca_peer", value_name = "EMAIL")]
+        orca_dot_email: Option<String>,
         /// Request owner-approved hosted setup for exactly this peer.
         #[arg(long, requires = "orca_peer", conflicts_with = "retry_orca_offer")]
         orca_reserve_address: bool,
@@ -502,6 +505,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             orca_sender,
             orca_bearer_file,
             orca_peer,
+            orca_dot_email,
             orca_reserve_address,
             orca_remote_bearer_file,
             orca_proof_original,
@@ -516,6 +520,9 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             if *orca {
                 let explicit_peer = orca_peer.as_deref();
+                if orca_dot_email.is_some() && explicit_peer != Some("dot") {
+                    return Err("--orca-dot-email requires --orca-peer dot".into());
+                }
                 let retry = retry_orca_offer.as_deref();
                 if let (Some(peer), Some(retry_peer)) = (explicit_peer, retry)
                     && peer != retry_peer
@@ -549,6 +556,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         may_provision: managed_nonretry,
                         remote: orca_onboard::RemoteOptions {
                             provider,
+                            dot_email: orca_dot_email.as_deref(),
                             bearer_file: orca_remote_bearer_file.as_deref(),
                         },
                         proof_original: orca_proof_original.as_deref(),

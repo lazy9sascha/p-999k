@@ -83,12 +83,38 @@ impl OriginDescriptor {
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct HostedDotOauth {
+    pub(crate) issuer: String,
+    pub(crate) audience: String,
+}
+
+impl HostedDotOauth {
+    pub(crate) fn valid(&self) -> bool {
+        self.issuer
+            .strip_prefix("https://")
+            .and_then(|s| s.strip_suffix(".cloudflareaccess.com"))
+            .is_some_and(|team| {
+                !team.is_empty()
+                    && team.len() <= 63
+                    && !team.starts_with('-')
+                    && !team.ends_with('-')
+                    && team
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            && self.audience.len() == 64
+            && self.audience.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
 #[derive(Deserialize)]
-struct FinishUnixResponse {
+pub(crate) struct FinishUnixResponse {
     state: String,
-    public_url: String,
-    connector_token: String,
-    origin: OriginDescriptor,
+    pub(crate) public_url: String,
+    pub(crate) connector_token: String,
+    pub(crate) origin: OriginDescriptor,
+    pub(crate) dot_oauth: Option<HostedDotOauth>,
 }
 
 pub(crate) fn finish_unix(
@@ -97,7 +123,7 @@ pub(crate) fn finish_unix(
     proof: &str,
     origin: &UnixOrigin,
     routes: Option<&[String]>,
-) -> Result<(String, String, OriginDescriptor), String> {
+) -> Result<FinishUnixResponse, String> {
     if !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
         return Err("invalid_installation_id".into());
     }
@@ -128,11 +154,17 @@ pub(crate) fn finish_unix(
     if routes.is_none() && response.origin.mcp_paths.is_empty() {
         return Err("hosted Unix origin binding changed or is unsafe".into());
     }
-    Ok((
-        response.public_url,
-        response.connector_token,
-        response.origin,
-    ))
+    if response.dot_oauth.as_ref().is_some_and(|oauth| {
+        !oauth.valid()
+            || !response
+                .origin
+                .mcp_paths
+                .iter()
+                .any(|path| path == "/dot/mcp")
+    }) {
+        return Err("invalid hosted Dot OAuth binding".into());
+    }
+    Ok(response)
 }
 
 fn client() -> reqwest::blocking::Client {

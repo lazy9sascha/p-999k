@@ -388,7 +388,7 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
 
 #[test]
 fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
-    use super::cloudflare_access::tests::{signed, verifier_with_claims};
+    use super::cloudflare_access::tests::{signed, verifier_with_claims, verifier_with_email};
     let (temp, _, mut state) = fixture();
     let bearer_file = temp.path().join("dot-mailbox.key");
     radio999k::private_file::replace_private(&bearer_file, format!("Bearer {TOKEN}\n").as_bytes())
@@ -449,7 +449,11 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
     use std::os::unix::net::UnixStream;
     let public = "u-fixture.example.test";
     let installation = uuid::Uuid::new_v4();
-    let call_hosted = |path: &str, host: &str, assertion: Option<&[u8]>, dot_oauth_only| {
+    let call_hosted = |state: &HubState,
+                       ingress: HostedIngress<'_>,
+                       path: &str,
+                       host: &str,
+                       assertion: Option<&[u8]>| {
         let (mut client, server) = UnixStream::pair().unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
@@ -470,13 +474,9 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
         handle_hub_routes(
             ProfileStream::Unix(server),
             authority,
-            &state,
+            state,
             Some(&[]),
-            Some(HostedIngress {
-                installation,
-                authority: public,
-                dot_oauth_only,
-            }),
+            Some(ingress),
             false,
         );
         let mut response = String::new();
@@ -488,18 +488,99 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
             .parse::<u16>()
             .unwrap()
     };
-    assert_eq!(call_hosted(DOT_MCP_PATH, public, Some(&valid), false), 404);
-    assert_eq!(call_hosted(DOT_MCP_PATH, public, None, true), 401);
+    let ingress = HostedIngress {
+        installation,
+        authority: public,
+        dot_oauth_only: true,
+    };
+    let hosted = |path, host, assertion| call_hosted(&state, ingress, path, host, assertion);
     assert_eq!(
-        call_hosted(DOT_MCP_PATH, public, Some(&signed(&claims)), true),
+        call_hosted(
+            &state,
+            HostedIngress {
+                dot_oauth_only: false,
+                ..ingress
+            },
+            DOT_MCP_PATH,
+            public,
+            Some(&valid)
+        ),
+        404
+    );
+    assert_eq!(hosted(DOT_MCP_PATH, public, None), 401);
+    assert_eq!(
+        call_hosted(
+            &state,
+            ingress,
+            DOT_MCP_PATH,
+            public,
+            Some(&signed(&claims))
+        ),
         403
     );
     assert_eq!(
-        call_hosted(DOT_MCP_PATH, "wrong.example.test", Some(&valid), true),
+        hosted(DOT_MCP_PATH, "wrong.example.test", Some(&valid)),
         403
     );
-    assert_eq!(call_hosted("/muse/mcp", public, Some(&valid), true), 404);
-    assert_eq!(call_hosted(DOT_MCP_PATH, public, Some(&valid), true), 200);
+    assert_eq!(hosted("/muse/mcp", public, Some(&valid)), 404);
+    assert_eq!(hosted(DOT_MCP_PATH, public, Some(&valid)), 200);
+
+    // A second Mac uses the same Access app and key set, with its own owner and queue.
+    let (second_home, _, mut second_state) = fixture();
+    let second_ingress = HostedIngress {
+        installation: uuid::Uuid::new_v4(),
+        authority: "u-second.example.test",
+        dot_oauth_only: true,
+    };
+    let second_host = second_ingress.authority;
+    let (verifier, second_claims) = verifier_with_email("second@example.invalid");
+    let second_valid = signed(&second_claims);
+    assert_eq!(
+        call_hosted(
+            &second_state,
+            second_ingress,
+            DOT_MCP_PATH,
+            second_host,
+            Some(&second_valid)
+        ),
+        403
+    );
+    let bearer_file = second_home.path().join("dot-mailbox.key");
+    radio999k::private_file::replace_private(&bearer_file, TOKEN.as_bytes()).unwrap();
+    Arc::get_mut(&mut second_state)
+        .unwrap()
+        .routes
+        .0
+        .get_mut(DOT_MCP_PATH)
+        .unwrap()
+        .access = Some(access::MailboxAccess {
+        verifier,
+        bearer_file,
+    });
+    assert_eq!(
+        call_hosted(
+            &second_state,
+            second_ingress,
+            DOT_MCP_PATH,
+            second_host,
+            Some(&second_valid)
+        ),
+        200
+    );
+    assert_eq!(
+        call_hosted(
+            &second_state,
+            second_ingress,
+            DOT_MCP_PATH,
+            second_host,
+            Some(&valid)
+        ),
+        403
+    );
+    assert_eq!(
+        call_hosted(&state, ingress, DOT_MCP_PATH, public, Some(&second_valid)),
+        403
+    );
 }
 
 #[test]

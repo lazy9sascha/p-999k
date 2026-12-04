@@ -100,6 +100,93 @@ fn tool(
 }
 
 #[test]
+fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    orca_sender_file_with(&home, |home, name, options| {
+        init_selected(home, name, options, Some(&jobs), false)
+    })
+    .unwrap();
+    init_selected(&home, "dot", &orca_options(), Some(&jobs), true).unwrap();
+    let resolver = root.join("999k-dot-resolve");
+    fs::write(&resolver, b"#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&resolver, fs::Permissions::from_mode(0o700)).unwrap();
+    let oauth = crate::hosted_registration::HostedDotOauth {
+        issuer: "https://fixture.cloudflareaccess.com".into(),
+        audience: "a".repeat(64),
+    };
+    let origin = "https://hub.example.test";
+    let access = home.join("cloudflare-access.json");
+    let ingress = home.join("orca-ingress.json");
+    let profile = active_dot_profile(&home).unwrap();
+    assert_ne!(profile.policy.parent(), Some(home.as_path()));
+    assert_eq!(
+        hosted_dot_bearer_file(&home).unwrap(),
+        profile.token_file.unwrap()
+    );
+    let error =
+        configure_hosted_dot(&home, origin, &oauth, None, |_, _| unreachable!()).unwrap_err();
+    assert!(error.contains("--orca-dot-email"));
+    assert!(!access.exists() && !ingress.exists());
+
+    let codex = json!({"audience":"b".repeat(64),"bearer_file":"codex-token"});
+    let original = json!({"issuer":oauth.issuer,"email":"owner@example.test","codex":codex});
+    write_json(&access, &original).unwrap();
+    write_json(&ingress, &json!({"cue":"https://cue.example.test/cue/mcp"})).unwrap();
+    let error = configure_hosted_dot(
+        &home,
+        origin,
+        &oauth,
+        Some("other@example.test"),
+        |_, _| unreachable!(),
+    )
+    .unwrap_err();
+    assert!(error.contains("conflicts"));
+    assert_eq!(read_json::<Value>(&access).unwrap(), original);
+    configure_hosted_dot(&home, origin, &oauth, None, |_, _| Some(resolver.clone())).unwrap();
+    let value: Value = read_json(&access).unwrap();
+    assert_eq!(value["codex"], codex);
+    assert_eq!(value["email"], "owner@example.test");
+    assert_eq!(
+        value["dot"],
+        json!({"audience":oauth.audience,"bearer_file":HOSTED_DOT_BEARER})
+    );
+    assert_eq!(
+        access.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        read_json::<Value>(&ingress).unwrap(),
+        json!({"cue":"https://cue.example.test/cue/mcp","dot":"https://hub.example.test/dot/mcp"})
+    );
+    let policy: Value = read_json(&profile.policy).unwrap();
+    assert_eq!(
+        policy["events"],
+        json!({"callback_hosts":["connectors.api.openai.com"],"resolver":resolver})
+    );
+    assert!(
+        radio999k::dot_profile::check_with_generation(
+            &home.join(QUEUE),
+            &profile.policy,
+            false,
+            profile.generation.as_deref(),
+        )
+        .unwrap()
+        .is_some()
+    );
+    configure_hosted_dot(&home, origin, &oauth, None, |_, _| unreachable!()).unwrap();
+    assert_eq!(read_json::<Value>(&profile.policy).unwrap(), policy);
+}
+
+#[test]
 fn fresh_install_keeps_one_relay_and_reinit_fences_old_mail_in_real_mcp_handlers() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();

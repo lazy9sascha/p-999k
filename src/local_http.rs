@@ -863,8 +863,17 @@ fn handle_hub_routes(
         },
         |input, body, peer_closed| {
             let hosted = hosted.map(|ingress| ingress.installation);
-            if dot_oauth_only(&input.path) && input.access_assertions.is_empty() {
-                return (Err((401, "unauthorized")), 200).into();
+            if dot_oauth_only(&input.path) {
+                if input.access_assertions.is_empty() {
+                    return (Err((401, "unauthorized")), 200).into();
+                }
+                if !state
+                    .routes
+                    .get(DOT_MCP_PATH)
+                    .is_ok_and(|route| route.access.is_some())
+                {
+                    return (Err((403, "unauthorized")), 200).into();
+                }
             }
             if crate::pairing::by_path(&input.path).is_some() {
                 return dispatch_pairing(state, authority, input, body, peer_closed, hosted);
@@ -1227,8 +1236,22 @@ fn serve_hub_on(
             RouteHandler::Mailbox(profile, None),
         )?;
     }
+    let hosted_dot = if hosted.as_ref().is_some_and(|socket| {
+        socket
+            .scope
+            .mcp_paths
+            .iter()
+            .any(|path| path == DOT_MCP_PATH)
+    }) {
+        let home = db
+            .parent()
+            .ok_or_else(|| io::Error::other("hub home required"))?;
+        crate::hosted_enrollment::has_selectable_reservation(home).map_err(io::Error::other)?
+    } else {
+        false
+    };
     if !local_mailbox_enabled && prebound.is_none() {
-        access::mount(&db, &mut routes)?;
+        access::mount(&db, &mut routes, hosted_dot)?;
     }
     let hosted_listener = if let Some(socket) = &hosted {
         if !managed
@@ -1334,17 +1357,21 @@ fn serve_hub_on(
         let installation = socket.installation;
         let public_authority = socket.public_authority.to_owned();
         let hosted_state = state.clone();
-        let dot_oauth_only = hosted_state
-            .routes
-            .get(DOT_MCP_PATH)
-            .is_ok_and(|route| route.access.is_some())
-            && hosted_state.db.parent().is_some_and(|home| {
-                crate::orca_onboard::dot_oauth_endpoint(home, DOT_MCP_PATH).is_ok_and(|endpoint| {
-                    endpoint.is_some_and(|url| {
-                        url.origin().ascii_serialization() == format!("https://{public_authority}")
-                    })
-                })
-            });
+        let dot_oauth_only = hosted_dot
+            || (hosted_state
+                .routes
+                .get(DOT_MCP_PATH)
+                .is_ok_and(|route| route.access.is_some())
+                && hosted_state.db.parent().is_some_and(|home| {
+                    crate::orca_onboard::dot_oauth_endpoint(home, DOT_MCP_PATH).is_ok_and(
+                        |endpoint| {
+                            endpoint.is_some_and(|url| {
+                                url.origin().ascii_serialization()
+                                    == format!("https://{public_authority}")
+                            })
+                        },
+                    )
+                }));
         listeners.push((
             ProfileListener::Unix(holder.listener.try_clone()?, format!("127.0.0.1:{port}")),
             Arc::new(move |stream, authority| {

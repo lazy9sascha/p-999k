@@ -230,7 +230,13 @@ pub(super) mod tests {
     }
 
     pub(in crate::local_http) fn verifier_with_claims() -> (CloudflareAccessVerifier, Value) {
-        let verifier = CloudflareAccessVerifier::new(ISSUER, AUDIENCE, EMAIL).unwrap();
+        verifier_with_email(EMAIL)
+    }
+
+    pub(in crate::local_http) fn verifier_with_email(
+        email: &str,
+    ) -> (CloudflareAccessVerifier, Value) {
+        let verifier = CloudflareAccessVerifier::new(ISSUER, AUDIENCE, email).unwrap();
         *verifier.cache.lock().unwrap() = Some(KeyCache {
             refreshed: Instant::now(),
             keys: Ok(fixture_key()),
@@ -238,7 +244,7 @@ pub(super) mod tests {
         let now = get_current_timestamp();
         let valid = json!({
             "iss": ISSUER, "aud": [AUDIENCE], "exp": now + 60, "nbf": now - 60,
-            "type": "app", "sub": "subject-fixture", "email": EMAIL
+            "type": "app", "sub": "subject-fixture", "email": email
         });
         (verifier, valid)
     }

@@ -50,7 +50,8 @@ The installer backs up each binary it replaces and restores the backups if the u
    - For Muse, GrokBot, Cue, or Instinct,
      [reserve a hosted address](#reserve-a-hosted-address) or
      [configure the peer's routes on your domain](#use-your-own-https-domain).
-   - For Dot, use a protected OAuth endpoint your operator prepared or a
+   - For Dot, [attach a hosted OAuth route](#attach-a-peer-from-the-orca-terminal),
+     use a protected endpoint your operator prepared, or use a
      [private Secure MCP Tunnel](configuration.md#dot-through-a-private-secure-mcp-tunnel).
      If you manage the domain, [configure Dot's OAuth endpoint](configuration.md#dot-and-codex-cloud-through-direct-oauth).
 
@@ -135,13 +136,24 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 "$HOME/.local/bin/999k" init --orca --orca-peer muse --orca-reserve-address
 ```
 
+For hosted Dot, use the email you sign in to Cloudflare Access with on this Mac.
+
+```sh
+999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email owner@example.com
+```
+
+You can omit the flag if the hub already has your email in its private Access
+configuration. When the terminal reports **OAuth discovery ready**, add the
+protected Dot URL to ChatGPT.
+
 For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
 
 For automatic intake, verify that Cue’s active `bot.cue.im` recipient has a trigger rule for every `P-999K arrival` email. In Instinct, disable repeat-email suppression for these notifications.
 
 If you reserved the address with an explicit `--home`, pass the same
 `--home` here. The command attaches the selected route to that reservation.
-Continue with pairing when the terminal reports **authenticated MCP route ready**.
+For Muse, GrokBot, Cue, or Instinct, continue with pairing when the terminal
+reports **authenticated MCP route ready**.
 If the route stays unverified, [check the saved address](troubleshooting.md#check-a-hosted-address).
 
 ## Verify the first reply

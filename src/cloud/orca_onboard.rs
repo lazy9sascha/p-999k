@@ -3,7 +3,10 @@ use crate::{cloud_setup, stdio_mcp};
 #[path = "orca_remote.rs"]
 mod remote;
 use radio999k::private_file;
-pub(crate) use remote::{Options as RemoteOptions, dot_oauth_endpoint, verified_pairing_origin};
+pub(crate) use remote::{
+    Options as RemoteOptions, configure_hosted_dot, dot_oauth_endpoint, hosted_dot_resolver,
+    verified_pairing_origin,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -581,6 +584,9 @@ pub(crate) fn onboard(
     {
         crate::lifecycle::add_orca_peer_with_email(&home, peer.0, recipient, relay_command)?;
     }
+    if peer.0 == "dot" && !retry {
+        remote::prepare_hosted_dot(&home, &remote)?;
+    }
     remote::prepare(&home, peer.0, remote);
     print_email_status(&home, peer.0);
     println!(
@@ -672,6 +678,7 @@ mod tests {
                 may_provision: true,
                 manual_wake: false,
                 remote: RemoteOptions {
+                    dot_email: None,
                     provider: None,
                     bearer_file: None,
                 },

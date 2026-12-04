@@ -1,7 +1,12 @@
 //! Selected peer transport setup. A route probe cannot prove a peer replied.
 use crate::{cloud_credentials, hosted_enrollment, stdio_mcp};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Read, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use url::Url;
 
 const INVENTORY: &str = "orca-ingress.json";
@@ -9,6 +14,7 @@ const VERSION: &str = "2025-03-26";
 
 pub(crate) struct Options<'a> {
     pub(crate) provider: Option<Url>,
+    pub(crate) dot_email: Option<&'a str>,
     pub(crate) bearer_file: Option<&'a Path>,
 }
 
@@ -219,6 +225,117 @@ fn pairing_route_available(origin: &str, pair: &str) -> bool {
         && body.len() as u64 <= MAX_BYTES
         && radio999k::mcp_request::strict_json(&body)
             .is_ok_and(|value| value["error"]["code"] == "pairing_denied")
+}
+
+pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(), String> {
+    let route = "/dot/mcp";
+    let inventory = dot_oauth_endpoint(home, route)?;
+    let staged = hosted_enrollment::staged_unix(home)?;
+    let staged_dot = staged.as_ref().is_some_and(|(_, scope, origin)| {
+        scope.mcp_paths.iter().any(|p| p == route)
+            && inventory.as_ref().is_none_or(|url| {
+                url.origin().ascii_serialization() == origin.trim_end_matches('/')
+            })
+    });
+    if staged_dot && hosted_enrollment::configure_saved_dot(home, options.dot_email)? {
+        if !crate::lifecycle::schedule_hosted_unix_with_reload(home, true)
+            .map_err(|err| format!("The hosted credential is still staged: {err}"))?
+        {
+            return Err(
+                "The hosted Dot route is staged. Start its managed profile and repeat setup."
+                    .into(),
+            );
+        }
+    } else if inventory.is_none() {
+        if let Some(provider) = options.provider.as_ref() {
+            hosted_enrollment::reserve_dot(home, provider, options.dot_email)?;
+        } else if staged_dot {
+            return Err("Repeat hosted Dot setup with --orca-reserve-address to request the Dot OAuth binding.".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn hosted_dot_resolver(db: &Path, policy: &Path) -> Option<PathBuf> {
+    use radio999k::events::runtime::{Config, validate_startup};
+
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_owned))
+        .into_iter()
+        .chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ))
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| dir.join("999k-dot-resolve").canonicalize().ok())
+        .find(|resolver| {
+            validate_startup(&Config {
+                db: db.into(),
+                policy: policy.into(),
+                resolver: resolver.clone(),
+                port: 0,
+                lifetime: None,
+                allow_nonexpiring_events: true,
+            })
+            .is_ok()
+        })
+}
+
+pub(crate) fn configure_hosted_dot(
+    home: &Path,
+    origin: &str,
+    oauth: &crate::hosted_registration::HostedDotOauth,
+    email: Option<&str>,
+    prepare_events: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), String> {
+    use radio999k::private_file::replace_private;
+    use serde_json::Map;
+
+    let url = endpoint(
+        &format!("{}/dot/mcp", origin.trim_end_matches('/')),
+        "/dot/mcp",
+    )
+    .ok_or("The approved hosted Dot address is invalid")?;
+    let access = home.join("cloudflare-access.json");
+    let mut settings = super::read_private_json::<Map<String, Value>>(&access)
+        .map_err(|_| "Check the owner-private cloudflare-access.json file")?
+        .unwrap_or_default();
+    let saved_email = settings.get("email").and_then(Value::as_str);
+    let email = email
+        .or(saved_email)
+        .filter(|s| {
+            !s.chars().any(|c| c.is_whitespace() || c.is_control())
+                && s.split_once('@')
+                    .is_some_and(|(l, r)| !l.is_empty() && !r.is_empty() && !r.contains('@'))
+        })
+        .ok_or("Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner.")?
+        .to_owned();
+    if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())
+        && (settings.get("issuer") != Some(&json!(oauth.issuer))
+            || saved_email != Some(&email)
+            || codex["audience"] == oauth.audience)
+    {
+        return Err(
+            "The hosted Dot identity conflicts with the existing Codex Access binding.".into(),
+        );
+    }
+    settings.insert("issuer".into(), json!(oauth.issuer));
+    settings.insert("email".into(), json!(email));
+    settings.insert(
+        "dot".into(),
+        json!({"audience":oauth.audience,"bearer_file":crate::lifecycle::HOSTED_DOT_BEARER}),
+    );
+    let inventory = home.join(INVENTORY);
+    let mut entries = super::read_private_json::<BTreeMap<String, String>>(&inventory)
+        .map_err(|_| "Check the owner-private orca-ingress.json file")?
+        .unwrap_or_default();
+    entries.insert("dot".into(), url.to_string());
+    prepare_events().map_err(|err| format!("Cannot prepare Dot Events: {err}"))?;
+    replace_private(&access, &serde_json::to_vec_pretty(&settings).unwrap())
+        .map_err(|_| "Cannot write private Access configuration")?;
+    replace_private(&inventory, &serde_json::to_vec_pretty(&entries).unwrap())
+        .map_err(|_| "Cannot write private ingress inventory")?;
+    Ok(())
 }
 
 pub(crate) fn dot_oauth_endpoint(home: &Path, route: &str) -> Result<Option<Url>, String> {

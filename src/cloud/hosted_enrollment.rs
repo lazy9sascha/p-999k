@@ -38,6 +38,8 @@ struct Enrollment {
     selected_mcp_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requested_routes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dot_oauth: Option<hosted_registration::HostedDotOauth>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +71,7 @@ fn new_enrollment(origin: &Url) -> Enrollment {
         unix_descriptor: None,
         selected_mcp_path: None,
         requested_routes: None,
+        dot_oauth: None,
     }
 }
 
@@ -337,7 +340,7 @@ fn enroll(
             }
             std::thread::sleep(remaining.min(poll));
         }
-        let (public_url, token, descriptor) = if let Some(origin) = unix.as_ref() {
+        let (public_url, token, descriptor, oauth) = if let Some(origin) = unix.as_ref() {
             let result = hosted_registration::finish_unix(
                 api,
                 &reg.installation_id,
@@ -351,17 +354,22 @@ fn enroll(
                 saved.requested_routes = previous_routes;
                 save(&path, &saved)?;
             }
-            let (url, token, scope) = result.map_err(|reason| match reason.as_str() {
+            let finish = result.map_err(|reason| match reason.as_str() {
                 "http_400" if selected_mcp_path.is_some() && saved.requested_routes.is_some() => {
                     "The registration provider did not accept the selected peer route".into()
                 }
                 _ => reason,
             })?;
-            (url, token, Some(scope))
+            (
+                finish.public_url,
+                finish.connector_token,
+                Some(finish.origin),
+                finish.dot_oauth,
+            )
         } else {
             let (url, token) =
                 hosted_registration::finish(api, &reg.installation_id, &saved.proof)?;
-            (url, token, None)
+            (url, token, None, None)
         };
         if public_url != binding.public_url
             || token.is_empty()
@@ -401,7 +409,9 @@ fn enroll(
             }
         }
         finalize(&public_url, &reg.installation_id, &token)?;
-        if descriptor.is_some() && saved.unix_descriptor != descriptor {
+        if descriptor.is_some() && (saved.unix_descriptor != descriptor || saved.dot_oauth != oauth)
+        {
+            saved.dot_oauth = oauth;
             saved.unix_descriptor = descriptor;
             save(&path, &saved)?;
         }
@@ -512,11 +522,11 @@ pub(crate) fn run(home: &Path, unix: bool) -> Result<(), String> {
         Some(saved) => https_origin(&saved.origin)?,
         None => registration_origin()?,
     };
-    reserve(home, &origin, intent, None).map(|_| ())
+    reserve(home, &origin, intent, None, None).map(|_| ())
 }
 
 pub(crate) fn selected_provider(home: &Path, peer: &str) -> Result<Url, String> {
-    if crate::pairing::route(peer).is_none() {
+    if peer != "dot" && crate::pairing::route(peer).is_none() {
         return Err("The selected peer does not support hosted HTTPS enrollment.".into());
     }
     match reusable_enrollment(home)? {
@@ -534,7 +544,7 @@ pub(crate) fn reserve_selected_peer(
         Some(saved) if saved.requested_routes.is_none() => OriginIntent::UnixV1,
         _ => OriginIntent::SelectableUnix,
     };
-    reserve(home, origin, intent, Some(route))
+    reserve(home, origin, intent, Some(route), None)
 }
 
 pub(crate) fn has_selectable_reservation(home: &Path) -> Result<bool, String> {
@@ -628,11 +638,47 @@ fn registration_origin() -> Result<Url, String> {
     https_origin(&configured)
 }
 
+pub(crate) fn configure_saved_dot(home: &Path, email: Option<&str>) -> Result<bool, String> {
+    let _lock = lock_state(&home.join(FILE)).map_err(|_| "Hosted enrollment is busy")?;
+    if let Some(saved) = reusable_enrollment(home)?
+        && let Some(oauth) = saved.dot_oauth
+    {
+        let (_, scope, origin) = staged_unix(home)?.ok_or("Hosted Dot binding is unavailable")?;
+        if !oauth.valid() || !scope.mcp_paths.iter().any(|p| p == "/dot/mcp") {
+            return Err("Hosted Dot binding changed".into());
+        }
+        crate::lifecycle::configure_hosted_dot(
+            home,
+            &origin,
+            &oauth,
+            email,
+            crate::orca_onboard::hosted_dot_resolver,
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(crate) fn reserve_dot(
+    home: &Path,
+    origin: &Url,
+    email: Option<&str>,
+) -> Result<String, String> {
+    reserve(
+        home,
+        origin,
+        OriginIntent::SelectableUnix,
+        Some("/dot/mcp"),
+        email,
+    )
+}
+
 fn reserve(
     home: &Path,
     origin: &Url,
     intent: OriginIntent,
     selected_mcp_path: Option<&str>,
+    dot_email: Option<&str>,
 ) -> Result<String, String> {
     if !cfg!(target_os = "macos") {
         return Err("hosted enrollment requires macOS".into());
@@ -666,8 +712,12 @@ fn reserve(
     } else {
         println!("Hosted address reserved.");
     }
+    let reload = selected_mcp_path == Some("/dot/mcp");
+    if reload && !configure_saved_dot(&home, dot_email)? {
+        return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
+    }
     let scheduled = if schedule {
-        match crate::lifecycle::schedule_hosted_unix(&home) {
+        match crate::lifecycle::schedule_hosted_unix_with_reload(&home, reload) {
             Ok(value) => value,
             Err(err) => {
                 println!("hosted_connector=staged");
@@ -1174,6 +1224,11 @@ mod tests {
                 false,
             ),
             (Some("/muse/mcp"), &["/cue/mcp", "/muse/mcp"][..], true),
+            (
+                Some("/dot/mcp"),
+                &["/cue/mcp", "/muse/mcp", "/dot/mcp"][..],
+                true,
+            ),
         ] {
             if let Some(route) = selected {
                 assert_eq!(
@@ -1199,12 +1254,46 @@ mod tests {
             );
             assert_eq!(result.is_ok(), accepted);
             server.join().unwrap();
+            assert!(load(&path).unwrap().unwrap().dot_oauth.is_none());
+        }
+        let issuer = "https://fixture.cloudflareaccess.com";
+        for (team, audience, accepted) in [
+            (
+                "https://fixture.cloudflareaccess.com.example.test",
+                "a".repeat(64),
+                false,
+            ),
+            (issuer, "z".repeat(64), false),
+            (issuer, "a".repeat(63), false),
+            (issuer, "a".repeat(64), true),
+        ] {
+            let mut responses = steps(&["/cue/mcp", "/muse/mcp", "/dot/mcp"]);
+            responses[2].1.as_mut().unwrap().1["dot_oauth"] =
+                json!({"issuer":team,"audience":audience});
+            let (api, server) = operator_with_intent(home.path(), responses, true);
+            let result = enroll(
+                home.path(),
+                &origin,
+                &api,
+                Duration::ZERO,
+                Duration::ZERO,
+                OriginIntent::SelectableUnix,
+                Some("/dot/mcp"),
+                |_| panic!("already approved"),
+                |_, _, _| {
+                    assert!(accepted);
+                    Ok(())
+                },
+            );
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(load(&path).unwrap().unwrap().dot_oauth.is_some(), accepted);
         }
         let current = load(&path).unwrap().unwrap();
         assert_eq!(current.request_id, saved.request_id);
         assert_eq!(
             current.unix_descriptor.unwrap().mcp_paths,
-            ["/cue/mcp", "/muse/mcp"]
+            ["/cue/mcp", "/muse/mcp", "/dot/mcp"]
         );
     }
 

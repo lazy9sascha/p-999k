@@ -974,6 +974,75 @@ fn change(
 }
 
 pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
+    schedule_hosted_unix_with_reload(home, false)
+}
+
+pub(crate) const HOSTED_DOT_BEARER: &str = "pigeonmq-cloud-dot-token";
+
+fn active_dot_profile(home: &Path) -> io::Result<Profile> {
+    let mut state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
+    state
+        .profiles
+        .remove("dot")
+        .filter(|profile| profile.phase == Phase::Active && profile.source.route == "/dot/mcp")
+        .ok_or_else(|| error("hosted OAuth requires the active managed Dot profile"))
+}
+
+pub(crate) fn hosted_dot_bearer_file(home: &Path) -> io::Result<PathBuf> {
+    let profile = active_dot_profile(home)?;
+    Ok(profile
+        .token_file
+        .unwrap_or_else(|| home.join(HOSTED_DOT_BEARER)))
+}
+
+pub(crate) fn configure_hosted_dot(
+    home: &Path,
+    origin: &str,
+    oauth: &crate::hosted_registration::HostedDotOauth,
+    email: Option<&str>,
+    find_resolver: impl FnOnce(&Path, &Path) -> Option<PathBuf>,
+) -> Result<(), String> {
+    let _guard = lock(&home.join(DIRECTORY)).map_err(|_| "Managed hub setup is busy")?;
+    let profile = active_dot_profile(home).map_err(|err| err.to_string())?;
+    let token_path = profile
+        .token_file
+        .as_deref()
+        .map(Path::to_owned)
+        .unwrap_or_else(|| home.join(HOSTED_DOT_BEARER));
+    let token = crate::stdio_mcp::bearer(&token_path)
+        .map_err(|_| "The active Dot profile needs its owner-private Bearer file")?;
+    radio999k::dot_service_preflight::DotPolicy::load(&profile.policy)
+        .and_then(|policy| policy.authorize(&token).map(|_| ()))
+        .map_err(|_| "The active Dot policy and its owner-private Bearer file must match")?;
+    crate::orca_onboard::configure_hosted_dot(home, origin, oauth, email, || {
+        let db = home.join(QUEUE);
+        let mut policy: Value = read_json(&profile.policy)?;
+        if policy.get("events").is_none_or(Value::is_null) {
+            if let Some(resolver) = find_resolver(&db, &profile.policy) {
+                policy["events"] =
+                    json!({"callback_hosts":["connectors.api.openai.com"],"resolver":resolver});
+                // Prepare and validate Events storage before publishing the updated policy.
+                let staging = tempfile::Builder::new()
+                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .tempdir_in(home)?;
+                let candidate = staging.path().join("dot-policy.json");
+                write_json(&candidate, &policy)?;
+                radio999k::dot_profile::check_with_generation(
+                    &db,
+                    &candidate,
+                    true,
+                    profile.generation.as_deref(),
+                )?;
+                write_json(&profile.policy, &policy)?;
+            } else {
+                eprintln!("Install 999k-dot-resolve to enable Dot Events.");
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn schedule_hosted_unix_with_reload(home: &Path, reload: bool) -> io::Result<bool> {
     let dir = home.join(DIRECTORY);
     if absent(&dir)? {
         return Ok(false);
@@ -1002,10 +1071,15 @@ pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
         executable: &executable,
         installation: Some(&installation),
     };
-    schedule_hosted_with(&jobs, home, &cloudflared)
+    schedule_hosted_with(&jobs, home, &cloudflared, reload)
 }
 
-fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io::Result<bool> {
+fn schedule_hosted_with(
+    jobs: &Jobs<'_>,
+    home: &Path,
+    cloudflared: &Path,
+    reload: bool,
+) -> io::Result<bool> {
     let dir = private_dir(&home.join(DIRECTORY))?;
     let _guard = lock(&dir)?;
     let state: Registry = read_json(&dir.join(STATE))?;
@@ -1050,7 +1124,7 @@ fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io:
     if !hub.loaded {
         hub.start(jobs)?;
         readiness()?;
-    } else if !was_hosted || readiness().is_err() {
+    } else if reload || !was_hosted || readiness().is_err() {
         jobs.service.bootout(HUB_LABEL)?;
         hub.start(jobs)?;
         readiness()?;

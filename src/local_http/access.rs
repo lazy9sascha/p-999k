@@ -32,7 +32,7 @@ pub(super) struct MailboxAccess {
     pub(super) bearer_file: PathBuf,
 }
 
-pub(super) fn mount(db: &Path, routes: &mut HubRoutes) -> io::Result<()> {
+pub(super) fn mount(db: &Path, routes: &mut HubRoutes, hosted_dot: bool) -> io::Result<()> {
     let home = db.parent().ok_or_else(invalid)?;
     let path = home.join("cloudflare-access.json");
     match fs::symlink_metadata(&path) {
@@ -61,9 +61,17 @@ pub(super) fn mount(db: &Path, routes: &mut HubRoutes) -> io::Result<()> {
             let verifier =
                 CloudflareAccessVerifier::new(&settings.issuer, &binding.audience, &settings.email)
                     .map_err(|_| invalid())?;
+            let bearer_file = if hosted_dot
+                && path == "/dot/mcp"
+                && binding.bearer_file == Path::new(crate::lifecycle::HOSTED_DOT_BEARER)
+            {
+                crate::lifecycle::hosted_dot_bearer_file(home)?
+            } else {
+                home.join(binding.bearer_file)
+            };
             route.access = Some(MailboxAccess {
                 verifier,
-                bearer_file: home.join(binding.bearer_file),
+                bearer_file,
             });
         }
     }

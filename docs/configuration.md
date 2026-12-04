@@ -204,6 +204,20 @@ Use a generation-aware build for every process serving a queue with replaced mai
 
 ## Dot and Codex Cloud through direct OAuth
 
+For hosted Dot OAuth, run
+`999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email owner@example.com`
+with your own Access sign-in address. You can omit the flag if the private
+`cloudflare-access.json` already contains that email. The registration provider
+must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
+with mode 0600, adds the Dot URL to `orca-ingress.json`, and reloads the managed
+hub. Each hub checks its owner's email even when Macs share the same Access
+application. An existing Codex binding requires the same issuer and owner email
+and a distinct audience.
+
+Hosted Dot setup enables Events for `connectors.api.openai.com` when it finds
+`999k-dot-resolve` beside the CLI or on PATH. Existing Events settings take
+precedence. If the resolver is missing, install it and repeat hosted setup.
+
 For direct OAuth on your own domain, use a dedicated Cloudflare Access
 application for each Dot or Codex Cloud path. Enable Managed
 OAuth and allow only the intended account and the OpenAI redirect URIs for
