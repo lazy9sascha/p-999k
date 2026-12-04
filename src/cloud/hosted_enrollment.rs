@@ -409,9 +409,17 @@ fn enroll(
             }
         }
         finalize(&public_url, &reg.installation_id, &token)?;
-        if descriptor.is_some() && (saved.unix_descriptor != descriptor || saved.dot_oauth != oauth)
+        let next_dot_oauth = oauth.or_else(|| {
+            descriptor
+                .as_ref()
+                .is_some_and(|d| d.mcp_paths.iter().any(|p| p == "/dot/mcp"))
+                .then(|| saved.dot_oauth.clone())
+                .flatten()
+        });
+        if descriptor.is_some()
+            && (saved.unix_descriptor != descriptor || saved.dot_oauth != next_dot_oauth)
         {
-            saved.dot_oauth = oauth;
+            saved.dot_oauth = next_dot_oauth;
             saved.unix_descriptor = descriptor;
             save(&path, &saved)?;
         }

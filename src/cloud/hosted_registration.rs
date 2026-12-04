@@ -83,7 +83,7 @@ impl OriginDescriptor {
     }
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct HostedDotOauth {
     pub(crate) issuer: String,
     pub(crate) audience: String,
