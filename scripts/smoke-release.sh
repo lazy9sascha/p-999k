@@ -193,10 +193,7 @@ def run_demo(bins, version, root):
             def select(peer):
                 return cli(executable, "init", "--orca", "--orca-peer", peer, "--orca-reserve-address",
                            "--home", fresh, "--orca-sender", "invalid sender", "--orca-bearer-file", blocked)
-            result = select("dot")
-            check(result.returncode and "does not support hosted HTTPS enrollment" in result.stderr
-                  and not fresh.exists(), "Dot entered the pairing-code registration flow")
-            for peer in ("muse", "grok-bot", "instinct", "cue"):
+            for peer in ("dot", "muse", "grok-bot", "instinct", "cue"):
                 result = select(peer)
                 check(result.returncode and "Invalid sender mailbox" in result.stderr
                       and not fresh.exists(), f"{peer} could not reach local sender validation")
@@ -205,6 +202,11 @@ def run_demo(bins, version, root):
             check(result.returncode and "Invalid sender mailbox" in result.stderr,
                   "custom registration provider unexpectedly restricted Muse")
             del env["RADIO999K_REGISTRATION_URL"]
+    output = root / "dot-token"
+    result = cli(executable, "pair", "redeem", "dot", "--origin", "https://example.test",
+                 "--output", output, "--code-stdin", input="")
+    check(result.returncode and "Pairing is available for muse, grok-bot, cue, and instinct" in result.stderr
+          and not output.exists(), "Dot entered the pairing-code registration flow")
     sender, muse, sender_policy, muse_policy = fixture(home)
     cli(executable, "muse-prepare", "--queue", home / "pigeonmq-cloud-queue.sqlite3",
         "--auth-policy", muse_policy, check=True)
