@@ -459,7 +459,7 @@ Keep `codex-local` separate from the Cloud mailbox `codex-cloud`.
 Give each local session its own receiver token and mailbox, such as `codex-local1` or `codex-local2`.
 Register each mailbox and grant its worker `receive` and `reply` for that mailbox. The workers share the hub's `/receiver` route.
 
-In Dot, call `p-999k_recipients` to list registered mailboxes. Choose the session's exact mailbox name and pass it as `recipient` to `p-999k_send`.
+In Dot, pass the session's exact mailbox name as `recipient` to `p-999k_send`. If you need the name, look it up with `p-999k_recipients`.
 A mailbox can appear in the list while its worker is offline.
 
 ### Configure the receiver
