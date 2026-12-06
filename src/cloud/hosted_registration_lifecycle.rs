@@ -230,7 +230,9 @@ impl Operator {
     fn request_hosted_reset(&self, cutoff: i64) -> io::Result<()> {
         let _guard = self.provider_guard()?;
         let count = self
-            .record(|registry| registry.request_hosted_reset(cutoff))
+            .record(|registry| {
+                registry.request_hosted_reset(cutoff, self.hosted_reset_exempt_installation)
+            })
             .map_err(|_| unavailable())?;
         if count > 0 {
             tracing::info!(count, "scheduled hosted address reset requested");

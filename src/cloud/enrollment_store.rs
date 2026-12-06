@@ -851,11 +851,16 @@ impl Registry {
         Ok(records)
     }
 
-    pub(crate) fn request_hosted_reset(&mut self, cutoff: i64) -> Result<usize> {
+    pub(crate) fn request_hosted_reset(
+        &mut self,
+        cutoff: i64,
+        exempt: Option<Uuid>,
+    ) -> Result<usize> {
         Ok(self.connection.execute(
             "UPDATE enrollments SET state = 'revoked', removal = 'revoking'
-             WHERE state = 'ready' AND resources IS NOT NULL AND issued_at < ?1",
-            [cutoff],
+             WHERE state = 'ready' AND resources IS NOT NULL AND issued_at < ?1
+               AND id IS NOT ?2",
+            params![cutoff, exempt.map(|id| id.to_string())],
         )?)
     }
 
@@ -1221,6 +1226,36 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_reset_preserves_only_the_exempt_installation() {
+        let home = private_home();
+        let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+        let mut ready = |email| {
+            let (id, admitted) = verify_address(&mut registry, email, 0, 2);
+            admitted.unwrap();
+            registry.save_resources(id, b"fixture resource", 0).unwrap();
+            registry.mark_ready(id, 0, false).unwrap();
+            id
+        };
+        let owner = ready("owner@example.test");
+        let other = ready("other@example.test");
+
+        assert_eq!(registry.request_hosted_reset(1, Some(owner)).unwrap(), 1);
+        assert_eq!(
+            registry.lifecycle(owner).unwrap().phase,
+            LifecyclePhase::Ready
+        );
+        assert_eq!(
+            registry.lifecycle(other).unwrap().phase,
+            LifecyclePhase::Revoking
+        );
+        assert_eq!(registry.request_hosted_reset(2, Some(owner)).unwrap(), 0);
+        assert_eq!(
+            registry.request_revoke(owner).unwrap().phase,
+            LifecyclePhase::Revoking
+        );
+    }
+
+    #[test]
     fn verified_email_and_capacity_stay_claimed_until_provider_removal() {
         let home = private_home();
         let path = home.path().join("registry.db");
@@ -1252,7 +1287,7 @@ mod tests {
             Some(RegistryError::HostedCapacity)
         );
 
-        assert_eq!(registry.request_hosted_reset(1).unwrap(), 1);
+        assert_eq!(registry.request_hosted_reset(1, None).unwrap(), 1);
         assert_eq!(
             verify_address(&mut registry, email, BROWSER_SECONDS + 1, 1)
                 .1

@@ -87,7 +87,8 @@ approval it asks you to complete.
 ### Reserve a hosted address
 
 P-999K resets hosted tunnel addresses on a five-day schedule. Peers using those
-addresses lose access at each reset. Your queue and pending requests stay
+addresses lose access at each reset. The registrar operator can exempt a specific
+installation from scheduled resets. Your queue and pending requests stay
 on your Mac. Contact your operator to restore a hosted address. When the
 peer can reach your Mac again, [check the original request](troubleshooting.md#check-a-pending-orca-reply).
 For a stable address, [use your own HTTPS domain](#use-your-own-https-domain).
