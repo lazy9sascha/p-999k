@@ -1,0 +1,26 @@
+name: Version merge policy
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    name: Version-only merge scope
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the scope checker
+        run: python3 .github/scripts/test_version_scope.py
+      - name: Check release changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.head_ref }}
+        run: python3 .github/scripts/version_scope.py "$BASE" "$HEAD" "$BRANCH"
