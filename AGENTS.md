@@ -8,6 +8,10 @@ If this checkout sits inside a parent workspace with [workspace instructions](..
 
 Before taking release work, read the current goal in `.local/goal.md` and the ticket board in `.local/task/README.md`. These private files are shared by this repository's local worktrees. If a linked worktree has no local planning files, find the primary checkout with `git worktree list` and read its copies. Update the shared files when scope or assignments change.
 
+Make changes on a work branch. Reserve `main` for approved merges. For a version-only merge, compare the release branch with `origin/main` and merge only the requested release changes. Keep unrelated fixes and documentation on a separate branch. Follow the [catalog release procedure](packaging/README.md) when the release includes the Orca plugin.
+
+GitHub checks every PR to `main`. A `release/*` branch or a version change in the CLI, Orca, or Paseo manifest triggers the version-only check. Merge feature changes before opening the version PR.
+
 ## Layout
 
 ```text
