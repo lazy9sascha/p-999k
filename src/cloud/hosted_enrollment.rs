@@ -40,26 +40,10 @@ struct Enrollment {
     requested_routes: Option<Vec<String>>,
     #[serde(
         default,
-        deserialize_with = "cached_dot_oauth",
+        deserialize_with = "crate::hosted_origin::cached_dot_oauth",
         skip_serializing_if = "Option::is_none"
     )]
     dot_oauth: Option<hosted_registration::HostedDotOauth>,
-}
-
-// Dot's cached binding is optional. An explicit Dot enrollment can repair it.
-fn cached_dot_oauth<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<hosted_registration::HostedDotOauth>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Cached {
-        Binding(hosted_registration::HostedDotOauth),
-        Invalid(serde::de::IgnoredAny),
-    }
-    Ok(match Cached::deserialize(deserializer)? {
-        Cached::Binding(binding) if binding.valid() => Some(binding),
-        _ => None,
-    })
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -778,7 +762,7 @@ fn reserve(
         return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
     }
     let scheduled = if schedule {
-        match crate::lifecycle::schedule_hosted_unix(&home) {
+        match crate::lifecycle::schedule_hosted_unix(&home, selected_mcp_path) {
             Ok(value) => value,
             Err(err) => {
                 println!("hosted_connector=staged");

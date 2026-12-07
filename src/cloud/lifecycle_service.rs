@@ -29,9 +29,17 @@ pub(crate) trait LaunchControl {
         socket: &Path,
         port: u16,
         routes: &[String],
+        selected_route: Option<&str>,
     ) -> io::Result<()>;
     #[cfg(test)]
-    fn hosted_ready(&self, plist: &Path, _: &Path, port: u16, routes: &[String]) -> io::Result<()> {
+    fn hosted_ready(
+        &self,
+        plist: &Path,
+        _: &Path,
+        port: u16,
+        routes: &[String],
+        _: Option<&str>,
+    ) -> io::Result<()> {
         self.hub_ready(plist, port, routes)
     }
     #[cfg(not(test))]
@@ -471,7 +479,8 @@ async fn probe_private_socket(
     socket: &Path,
     pid: u32,
     authority: &str,
-    route: &str,
+    route: Option<&str>,
+    allow_disabled: bool,
 ) -> io::Result<bool> {
     use std::{os::fd::AsRawFd, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -495,15 +504,34 @@ async fn probe_private_socket(
         {
             return Ok(false);
         }
+        let Some(route) = route else { return Ok(true) };
         let request = format!(
             "POST {route} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{BODY}",
             BODY.len()
         );
         client.write_all(request.as_bytes()).await?;
         let mut status = Vec::new();
-        BufReader::new(client.take(256)).read_until(b'\n', &mut status).await?;
-        Ok(unauthorized_status(&status))
+        let mut response = BufReader::new(client.take(2049));
+        response.read_until(b'\n', &mut status).await?;
+        if unauthorized_status(&status) {
+            return Ok(true);
+        }
+        if !allow_disabled || !status.starts_with(b"HTTP/1.1 404 ") {
+            return Ok(false);
+        }
+        let mut rest = Vec::new();
+        response.read_to_end(&mut rest).await?;
+        Ok(status.len() + rest.len() <= 2048 && disabled_profile_body(&rest))
     }).await.map_err(|_| fail("hosted socket probe timed out"))?
+}
+
+#[cfg(target_os = "macos")]
+fn disabled_profile_body(response: &[u8]) -> bool {
+    response
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .and_then(|end| serde_json::from_slice::<serde_json::Value>(&response[end + 4..]).ok())
+        .is_some_and(|body| body == serde_json::json!({"error":{"code":"profile_disabled"}}))
 }
 
 #[cfg(target_os = "macos")]
@@ -512,12 +540,12 @@ async fn wait_for_private_socket(
     socket: &Path,
     authority: &str,
     routes: &[String],
+    allow_disabled: impl Fn(&str) -> bool,
 ) -> io::Result<()> {
     use std::time::{Duration, Instant};
     if !plist.is_absolute()
         || !socket.is_absolute()
         || authority.is_empty()
-        || routes.is_empty()
         || routes
             .iter()
             .any(|route| !radio999k::mailbox_catalog::valid_mcp_route(route))
@@ -534,12 +562,21 @@ async fn wait_for_private_socket(
         };
         let status = capture("/bin/launchctl", &print, budget()).await?;
         if let Some(pid) = inspect_from_print(&status, plist)?.and_then(|job| job.pid) {
-            let mut ready = true;
+            let mut ready = !routes.is_empty()
+                || probe_private_socket(socket, pid, authority, None, false)
+                    .await
+                    .unwrap_or(false);
             for route in routes {
                 if Instant::now() >= end
-                    || !probe_private_socket(socket, pid, authority, route)
-                        .await
-                        .unwrap_or(false)
+                    || !probe_private_socket(
+                        socket,
+                        pid,
+                        authority,
+                        Some(route),
+                        allow_disabled(route),
+                    )
+                    .await
+                    .unwrap_or(false)
                 {
                     ready = false;
                     break;
@@ -617,7 +654,6 @@ impl LaunchControl for SystemLaunchctl {
     fn hub_ready(&self, plist: &Path, port: u16, routes: &[String]) -> io::Result<()> {
         if !plist.is_absolute()
             || port == 0
-            || routes.is_empty()
             || routes
                 .iter()
                 .any(|route| !radio999k::mailbox_catalog::valid_mcp_route(route))
@@ -635,7 +671,13 @@ impl LaunchControl for SystemLaunchctl {
         socket: &Path,
         port: u16,
         routes: &[String],
+        selected_route: Option<&str>,
     ) -> io::Result<()> {
+        if routes.is_empty()
+            || selected_route.is_some_and(|selected| !routes.iter().any(|route| route == selected))
+        {
+            return Err(fail("invalid hosted socket readiness plan"));
+        }
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -644,6 +686,7 @@ impl LaunchControl for SystemLaunchctl {
                 socket,
                 &format!("127.0.0.1:{port}"),
                 routes,
+                |route| Some(route) != selected_route,
             ))
     }
 
@@ -657,6 +700,7 @@ impl LaunchControl for SystemLaunchctl {
                 &socket,
                 crate::stdio_mcp::AUTHORITY,
                 routes,
+                |_| false,
             ))
     }
 }
@@ -678,7 +722,14 @@ impl LaunchControl for SystemLaunchctl {
     fn hub_ready(&self, _: &Path, _: u16, _: &[String]) -> io::Result<()> {
         Err(fail("999K LaunchAgents require macOS"))
     }
-    fn hosted_ready(&self, _: &Path, _: &Path, _: u16, _: &[String]) -> io::Result<()> {
+    fn hosted_ready(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: u16,
+        _: &[String],
+        _: Option<&str>,
+    ) -> io::Result<()> {
         Err(fail("999K hosted LaunchAgents require macOS"))
     }
     fn stdio_ready(&self, _: &Path, _: &Path, _: &[String]) -> io::Result<()> {
@@ -717,15 +768,50 @@ async fn hosted_probe_checks_kernel_pid_before_using_http() {
     });
     let own = std::process::id();
     assert!(
-        !probe_private_socket(&path, own + 1, "127.0.0.1:54843", "/dot/mcp")
+        !probe_private_socket(&path, own + 1, "127.0.0.1:54843", Some("/dot/mcp"), false)
             .await
             .unwrap()
     );
     assert!(
-        probe_private_socket(&path, own, "127.0.0.1:54843", "/dot/mcp")
+        probe_private_socket(&path, own, "127.0.0.1:54843", Some("/dot/mcp"), false)
             .await
             .unwrap()
     );
+    worker.join().unwrap();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn hosted_probe_accepts_only_a_known_disabled_sibling_on_the_owned_socket() {
+    use std::os::unix::net::UnixListener;
+    let root = tempfile::Builder::new()
+        .prefix("po")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = root.path().join("hub.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let worker = std::thread::spawn(move || {
+        for code in ["profile_disabled", "profile_disabled", "route_not_found"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut body = [0; 512];
+            assert!(stream.read(&mut body).unwrap() > 0);
+            write!(stream, "HTTP/1.1 404 Response\r\nContent-Type: application/json\r\n\r\n{{\"error\":{{\"code\":\"{code}\"}}}}").unwrap();
+        }
+    });
+    for (allow_disabled, expected) in [(true, true), (false, false), (true, false)] {
+        assert_eq!(
+            probe_private_socket(
+                &path,
+                std::process::id(),
+                "127.0.0.1:54843",
+                Some("/muse/mcp"),
+                allow_disabled
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
     worker.join().unwrap();
 }
 

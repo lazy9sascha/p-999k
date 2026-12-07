@@ -881,14 +881,19 @@ fn change(
         if stdio_changed && !phase_changed {
             write_json(&dir.join(STATE), &next)?;
         }
-        let routes = active_routes(&next);
-        if !routes.is_empty() {
+        if next.profiles.values().any(|p| p.phase == Phase::Active) {
+            // On retirement prove the remaining hub's ownership without probing another peer.
+            let routes = if next.profiles[name].phase == Phase::Active {
+                std::slice::from_ref(&next.profiles[name].source.route)
+            } else {
+                &[]
+            };
             if !hub.loaded || phase_changed || stdio_changed {
                 hub.start(jobs)?;
             }
-            jobs.service.hub_ready(&hub.path, next.port, &routes)?;
+            jobs.service.hub_ready(&hub.path, next.port, routes)?;
             if next.local_stdio {
-                jobs.service.stdio_ready(&hub.path, home, &routes)?;
+                jobs.service.stdio_ready(&hub.path, home, routes)?;
             }
         }
         Ok::<_, io::Error>(())
@@ -911,8 +916,7 @@ fn change(
             }
             if hub.loaded && !active_routes(current).is_empty() {
                 hub.start(jobs)?;
-                jobs.service
-                    .hub_ready(&hub.path, current.port, &active_routes(current))?;
+                jobs.service.hub_ready(&hub.path, current.port, &[])?;
             } else if !hub.exists && verify_plist(jobs.directory, hub.label, &hub.args)?.is_some() {
                 fs::remove_file(&hub.path)?;
                 File::open(jobs.directory)?.sync_all()?;
@@ -1045,7 +1049,7 @@ pub(crate) fn configure_hosted_dot(
     })
 }
 
-pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
+pub(crate) fn schedule_hosted_unix(home: &Path, selected_route: Option<&str>) -> io::Result<bool> {
     let dir = home.join(DIRECTORY);
     if absent(&dir)? {
         return Ok(false);
@@ -1074,10 +1078,15 @@ pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
         executable: &executable,
         installation: Some(&installation),
     };
-    schedule_hosted_with(&jobs, home, &cloudflared)
+    schedule_hosted_with(&jobs, home, &cloudflared, selected_route)
 }
 
-fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io::Result<bool> {
+fn schedule_hosted_with(
+    jobs: &Jobs<'_>,
+    home: &Path,
+    cloudflared: &Path,
+    selected_route: Option<&str>,
+) -> io::Result<bool> {
     let dir = private_dir(&home.join(DIRECTORY))?;
     let _guard = lock(&dir)?;
     let state: Registry = read_json(&dir.join(STATE))?;
@@ -1086,7 +1095,10 @@ fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io:
     else {
         return Ok(false);
     };
-    if !scope_matches(&state, &scope) {
+    if !scope_matches(&state, &scope)
+        || selected_route
+            .is_some_and(|selected| !scope.mcp_paths.iter().any(|path| path == selected))
+    {
         return Ok(false);
     }
     let owner = HostedOwner {
@@ -1117,6 +1129,7 @@ fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io:
             Path::new(&socket),
             scope.hub_port,
             &scope.mcp_paths,
+            selected_route,
         )
     };
     let pending = dir.join(DOT_RELOAD_PENDING);
@@ -1173,7 +1186,7 @@ pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     let origin = scope.origin().map_err(io::Error::other)?;
     let socket = crate::hosted_origin_local::attest_system_path(&origin, id)?;
     jobs.service
-        .hosted_ready(&hub.path, &socket, scope.hub_port, &scope.mcp_paths)?;
+        .hosted_ready(&hub.path, &socket, scope.hub_port, &scope.mcp_paths, None)?;
     // An in-progress retirement still owns this lock. Do not start within it.
     let _owner = lock(&dir)?;
     if read_hosted_owner(&home)?.as_ref() != Some(&owner)

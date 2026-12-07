@@ -26,8 +26,18 @@ pub(crate) struct CloudflareResources {
     pub(crate) dns_record: ResourceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selected_routes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pending_routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hub_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dot_access_app: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::hosted_origin::cached_dot_oauth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) verified_dot_oauth: Option<crate::hosted_origin::HostedDotOauth>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +128,40 @@ impl DnsRecord {
             && self.proxied == Some(true)
             && self.comment.as_deref() == Some(marker)
     }
+}
+
+fn ingress_rules(
+    hostname: &str,
+    loopback_port: u16,
+    unix: Option<&super::hosted_origin::UnixOrigin>,
+    approved_mcp_paths: &[impl AsRef<str>],
+) -> Vec<serde_json::Value> {
+    let origin_host = format!("127.0.0.1:{loopback_port}");
+    let service = match unix {
+        Some(origin) => format!("unix:{}", origin.socket_path()),
+        None => format!("http://{origin_host}"),
+    };
+    let mut ingress = Vec::new();
+    // The route validator limits MCP paths to literal regex characters.
+    let route = |path| {
+        json!({"hostname": hostname, "path": path, "service": service,
+                   "originRequest": {"httpHostHeader": origin_host}})
+    };
+    for path in approved_mcp_paths.iter().map(AsRef::as_ref) {
+        ingress.push(route(format!("^{path}$")));
+        if unix.is_some()
+            && let Some(pair) = radio999k::mailbox_catalog::pairing_sibling(path)
+        {
+            ingress.push(route(format!("^{pair}$")));
+        }
+        if matches!(path, "/dot/mcp" | "/codex/mcp") {
+            ingress.push(route(format!(
+                r"^/\.well-known/oauth-protected-resource{path}$"
+            )));
+        }
+    }
+    ingress.push(json!({"service":"http_status:404"}));
+    ingress
 }
 
 pub(crate) fn valid_public_mcp_path(path: &str) -> bool {
@@ -369,6 +413,7 @@ impl CloudflareProvisioner {
             loopback_port,
             None,
             approved_mcp_paths,
+            &[],
             resources,
             persist,
         )
@@ -388,6 +433,7 @@ impl CloudflareProvisioner {
         loopback_port: u16,
         unix: Option<&super::hosted_origin::UnixOrigin>,
         approved_mcp_paths: &[impl AsRef<str>],
+        newly_selected: &[String],
         resources: &mut CloudflareResources,
         mut persist: impl FnMut(&CloudflareResources) -> io::Result<()>,
     ) -> Result<ProvisionedTunnel, ProvisionError> {
@@ -445,31 +491,14 @@ impl CloudflareProvisioner {
             return Err(ProvisionError::Response);
         }
 
-        let origin_host = format!("127.0.0.1:{loopback_port}");
-        let service = match unix {
-            Some(origin) => format!("unix:{}", origin.socket_path()),
-            None => format!("http://{origin_host}"),
-        };
-        let mut ingress = Vec::new();
-        // The route validator limits MCP paths to literal regex characters.
-        let route = |path| {
-            json!({"hostname": hostname, "path": path, "service": service,
-                   "originRequest": {"httpHostHeader": origin_host}})
-        };
-        for path in approved_mcp_paths.iter().map(AsRef::as_ref) {
-            ingress.push(route(format!("^{path}$")));
-            if unix.is_some()
-                && let Some(pair) = radio999k::mailbox_catalog::pairing_sibling(path)
-            {
-                ingress.push(route(format!("^{pair}$")));
-            }
-            if matches!(path, "/dot/mcp" | "/codex/mcp") {
-                ingress.push(route(format!(
-                    r"^/\.well-known/oauth-protected-resource{path}$"
-                )));
-            }
+        // A dropped PUT response can leave a new family live before enrollment commits.
+        // Journal only after ownership and token checks, immediately before the mutation.
+        if !newly_selected.is_empty() {
+            let mut next = resources.clone();
+            next.pending_routes.extend_from_slice(newly_selected);
+            save(resources, next, &mut persist)?;
         }
-        ingress.push(json!({"service":"http_status:404"}));
+        let ingress = ingress_rules(hostname, loopback_port, unix, approved_mcp_paths);
         self.write::<serde_json::Value>(
             Method::PUT,
             &format!("{collection}/{tunnel}/configurations"),

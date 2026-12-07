@@ -22,6 +22,8 @@ If a setup command fails, read its terminal error first. If `run` started, check
 If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
 
+On a managed hub, an invalid peer policy disables that peer at startup. Other peers can still serve requests. Repair the affected peer's policy and restart the managed hub to load it again.
+
 ## Older queue databases
 
 This release opens schema 4 only. If `init` or startup rejects an existing queue, check its version without changing it:

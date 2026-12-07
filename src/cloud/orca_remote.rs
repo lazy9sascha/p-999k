@@ -254,7 +254,7 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
         .as_ref()
         .is_some_and(|(_, scope, _)| scope.mcp_paths.iter().any(|p| p == route));
     if staged_dot && hosted_enrollment::configure_saved_dot(home, options.dot_email)? {
-        if !crate::lifecycle::schedule_hosted_unix(home)
+        if !crate::lifecycle::schedule_hosted_unix(home, Some(route))
             .map_err(|err| format!("The hosted credential is still staged: {err}"))?
         {
             return Err(
@@ -491,7 +491,7 @@ pub(super) fn prepare(home: &Path, peer: &str, options: Options<'_>) {
                         == Some(&url)
             })
         })
-        && let Err(err) = crate::lifecycle::schedule_hosted_unix(home)
+        && let Err(err) = crate::lifecycle::schedule_hosted_unix(home, Some(route))
     {
         waiting(&format!("The hosted credential is still staged: {err}"));
         return;

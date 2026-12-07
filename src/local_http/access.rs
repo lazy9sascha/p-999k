@@ -16,8 +16,8 @@ use std::{
 struct Settings {
     issuer: String,
     email: String,
-    dot: Option<Binding>,
-    codex: Option<Binding>,
+    dot: Option<serde_json::Value>,
+    codex: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -32,32 +32,61 @@ pub(super) struct MailboxAccess {
     pub(super) bearer_file: PathBuf,
 }
 
-pub(super) fn mount(db: &Path, routes: &mut HubRoutes, hosted_dot: bool) -> io::Result<()> {
-    let home = db.parent().ok_or_else(invalid)?;
+fn read_settings(home: &Path) -> io::Result<Option<Settings>> {
     let path = home.join("cloudflare-access.json");
     match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(invalid()),
         Ok(_) => {}
     }
     let bytes = private_bytes(&path, MAX_PRIVATE_CONFIG_BYTES).map_err(|_| invalid())?;
-    let settings: Settings = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let value = radio999k::mcp_request::strict_json(&bytes).map_err(|_| invalid())?;
+    let settings: Settings = serde_json::from_value(value).map_err(|_| invalid())?;
+    fn audience(binding: &serde_json::Value) -> Option<&str> {
+        binding.get("audience")?.as_str()
+    }
     if settings
         .dot
         .as_ref()
-        .zip(settings.codex.as_ref())
-        .is_some_and(|(dot, codex)| dot.audience == codex.audience)
+        .and_then(audience)
+        .zip(settings.codex.as_ref().and_then(audience))
+        .is_some_and(|(dot, codex)| dot == codex)
     {
         return Err(invalid());
     }
+    Ok(Some(settings))
+}
+
+pub(super) fn mount(
+    db: &Path,
+    routes: &mut HubRoutes,
+    hosted_dot: bool,
+    managed: bool,
+) -> io::Result<()> {
+    let home = db.parent().ok_or_else(invalid)?;
+    let settings = match read_settings(home) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => return Ok(()),
+        Err(_) if managed => {
+            for path in ["/dot/mcp", "/codex/mcp"] {
+                routes.disable(path);
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     for (path, binding) in [("/dot/mcp", settings.dot), ("/codex/mcp", settings.codex)] {
-        let active = routes.0.get_mut(path).filter(|route| {
-            matches!(
-                route.handler,
-                RouteHandler::Dot(_) | RouteHandler::Mailbox(_, _)
-            )
-        });
-        if let (Some(binding), Some(route)) = (binding, active) {
+        let Some(binding) = binding else { continue };
+        let result = (|| -> io::Result<()> {
+            let binding: Binding = serde_json::from_value(binding).map_err(|_| invalid())?;
+            let Some(route) = routes.0.get_mut(path).filter(|route| {
+                matches!(
+                    route.handler,
+                    RouteHandler::Dot(_) | RouteHandler::Mailbox(_, _)
+                )
+            }) else {
+                return Ok(());
+            };
             let verifier =
                 CloudflareAccessVerifier::new(&settings.issuer, &binding.audience, &settings.email)
                     .map_err(|_| invalid())?;
@@ -73,6 +102,13 @@ pub(super) fn mount(db: &Path, routes: &mut HubRoutes, hosted_dot: bool) -> io::
                 verifier,
                 bearer_file,
             });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if !managed {
+                return Err(error);
+            }
+            routes.disable(path);
         }
     }
     Ok(())

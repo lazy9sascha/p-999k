@@ -7,7 +7,10 @@ fn saved_resources() -> CloudflareResources {
         tunnel: ResourceState::Known(ID.to_owned()),
         dns_record: ResourceState::Known(DNS_ID.to_owned()),
         selected_routes: None,
+        pending_routes: Vec::new(),
+        hub_port: None,
         dot_access_app: None,
+        verified_dot_oauth: None,
     }
 }
 
@@ -37,6 +40,68 @@ fn connector_list(method: &'static str, result: serde_json::Value) -> Step {
         format!("{}/{ID}/connections", tunnels_path()),
         result,
     )
+}
+
+#[tokio::test]
+async fn selectable_ingress_requires_complete_known_families() {
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let unix = crate::hosted_origin::UnixOrigin::parse(nonce).unwrap();
+    let snapshot = |paths: &[&str]| {
+        let put = configure_unix(nonce, paths);
+        Step::result("GET", put.path, put.payload.unwrap())
+    };
+    let (provider, server) = fixture(vec![
+        snapshot(&["/muse/mcp", "/cue/mcp", "/cue/pair"]),
+        snapshot(&["/cue/mcp", "/cue/pair", "/cue/mcp"]),
+        snapshot(&["/cue/mcp", "/cue/pair", "/grok/mcp", "/grok/pair"]),
+        snapshot(&["/dot/mcp"]),
+        snapshot(&["/cue/mcp", "/cue/pair"]),
+        snapshot(&["/cue/mcp", "/cue/pair", "/grok/mcp", "/grok/pair"]),
+    ])
+    .await;
+    let resources = CloudflareResources {
+        selected_routes: Some(vec!["/muse/mcp".into(), "/cue/mcp".into()]),
+        ..saved_resources()
+    };
+    for _ in 0..4 {
+        assert!(matches!(
+            provider
+                .published_routes(&resources, HOST, 54844, Some(&unix), &[])
+                .await,
+            Err(ProvisionError::Conflict)
+        ));
+    }
+    let (port, paths) = provider
+        .published_routes(&resources, HOST, 54844, Some(&unix), &[])
+        .await
+        .unwrap();
+    assert_eq!(port, 54843);
+    assert_eq!(paths, ["/cue/mcp"]);
+    // Before the PUT journal existed, explicitly retrying the same route could recover it.
+    let (_, paths) = provider
+        .published_routes(&resources, HOST, 54843, Some(&unix), &["/grok/mcp".into()])
+        .await
+        .unwrap();
+    assert_eq!(paths, ["/cue/mcp", "/grok/mcp"]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_access_responses_are_inconclusive_and_disabled_oauth_is_definitive() {
+    let mut malformed = dot_access_step("GET");
+    malformed.result["oauth_configuration"] = json!({"enabled": "unexpected"});
+    let mut disabled = dot_access_step("GET");
+    disabled.result["oauth_configuration"] = json!({"enabled": false});
+    let (provider, server) = fixture(vec![malformed, disabled]).await;
+    assert!(matches!(
+        provider.require_dot_access(HOST, DOT_ACCESS_ID).await,
+        Err(ProvisionError::Response)
+    ));
+    assert!(matches!(
+        provider.require_dot_access(HOST, DOT_ACCESS_ID).await,
+        Err(ProvisionError::Conflict)
+    ));
+    server.await.unwrap();
 }
 
 #[tokio::test]

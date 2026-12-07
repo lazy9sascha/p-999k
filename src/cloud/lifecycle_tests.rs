@@ -20,6 +20,7 @@ struct FakeLaunchctl {
     loaded: RefCell<BTreeMap<String, PathBuf>>,
     fail_next_readiness: Cell<bool>,
     ready_routes: RefCell<Vec<Vec<String>>>,
+    unavailable_route: Cell<Option<&'static str>>,
 }
 
 impl LaunchControl for FakeLaunchctl {
@@ -36,7 +37,12 @@ impl LaunchControl for FakeLaunchctl {
             return Err(error("fake hub was not loaded"));
         }
         self.ready_routes.borrow_mut().push(routes.to_vec());
-        if self.fail_next_readiness.replace(false) {
+        if self.fail_next_readiness.replace(false)
+            || self
+                .unavailable_route
+                .get()
+                .is_some_and(|bad| routes.iter().any(|route| route == bad))
+        {
             return Err(error("fake loopback did not bind"));
         }
         Ok(())
@@ -366,6 +372,35 @@ fn recognizes_all_six_legacy_profiles_and_refuses_writes_or_launchd_changes() {
 }
 
 #[test]
+fn applying_cue_does_not_probe_a_broken_muse() {
+    let fixture = Fixture::new(false);
+    let jobs = fixture.jobs();
+    let options = fixture.options(true, None);
+    init_with(&fixture.home, "muse", &options, Some(&jobs)).unwrap();
+    fixture.fake.unavailable_route.set(Some("/muse/mcp"));
+    let status = init_with(&fixture.home, "cue", &options, Some(&jobs)).unwrap();
+    assert_eq!(status["runtime_verified"], true);
+    assert!(init_with(&fixture.home, "muse", &options, Some(&jobs)).is_err());
+}
+
+#[test]
+fn retirement_does_not_require_a_broken_sibling_to_be_ready() {
+    let fixture = Fixture::new(false);
+    let jobs = fixture.jobs();
+    let options = fixture.options(true, None);
+    for name in ["muse", "cue", "instinct"] {
+        init_with(&fixture.home, name, &options, Some(&jobs)).unwrap();
+    }
+    fixture.fake.unavailable_route.set(Some("/muse/mcp"));
+    let retired = remove_with(&fixture.home, "instinct", Some(&jobs)).unwrap();
+    assert_eq!(retired["state"], "retired");
+    assert_eq!(
+        init_with(&fixture.home, "cue", &options, Some(&jobs)).unwrap()["state"],
+        "active"
+    );
+}
+
+#[test]
 fn failed_hub_readiness_keeps_the_new_profile_staged_and_restores_ready_routes() {
     let fixture = Fixture::new(false);
     let jobs = fixture.jobs();
@@ -400,9 +435,14 @@ fn failed_hub_readiness_keeps_the_new_profile_staged_and_restores_ready_routes()
     let staged = init_with(&fixture.home, "cue", &fixture.options(false, None), None).unwrap();
     assert_eq!(staged["state"], "staged");
     assert_eq!(staged["runtime_verified"], false);
-    assert_eq!(
-        fixture.fake.ready_routes.borrow().last().unwrap(),
-        &["/muse/mcp"]
+    assert!(
+        fixture
+            .fake
+            .ready_routes
+            .borrow()
+            .last()
+            .unwrap()
+            .is_empty()
     );
     assert_eq!(fixture.protected_bytes(), before);
     assert_eq!(fs::read(&hub_plist).unwrap(), original_plist);
@@ -419,7 +459,7 @@ fn failed_hub_readiness_keeps_the_new_profile_staged_and_restores_ready_routes()
     assert_eq!(activated["runtime_verified"], true);
     assert_eq!(
         fixture.fake.ready_routes.borrow().last().unwrap(),
-        &["/cue/mcp", "/muse/mcp"]
+        &["/cue/mcp"]
     );
     assert!(
         fixture
@@ -578,12 +618,12 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         DEFAULT_PORT + 1,
         &["/cue/mcp"],
     );
-    assert!(!schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(!schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), baseline);
     assert!(read_hosted_owner(&fixture.home).unwrap().is_none());
 
     crate::hosted_enrollment::stage_unix_fixture(&fixture.home, id, DEFAULT_PORT, &["/cue/mcp"]);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     let owner = read_hosted_owner(&fixture.home).unwrap().unwrap();
     assert_eq!(
         hosted_scope(&fixture.home, &owner).unwrap().2,
@@ -624,7 +664,7 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         ]
     );
     let count = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), count);
 
     crate::hosted_enrollment::stage_unix_fixture(
@@ -634,7 +674,7 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         &["/cue/mcp", "/instinct/mcp"],
     );
     fixture.fake.fail_next_readiness.set(true);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert_eq!(
         &fixture.fake.actions.borrow()[count..],
         [
@@ -643,10 +683,10 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         ]
     );
     let count = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), count);
     mark_dot_reload(&fixture.home).unwrap();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert!(absent(&fixture.home.join(DIRECTORY).join(DOT_RELOAD_PENDING)).unwrap());
     assert_eq!(
         &fixture.fake.actions.borrow()[count..],
@@ -701,7 +741,7 @@ fn hosted_unix_refuses_foreign_job_before_touching_hub_and_recovers_after_interr
         .borrow_mut()
         .insert(HOSTED_LABEL.into(), foreign.clone());
     let baseline = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).is_err());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).is_err());
     assert_eq!(fixture.fake.actions.borrow().len(), baseline);
     assert!(read_hosted_owner(&fixture.home).unwrap().is_none());
     assert_eq!(
@@ -711,10 +751,10 @@ fn hosted_unix_refuses_foreign_job_before_touching_hub_and_recovers_after_interr
 
     fixture.fake.loaded.borrow_mut().remove(HOSTED_LABEL);
     fixture.fake.fail_next_readiness.set(true);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).is_err());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).is_err());
     assert!(read_hosted_owner(&fixture.home).unwrap().is_some());
     assert!(!fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, None).unwrap());
     assert!(fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
 }
 
