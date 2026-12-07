@@ -54,12 +54,16 @@ pub(crate) struct OriginDescriptor {
 }
 
 impl OriginDescriptor {
-    pub(crate) fn validate(&self, expected: &UnixOrigin) -> Result<(), String> {
+    pub(crate) fn validate(
+        &self,
+        expected: &UnixOrigin,
+        inactive_routes: &[String],
+    ) -> Result<(), String> {
         let mut unique = std::collections::HashSet::new();
         if self.kind != "unix_v1"
             || self.nonce != expected.nonce()
             || self.hub_port == 0
-            || !self.mcp_paths.iter().all(|route| {
+            || !self.mcp_paths.iter().chain(inactive_routes).all(|route| {
                 radio999k::mailbox_catalog::valid_mcp_route(route)
                     && !matches!(route.as_str(), "/receiver/mcp" | "/admin/mcp" | "/rpc/mcp")
                     && unique.insert(route)
@@ -78,7 +82,7 @@ impl OriginDescriptor {
 
     pub(crate) fn origin(&self) -> Result<UnixOrigin, String> {
         let origin = UnixOrigin::parse(&self.nonce).ok_or("invalid hosted Unix origin")?;
-        self.validate(&origin)?;
+        self.validate(&origin, &[])?;
         Ok(origin)
     }
 }
@@ -91,6 +95,8 @@ pub(crate) struct FinishUnixResponse {
     pub(crate) public_url: String,
     pub(crate) connector_token: String,
     pub(crate) origin: OriginDescriptor,
+    #[serde(default)]
+    pub(crate) inactive_routes: Vec<String>,
     pub(crate) dot_oauth: Option<HostedDotOauth>,
 }
 
@@ -137,8 +143,12 @@ pub(crate) fn finish_unix(
     if response.state != "ready" {
         return Err("unexpected_state".into());
     }
-    response.origin.validate(origin)?;
-    if routes.is_none() && response.origin.mcp_paths.is_empty() {
+    response
+        .origin
+        .validate(origin, &response.inactive_routes)?;
+    if routes.is_none()
+        && (response.origin.mcp_paths.is_empty() || !response.inactive_routes.is_empty())
+    {
         return Err("hosted Unix origin binding changed or is unsafe".into());
     }
     if response.dot_oauth.as_ref().is_some_and(|oauth| {

@@ -120,11 +120,14 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-If Orca reported **Queued**, the request is already in the hub. The relay
-can schedule up to three checks for that request. If you still need the
-answer, return to the original project chat. Ask your project agent to
-check the pending reply with the relay. Include the original request ID
-if you have it.
+If Orca reports **Queued**, the hub has stored the request. In a project chat,
+the relay uses the wait command in the send receipt and the question ID from
+the incoming Orca message. Exit code 2 means the peer has yet to reply. The
+relay can repeat that wait with the same IDs. In a direct bot chat, the
+receipt identifies the matching MCP wait call.
+
+If the relay ends its turn early, ask it to resume the original wait. If the
+peer has yet to read the request, check its intake in its existing app.
 
 If you have the original 999K ID and need to check the hub, run your peer's
 setup command with `--orca-proof-original <original-id>`. Use the same hub

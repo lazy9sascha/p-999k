@@ -525,7 +525,7 @@ fn orca_call(
     }});
     let forward = |request: &Value| exchange(&home, &route, &token, request);
     let reply = if let Some(peer) = peer {
-        peer_scope::Scope::new(sender, peer)?.exchange("tools/call", &request, forward)?
+        peer_scope::Scope::new(&home, sender, peer)?.exchange("tools/call", &request, forward)?
     } else {
         forward(&request)?
     };
@@ -585,7 +585,7 @@ pub(crate) fn run(
     let route = route_for(mailbox)?;
     let token = bearer(bearer_file)?;
     let scope = peer
-        .map(|peer| peer_scope::Scope::new(mailbox, peer))
+        .map(|peer| peer_scope::Scope::new(&home, mailbox, peer))
         .transpose()?;
     serve(
         &home,
@@ -652,7 +652,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let scope = peer_scope::Scope::new("codex-cloud", "dot").unwrap();
+        let scope = peer_scope::Scope::new(home.path(), "codex-cloud", "dot").unwrap();
         let exchange = |request: &Value| exchange(home.path(), "/codex/mcp", "fixture", request);
         let listing = scope
             .exchange(
