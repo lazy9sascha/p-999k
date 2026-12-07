@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.12 - 2026-12-07
+
+- Hosted setup can add Cue or Muse when Dot is disabled or its tracked Access app is unavailable. The registrar reports inactive routes and removes them from the tunnel.
+- A malformed saved Dot binding or Dot ingress entry no longer blocks another peer's setup.
+- A peer relay's send receipt includes the command to wait for the linked answer in the original Orca project chat.
+
 ## 0.3.11 - 2026-12-07
 
 - Cue, Muse, and other hosted peers can enroll independently when Dot is already connected. Each setup requests only its own route and keeps previously approved routes.
