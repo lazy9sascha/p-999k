@@ -21,7 +21,7 @@ mod hosted_origin;
 use hosted_cloudflare::lifecycle::SavedCloudflareInstallation;
 use hosted_cloudflare::{CloudflareProvisioner, CloudflareResources, valid_public_mcp_path};
 use hosted_email::{SmtpMailer, SmtpSettings};
-use hosted_origin::UnixOrigin;
+use hosted_origin::{HostedDotOauth, UnixOrigin};
 use hosted_registration_http::{
     RegistrationHttpError as HttpError, RegistrationResponse, RequestKind, approval_blocked,
     approval_result, json_response, login_form, otp_form, parse_request,
@@ -115,6 +115,7 @@ struct Config {
     #[serde(default)]
     mcp_paths: Vec<String>,
     selectable_mcp_paths: Option<Vec<String>>,
+    dot_oauth: Option<serde_json::Value>,
 }
 
 impl Config {
@@ -154,6 +155,7 @@ struct Operator {
     hub_port: u16,
     mcp_paths: Vec<String>,
     selectable_mcp_paths: Vec<String>,
+    dot_oauth: Option<serde_json::Value>,
     registry: Mutex<Registry>,
     home: PathBuf,
     account_id: String,
@@ -276,6 +278,7 @@ impl Operator {
             hub_port: config.hub_port,
             mcp_paths,
             selectable_mcp_paths,
+            dot_oauth: config.dot_oauth,
             registry: Mutex::new(
                 Registry::open(&home.join("enrollments.sqlite3")).map_err(|_| unavailable())?,
             ),
@@ -352,6 +355,16 @@ impl Operator {
         let mut resources = self
             .bound_resources(record.resources.as_deref())
             .map_err(|_| HttpError::TemporarilyUnavailable)?;
+        // Earlier clients repeat all selected routes when adding another peer.
+        // Only a new Dot route or a Dot-only refresh needs its binding.
+        let dot_already_selected = resources
+            .selected_routes
+            .as_ref()
+            .is_some_and(|routes| routes.iter().any(|p| p == "/dot/mcp"));
+        let requests_dot = routes.as_ref().is_some_and(|routes| {
+            routes.iter().any(|p| p == "/dot/mcp") && (routes.len() == 1 || !dot_already_selected)
+        });
+        let legacy_dot_only = unix.is_some() && routes.is_none() && self.mcp_paths == ["/dot/mcp"];
         let paths = match routes {
             Some(requested) => {
                 if requested.len() > self.selectable_mcp_paths.len()
@@ -379,6 +392,19 @@ impl Operator {
             }
             None if resources.selected_routes.is_some() => return Err(HttpError::InvalidRequest),
             None => self.mcp_paths.clone(),
+        };
+        let dot_oauth = if requests_dot || legacy_dot_only {
+            let binding = self
+                .dot_oauth
+                .clone()
+                .and_then(|value| serde_json::from_value::<HostedDotOauth>(value).ok())
+                .filter(HostedDotOauth::valid);
+            if requests_dot && binding.is_none() {
+                return Err(HttpError::TemporarilyUnavailable);
+            }
+            binding
+        } else {
+            None
         };
         self.record(|reg| reg.bind_origin(id, &proof, now, unix.as_ref()))?;
         if resources.selected_routes.is_some() {
@@ -417,6 +443,9 @@ impl Operator {
                 "kind": "unix_v1", "nonce": unix.nonce(),
                 "hub_port": self.hub_port, "mcp_paths": paths,
             });
+        }
+        if let Some(binding) = dot_oauth {
+            response["dot_oauth"] = json!(binding);
         }
         Ok(json_response(StatusCode::OK, response))
     }

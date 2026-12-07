@@ -973,8 +973,10 @@ fn change(
     Ok(())
 }
 
-pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
-    schedule_hosted_unix_with_reload(home, false)
+const DOT_RELOAD_PENDING: &str = "dot-reload-pending";
+
+pub(super) fn mark_dot_reload(home: &Path) -> io::Result<()> {
+    write_json(&home.join(DIRECTORY).join(DOT_RELOAD_PENDING), &true)
 }
 
 pub(crate) const HOSTED_DOT_BEARER: &str = "pigeonmq-cloud-dot-token";
@@ -1033,6 +1035,7 @@ pub(crate) fn configure_hosted_dot(
                     true,
                     profile.generation.as_deref(),
                 )?;
+                mark_dot_reload(home)?;
                 write_json(&profile.policy, &policy)?;
             } else {
                 eprintln!("Install 999k-dot-resolve to enable Dot Events.");
@@ -1042,7 +1045,7 @@ pub(crate) fn configure_hosted_dot(
     })
 }
 
-pub(crate) fn schedule_hosted_unix_with_reload(home: &Path, reload: bool) -> io::Result<bool> {
+pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
     let dir = home.join(DIRECTORY);
     if absent(&dir)? {
         return Ok(false);
@@ -1071,15 +1074,10 @@ pub(crate) fn schedule_hosted_unix_with_reload(home: &Path, reload: bool) -> io:
         executable: &executable,
         installation: Some(&installation),
     };
-    schedule_hosted_with(&jobs, home, &cloudflared, reload)
+    schedule_hosted_with(&jobs, home, &cloudflared)
 }
 
-fn schedule_hosted_with(
-    jobs: &Jobs<'_>,
-    home: &Path,
-    cloudflared: &Path,
-    reload: bool,
-) -> io::Result<bool> {
+fn schedule_hosted_with(jobs: &Jobs<'_>, home: &Path, cloudflared: &Path) -> io::Result<bool> {
     let dir = private_dir(&home.join(DIRECTORY))?;
     let _guard = lock(&dir)?;
     let state: Registry = read_json(&dir.join(STATE))?;
@@ -1121,6 +1119,8 @@ fn schedule_hosted_with(
             &scope.mcp_paths,
         )
     };
+    let pending = dir.join(DOT_RELOAD_PENDING);
+    let reload = !absent(&pending)?;
     if !hub.loaded {
         hub.start(jobs)?;
         readiness()?;
@@ -1128,6 +1128,9 @@ fn schedule_hosted_with(
         jobs.service.bootout(HUB_LABEL)?;
         hub.start(jobs)?;
         readiness()?;
+    }
+    if reload {
+        fs::remove_file(pending)?;
     }
     if !hosted.loaded {
         hosted.start(jobs)?;

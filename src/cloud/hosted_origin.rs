@@ -24,3 +24,28 @@ impl UnixOrigin {
         format!("/private/tmp/{}/hub.sock", self.directory_name())
     }
 }
+
+#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub(crate) struct HostedDotOauth {
+    pub(crate) issuer: String,
+    pub(crate) audience: String,
+}
+
+impl HostedDotOauth {
+    pub(crate) fn valid(&self) -> bool {
+        self.issuer
+            .strip_prefix("https://")
+            .and_then(|s| s.strip_suffix(".cloudflareaccess.com"))
+            .is_some_and(|team| {
+                !team.is_empty()
+                    && team.len() <= 63
+                    && !team.starts_with('-')
+                    && !team.ends_with('-')
+                    && team
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            && self.audience.len() == 64
+            && self.audience.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}

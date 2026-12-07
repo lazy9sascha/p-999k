@@ -578,12 +578,12 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         DEFAULT_PORT + 1,
         &["/cue/mcp"],
     );
-    assert!(!schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(!schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), baseline);
     assert!(read_hosted_owner(&fixture.home).unwrap().is_none());
 
     crate::hosted_enrollment::stage_unix_fixture(&fixture.home, id, DEFAULT_PORT, &["/cue/mcp"]);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     let owner = read_hosted_owner(&fixture.home).unwrap().unwrap();
     assert_eq!(
         hosted_scope(&fixture.home, &owner).unwrap().2,
@@ -624,7 +624,7 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         ]
     );
     let count = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), count);
 
     crate::hosted_enrollment::stage_unix_fixture(
@@ -634,7 +634,7 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         &["/cue/mcp", "/instinct/mcp"],
     );
     fixture.fake.fail_next_readiness.set(true);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert_eq!(
         &fixture.fake.actions.borrow()[count..],
         [
@@ -643,9 +643,11 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         ]
     );
     let count = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert_eq!(fixture.fake.actions.borrow().len(), count);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, true).unwrap());
+    mark_dot_reload(&fixture.home).unwrap();
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
+    assert!(absent(&fixture.home.join(DIRECTORY).join(DOT_RELOAD_PENDING)).unwrap());
     assert_eq!(
         &fixture.fake.actions.borrow()[count..],
         [
@@ -699,7 +701,7 @@ fn hosted_unix_refuses_foreign_job_before_touching_hub_and_recovers_after_interr
         .borrow_mut()
         .insert(HOSTED_LABEL.into(), foreign.clone());
     let baseline = fixture.fake.actions.borrow().len();
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).is_err());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).is_err());
     assert_eq!(fixture.fake.actions.borrow().len(), baseline);
     assert!(read_hosted_owner(&fixture.home).unwrap().is_none());
     assert_eq!(
@@ -709,10 +711,10 @@ fn hosted_unix_refuses_foreign_job_before_touching_hub_and_recovers_after_interr
 
     fixture.fake.loaded.borrow_mut().remove(HOSTED_LABEL);
     fixture.fake.fail_next_readiness.set(true);
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).is_err());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).is_err());
     assert!(read_hosted_owner(&fixture.home).unwrap().is_some());
     assert!(!fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
-    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared, false).unwrap());
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &cloudflared).unwrap());
     assert!(fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
 }
 

@@ -68,6 +68,8 @@ Use a Bearer token for a profile or API that already allows the operation.
 
 `999k-registration preflight --home <home>` checks the registration service home and its `settings.json` file. This read-only check prints a redacted report. For a valid `enrollments.sqlite3` database in rollback journal mode, the report includes total, active, pending, and revoked enrollment counts.
 
+For selectable hosted Dot setup, protect the installation hostnames and the Dot route with your Cloudflare Access application. Include `/dot/mcp` in `selectable_mcp_paths` and set `dot_oauth` in the registration service's private `settings.json` to that application's `issuer` and `audience`. Use the team's HTTPS origin and the application's 64-character hexadecimal audience. Use this shared setting only for installation routes protected by that application. The service checks and returns the binding when you select Dot. Selecting another peer keeps the existing routes and uses only that peer’s enrollment settings. Older Unix installations with a fixed Dot-only route can also receive this binding.
+
 Before creating a Cloudflare DNS record, the registration service checks the zone record count. If the count is unavailable or reaches the default limit of 200 (`DEFAULT_MAX_DNS_RECORDS`), the service refuses to create the record. It reuses a matching record it already owns, even at the limit.
 
 ## Orca setup commands
@@ -209,9 +211,10 @@ For hosted Dot OAuth, run
 with your own Access sign-in address. You can omit the flag if the private
 `cloudflare-access.json` already contains that email. The registration provider
 must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
-with mode 0600, adds the Dot URL to `orca-ingress.json`, and reloads the managed
-hub. Each hub checks its owner's email even when Macs share the same Access
-application. An existing Codex binding requires the same issuer and owner email
+with mode 0600 and adds the Dot URL to `orca-ingress.json`. The managed hub
+reloads when its Access or Events settings change. If setup stops partway
+through, repeat the same Dot command. Each hub checks its owner's email even
+when Macs share the same Access application. An existing Codex binding requires the same issuer and owner email
 and a distinct audience.
 
 Hosted Dot setup enables Events for `connectors.api.openai.com` when it finds

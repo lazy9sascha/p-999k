@@ -494,7 +494,7 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
             .args(["--port", &port.to_string(), "--seconds", "5"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );

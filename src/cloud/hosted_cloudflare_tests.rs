@@ -788,7 +788,6 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     };
     let hostname = operator.hostname(id);
     let peers = [
-        ("/cue/mcp", "/cue/pair"),
         ("/muse/mcp", "/muse/pair"),
         ("/grok/mcp", "/grok/pair"),
         ("/instinct/mcp", "/instinct/pair"),
@@ -831,6 +830,24 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         configure(&[published.as_slice(), &dot].concat()),
         get_token(),
     ]);
+    // Select the already protected Dot route explicitly.
+    steps.extend([
+        lookup_dns(json!([dns(&marker())])),
+        dot_access_step("GET"),
+        lookup_tunnel(json!([tunnel()])),
+        configure(&[published.as_slice(), &dot].concat()),
+        get_token(),
+    ]);
+    // Cue is added after Dot. Reapplying Cue uses the same combined ingress.
+    for _ in 0..2 {
+        steps.extend([
+            lookup_dns(json!([dns(&marker())])),
+            dot_access_step("GET"),
+            lookup_tunnel(json!([tunnel()])),
+            configure(&[published.as_slice(), &dot, &["/cue/mcp", "/cue/pair"]].concat()),
+            get_token(),
+        ]);
+    }
     let replace = |s: &str| {
         s.replace(ACCOUNT, &operator.account_id)
             .replace(ZONE, &operator.zone_id)
@@ -853,10 +870,21 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     .await;
     radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
+    let settings = home.path().join("settings.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let binding =
+        json!({"issuer":"https://fixture.cloudflareaccess.com","audience":"a".repeat(64)});
+    config["dot_oauth"] = binding.clone();
+    radio999k::private_file::replace_private(&settings, &serde_json::to_vec(&config).unwrap())
+        .unwrap();
     let open = || {
         let mut instance = crate::Operator::from_home(home.path()).unwrap();
         instance.cloudflare.api = provider.api.clone();
         instance.selectable_mcp_paths = peers.iter().map(|(mcp, _)| (*mcp).into()).collect();
+        instance
+            .selectable_mcp_paths
+            .extend(["/dot/mcp".into(), "/cue/mcp".into()]);
         instance
     };
     operator = open();
@@ -891,16 +919,49 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     let requested_routes = [None]
         .into_iter()
         .chain(peers.iter().map(|(mcp, _)| Some(*mcp)))
-        .chain([None]);
+        .chain([None, Some("/dot/mcp"), Some("/cue/mcp"), Some("/cue/mcp")]);
     for (index, requested) in requested_routes.enumerate() {
         let requested: Vec<_> = requested.into_iter().collect();
-        expected.extend_from_slice(&requested);
+        if requested.contains(&"/cue/mcp") {
+            operator.dot_oauth = if expected.contains(&"/cue/mcp") {
+                Some(json!({"issuer":false}))
+            } else {
+                None
+            };
+        }
+        for route in &requested {
+            if !expected.contains(route) {
+                expected.push(*route);
+            }
+        }
+        if requested.contains(&"/dot/mcp") {
+            operator.dot_oauth = None;
+            assert_eq!(
+                call(
+                    &operator,
+                    Method::POST,
+                    &endpoint,
+                    &proof,
+                    payload(&requested)
+                )
+                .await
+                .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            operator = open();
+        }
+        // On the final Cue retry, emulate an older client that repeats every route.
+        let wire_routes = if requested.contains(&"/cue/mcp") && operator.dot_oauth.is_some() {
+            expected.as_slice()
+        } else {
+            requested.as_slice()
+        };
         let (status, result) = call(
             &operator,
             Method::POST,
             &endpoint,
             &proof,
-            payload(&requested),
+            payload(wire_routes),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -908,6 +969,10 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         assert_eq!(result["connector_token"], CONNECTOR);
         assert_eq!(result["origin"]["nonce"], nonce);
         assert_eq!(result["origin"]["mcp_paths"], json!(expected));
+        assert_eq!(
+            result.get("dot_oauth"),
+            requested.contains(&"/dot/mcp").then_some(&binding)
+        );
         operator = open();
         if index == 0 {
             operator.track_dot_access(id, DOT_ACCESS_ID).await.unwrap();

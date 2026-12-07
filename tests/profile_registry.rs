@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -183,6 +183,8 @@ impl Hub {
     }
 
     fn launch(port: u16, command: &mut Command) -> (Self, Value) {
+        let mut diagnostics = tempfile::tempfile().unwrap();
+        command.stderr(diagnostics.try_clone().unwrap());
         let mut hub = Self {
             child: command.spawn().unwrap(),
             port,
@@ -193,12 +195,8 @@ impl Hub {
             .unwrap();
         if line.is_empty() {
             let mut diagnostic = String::new();
-            hub.child
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_string(&mut diagnostic)
-                .unwrap();
+            diagnostics.rewind().unwrap();
+            diagnostics.read_to_string(&mut diagnostic).unwrap();
             panic!("synthetic hub failed: {diagnostic}");
         }
         let ready = serde_json::from_str(&line).unwrap();
