@@ -357,7 +357,8 @@ impl Operator {
             .iter()
             .chain(&resources.pending_routes)
             .filter(|p| !self.selectable_mcp_paths.contains(p))
-            .count();
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         if requested.len() > self.selectable_mcp_paths.len() + withdrawn_count
             || requested.iter().any(|p| {
                 !self.selectable_mcp_paths.contains(p)
@@ -378,24 +379,23 @@ impl Operator {
     ) -> (Vec<String>, Vec<String>, bool) {
         let previous = resources.selected_routes.as_deref().unwrap_or_default();
         let pending = &resources.pending_routes;
-        let has_new = requested
-            .iter()
-            .any(|p| !previous.contains(p) && !pending.contains(p));
-        // Cumulative clients retry absent pending targets only when adding no new peer.
+        let request = requested.iter().cloned().collect();
         let targets = |path: &String| {
             if !requested.contains(path) || requested.len() == 1 {
                 return requested.contains(path);
             }
             if pending.contains(path) {
-                return !has_new && !published.contains(path);
+                return !published.contains(path)
+                    && resources.pending_requests.get(path) == Some(&request);
             }
             !previous.contains(path)
         };
         let mut selected = previous.to_vec();
         for path in pending {
-            if published.contains(path)
-                || requested.contains(path)
-                || !self.selectable_mcp_paths.contains(path)
+            if !selected.contains(path)
+                && (published.contains(path)
+                    || requested.contains(path)
+                    || !self.selectable_mcp_paths.contains(path))
             {
                 selected.push(path.clone());
             }
@@ -451,6 +451,7 @@ impl Operator {
         let mut resources = self
             .bound_resources(record.resources.as_deref())
             .map_err(|_| HttpError::TemporarilyUnavailable)?;
+        resources.recover_legacy_pending_requests();
         let requested = routes.as_deref();
         self.validate_route_request(&resources, record.resources.is_some(), requested)?;
         let dot = String::from("/dot/mcp");
@@ -523,20 +524,7 @@ impl Operator {
         let mut ready_snapshot = record
             .resources
             .filter(|_| record.state == EnrollmentState::Ready);
-        let mut newly_selected = Vec::new();
-        if ready_snapshot.is_some()
-            && let Some(selected) = &selected
-        {
-            let previous = resources.selected_routes.as_deref().unwrap_or_default();
-            newly_selected.extend(
-                selected
-                    .iter()
-                    .filter(|path| {
-                        !previous.contains(path) && !resources.pending_routes.contains(path)
-                    })
-                    .cloned(),
-            );
-        }
+        let ready_request = requested.filter(|_| ready_snapshot.is_some());
         let provisioned = self
             .cloudflare
             .provision_at(
@@ -545,7 +533,7 @@ impl Operator {
                 port,
                 unix.as_ref(),
                 &paths,
-                &newly_selected,
+                ready_request,
                 &mut resources,
                 |resources| {
                     let saved =
@@ -567,7 +555,12 @@ impl Operator {
             if binding_changed {
                 resources.verified_dot_oauth = dot_oauth.clone();
             }
-            resources.pending_routes.clear();
+            resources
+                .pending_routes
+                .retain(|path| self.selectable_mcp_paths.contains(path) && !paths.contains(path));
+            resources
+                .pending_requests
+                .retain(|path, _| resources.pending_routes.contains(path));
             resources.selected_routes = selected;
             self.persist_route_resources(id, &resources, ready_snapshot.as_deref())
                 .map_err(|_| HttpError::TemporarilyUnavailable)?;
@@ -888,6 +881,7 @@ mod tests {
             ..CloudflareResources::default()
         };
 
+        resources.recover_legacy_pending_requests();
         // A dropped, unapplied PUT is still retryable by the same cumulative client.
         let retry = paths(&all[..2]);
         let (selected, active, verify_dot) =

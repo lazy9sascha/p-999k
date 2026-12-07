@@ -667,7 +667,7 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
             54843,
             Some(&origin),
             &["/dot/mcp", "/muse/mcp"],
-            &[],
+            None,
             &mut resources,
             |_| Ok(()),
         )
@@ -746,6 +746,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
                 tunnel: ResourceState::Known(ID.into()),
                 dns_record: ResourceState::Known(DNS_ID.into()),
                 selected_routes: None,
+                pending_requests: Default::default(),
                 pending_routes: Vec::new(),
                 hub_port: None,
                 dot_access_app: None,
@@ -756,6 +757,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
                 tunnel: ResourceState::Attempted,
                 dns_record: ResourceState::New,
                 selected_routes: None,
+                pending_requests: Default::default(),
                 pending_routes: Vec::new(),
                 hub_port: None,
                 dot_access_app: None,
@@ -1211,6 +1213,7 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
         tunnel: ResourceState::Known(ID.into()),
         dns_record: ResourceState::Known(DNS_ID.into()),
         selected_routes: None,
+        pending_requests: Default::default(),
         pending_routes: Vec::new(),
         hub_port: None,
         dot_access_app: Some(DOT_ACCESS_ID.into()),
@@ -1255,5 +1258,160 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["origin"]["mcp_paths"], json!(["/muse/mcp"]));
     assert!(result.get("inactive_routes").is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() {
+    use crate::hosted_origin::UnixOrigin;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use http::StatusCode;
+
+    let (home, operator) = crate::tests::fixture();
+    let proof = URL_SAFE_NO_PAD.encode([7; 32]);
+    let now = crate::epoch_seconds().unwrap();
+    let id = operator
+        .record(|r| r.begin(Uuid::new_v4(), &proof, "B1C2D3E4", now))
+        .unwrap()
+        .id;
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let origin = UnixOrigin::parse(nonce).unwrap();
+    operator
+        .record(|r| r.approve_for_test(id, &proof, now))
+        .unwrap();
+    operator
+        .record(|r| r.bind_origin(id, &proof, now, Some(&origin)))
+        .unwrap();
+    let cue = "/cue/mcp";
+    let dot = "/dot/mcp";
+    let muse = "/muse/mcp";
+    let grok = "/grok/mcp";
+    let instinct = "/instinct/mcp";
+    operator
+        .persist_resources(
+            id,
+            &CloudflareResources {
+                tunnel: ResourceState::Known(ID.into()),
+                dns_record: ResourceState::Known(DNS_ID.into()),
+                selected_routes: Some(vec![cue.into()]),
+                dot_access_app: Some(DOT_ACCESS_ID.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    operator.record(|r| r.mark_ready(id, now, false)).unwrap();
+    let cue_rules = [cue, "/cue/pair"];
+    let dot_rules = [dot, r"/\.well-known/oauth-protected-resource/dot/mcp"];
+    let cue_dot = [&cue_rules[..], &dot_rules].concat();
+    let cue_muse = [&cue_rules[..], &[muse, "/muse/pair"]].concat();
+    let other_rules = [grok, "/grok/pair", instinct, "/instinct/pair"];
+    let siblings = [&cue_muse[..], &other_rules].concat();
+    let all = [&cue_dot[..], &[muse, "/muse/pair"], &other_rules].concat();
+    let mut steps = Vec::new();
+    for (before, after, verify_dot, status) in [
+        (&cue_rules[..], &cue_dot[..], true, 503),
+        (&cue_rules, &cue_rules, false, 200),
+        (&cue_rules, &cue_muse, false, 200),
+        (&cue_muse, &cue_muse, false, 200),
+        (&cue_muse, &siblings, false, 503),
+        (&cue_muse, &siblings, false, 200),
+        (&siblings, &all, true, 200),
+        (&all, &all, false, 200),
+    ] {
+        let live = configure_unix(nonce, before);
+        steps.push(Step::result("GET", live.path, live.payload.unwrap()));
+        if verify_dot {
+            steps.push(dot_access_step("GET"));
+        }
+        steps.extend([
+            lookup_dns(json!([dns(&marker())])),
+            lookup_tunnel(json!([tunnel()])),
+            get_token(),
+            configure_unix(nonce, after).status(status),
+        ]);
+    }
+    let (provider, server) = fixture(
+        steps
+            .into_iter()
+            .map(|step| step.for_installation(&operator, id))
+            .collect(),
+    )
+    .await;
+    let binding =
+        json!({"issuer":"https://fixture.cloudflareaccess.com","audience":"a".repeat(64)});
+    for (requested, status, active, inactive) in [
+        (
+            vec![cue, dot],
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![],
+            vec![],
+        ),
+        (vec![cue], StatusCode::OK, vec![cue], vec![]),
+        (
+            vec![cue, dot, muse],
+            StatusCode::OK,
+            vec![cue, muse],
+            vec![dot],
+        ),
+        (
+            vec![muse, dot, cue],
+            StatusCode::OK,
+            vec![cue, muse],
+            vec![dot],
+        ),
+        (
+            vec![cue, dot, muse, grok, instinct],
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![],
+            vec![],
+        ),
+        (
+            vec![instinct, grok, muse, dot, cue],
+            StatusCode::OK,
+            vec![cue, muse, grok, instinct],
+            vec![dot],
+        ),
+        (
+            vec![dot, cue],
+            StatusCode::OK,
+            vec![cue, dot, muse, grok, instinct],
+            vec![],
+        ),
+        (
+            vec![cue, dot],
+            StatusCode::OK,
+            vec![cue, dot, muse, grok, instinct],
+            vec![],
+        ),
+    ] {
+        let mut reopened = crate::Operator::from_home(home.path()).unwrap();
+        reopened.cloudflare.api = provider.api.clone();
+        reopened.cloudflare.authorization = provider.authorization.clone();
+        reopened.selectable_mcp_paths = [cue, dot, muse, grok, instinct].map(str::to_string).into();
+        reopened.dot_oauth = Some(binding.clone());
+        let (actual, response) = crate::tests::call(
+            &reopened,
+            Method::POST,
+            &format!("/v1/enrollments/{id}/finish-unix"),
+            &proof,
+            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":requested})),
+        )
+        .await;
+        assert_eq!(actual, status, "request {requested:?}");
+        if status.is_success() {
+            assert_eq!(response["origin"]["mcp_paths"], json!(active));
+            assert_eq!(
+                response
+                    .get("inactive_routes")
+                    .cloned()
+                    .unwrap_or(json!([])),
+                json!(inactive)
+            );
+            assert_eq!(
+                response.get("dot_oauth"),
+                active.contains(&dot).then_some(&binding)
+            );
+        }
+    }
     server.await.unwrap();
 }

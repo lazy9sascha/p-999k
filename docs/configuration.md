@@ -76,7 +76,7 @@ If an existing installation loses the response to a tunnel update, you can conti
 
 Removing a peer from the operator's allowlist withdraws its routes on the next successful setup for each installation. To restore the peer, allow it again and run setup for that peer. Selecting another peer leaves it withdrawn.
 
-Older clients can repeat their full selection when adding a peer. The registrar enables new selections and preserves the published state of earlier selections. When an older client repeats a selection that includes active Dot, the registrar returns the last Dot binding it verified for that installation, if available. Select Dot directly to refresh its binding.
+Older clients can repeat their full selection when adding a peer. If a tunnel update fails, repeat the same set of peers to retry it. You can add another peer first. For example, if adding Dot to Cue fails, adding Muse can finish independently. Repeating the original Cue and Dot selection then retries Dot. If a previous registrar did not record the original selection, select the affected peer on its own. When an older client repeats a selection that includes active Dot, the registrar returns the last Dot binding it verified for that installation, if available. Select Dot directly to refresh its binding.
 
 Existing installations with published routes keep their bound loopback port when the operator changes the default. If the registrar cannot read or recognize the existing route configuration, it leaves it in place and returns a retryable error. Mac clients through 0.3.11 reject a response that withdraws a previously confirmed route. Upgrade the client to apply a withdrawal.
 

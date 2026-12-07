@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
@@ -28,6 +29,8 @@ pub(crate) struct CloudflareResources {
     pub(crate) selected_routes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) pending_routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) pending_requests: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hub_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +41,31 @@ pub(crate) struct CloudflareResources {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) verified_dot_oauth: Option<crate::hosted_origin::HostedDotOauth>,
+}
+
+impl CloudflareResources {
+    pub(crate) fn recover_legacy_pending_requests(&mut self) {
+        if self
+            .pending_routes
+            .iter()
+            .all(|path| self.pending_requests.contains_key(path))
+        {
+            return;
+        }
+        // Older records kept the pending paths but not the cumulative request that selected them.
+        let history: BTreeSet<_> = self
+            .selected_routes
+            .iter()
+            .flatten()
+            .chain(&self.pending_routes)
+            .cloned()
+            .collect();
+        for path in &self.pending_routes {
+            self.pending_requests
+                .entry(path.clone())
+                .or_insert_with(|| history.clone());
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -413,7 +441,7 @@ impl CloudflareProvisioner {
             loopback_port,
             None,
             approved_mcp_paths,
-            &[],
+            None,
             resources,
             persist,
         )
@@ -433,7 +461,7 @@ impl CloudflareProvisioner {
         loopback_port: u16,
         unix: Option<&super::hosted_origin::UnixOrigin>,
         approved_mcp_paths: &[impl AsRef<str>],
-        newly_selected: &[String],
+        ready_request: Option<&[String]>,
         resources: &mut CloudflareResources,
         mut persist: impl FnMut(&CloudflareResources) -> io::Result<()>,
     ) -> Result<ProvisionedTunnel, ProvisionError> {
@@ -493,10 +521,19 @@ impl CloudflareProvisioner {
 
         // A dropped PUT response can leave a new family live before enrollment commits.
         // Journal only after ownership and token checks, immediately before the mutation.
-        if !newly_selected.is_empty() {
+        if let Some(requested) = ready_request {
+            let selected = resources.selected_routes.as_deref().unwrap_or_default();
             let mut next = resources.clone();
-            next.pending_routes.extend_from_slice(newly_selected);
-            save(resources, next, &mut persist)?;
+            for path in requested {
+                if !selected.contains(path) && !next.pending_routes.contains(path) {
+                    next.pending_routes.push(path.clone());
+                    next.pending_requests
+                        .insert(path.clone(), requested.iter().cloned().collect());
+                }
+            }
+            if next.pending_routes.len() != resources.pending_routes.len() {
+                save(resources, next, &mut persist)?;
+            }
         }
         let ingress = ingress_rules(hostname, loopback_port, unix, approved_mcp_paths);
         self.write::<serde_json::Value>(

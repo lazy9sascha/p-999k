@@ -7,6 +7,7 @@ fn saved_resources() -> CloudflareResources {
         tunnel: ResourceState::Known(ID.to_owned()),
         dns_record: ResourceState::Known(DNS_ID.to_owned()),
         selected_routes: None,
+        pending_requests: Default::default(),
         pending_routes: Vec::new(),
         hub_port: None,
         dot_access_app: None,
