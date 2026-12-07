@@ -151,6 +151,18 @@ fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
     .unwrap_err();
     assert!(error.contains("conflicts"));
     assert_eq!(read_json::<Value>(&access).unwrap(), original);
+    // Interrupt setup between publishing the endpoint and updating the hub.
+    let interrupted =
+        crate::orca_onboard::configure_hosted_dot(&home, origin, &oauth, None, || {
+            Err(std::io::Error::other("interrupted"))
+        });
+    assert!(interrupted.is_err());
+    assert_eq!(read_json::<Value>(&access).unwrap(), original);
+    assert_eq!(
+        read_json::<Value>(&ingress).unwrap()["dot"],
+        format!("{origin}/dot/mcp")
+    );
+    assert!(!home.join(DIRECTORY).join(DOT_RELOAD_PENDING).exists());
     configure_hosted_dot(&home, origin, &oauth, None, |_, _| Some(resolver.clone())).unwrap();
     let value: Value = read_json(&access).unwrap();
     assert_eq!(value["codex"], codex);
@@ -182,7 +194,15 @@ fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
         .unwrap()
         .is_some()
     );
+    let pending = home.join(DIRECTORY).join(DOT_RELOAD_PENDING);
+    fs::remove_file(&pending).unwrap();
+    write_json(&ingress, &json!({"cue":"https://cue.example.test/cue/mcp"})).unwrap();
     configure_hosted_dot(&home, origin, &oauth, None, |_, _| unreachable!()).unwrap();
+    assert!(!pending.exists());
+    assert_eq!(
+        read_json::<Value>(&ingress).unwrap()["dot"],
+        format!("{origin}/dot/mcp")
+    );
     assert_eq!(read_json::<Value>(&profile.policy).unwrap(), policy);
 }
 

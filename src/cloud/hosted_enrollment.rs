@@ -346,7 +346,10 @@ fn enroll(
                 &reg.installation_id,
                 &saved.proof,
                 origin,
-                saved.requested_routes.as_deref(),
+                saved
+                    .requested_routes
+                    .as_ref()
+                    .map(|_| selected_mcp_path.as_slice()),
             );
             if matches!(&result, Err(reason) if reason == "http_400")
                 && saved.requested_routes != previous_routes
@@ -382,14 +385,21 @@ fn enroll(
         }
         if let Some(descriptor) = descriptor.as_ref() {
             if let Some(requested) = &saved.requested_routes {
-                if descriptor.mcp_paths.len() != requested.len()
-                    || !requested
-                        .iter()
-                        .all(|path| descriptor.mcp_paths.contains(path))
-                    || saved
-                        .unix_descriptor
-                        .as_ref()
-                        .is_some_and(|previous| !descriptor.same_origin(previous))
+                // A lost finish response can leave an earlier selection pending locally.
+                // Accept that route only if the provider now confirms it. Keep all confirmed routes.
+                if descriptor
+                    .mcp_paths
+                    .iter()
+                    .any(|path| !requested.contains(path))
+                    || selected_mcp_path
+                        .is_some_and(|selected| !descriptor.mcp_paths.iter().any(|p| p == selected))
+                    || saved.unix_descriptor.as_ref().is_some_and(|previous| {
+                        !descriptor.same_origin(previous)
+                            || previous
+                                .mcp_paths
+                                .iter()
+                                .any(|p| !descriptor.mcp_paths.contains(p))
+                    })
                 {
                     return Err("hosted Unix origin binding changed or provider did not approve the requested peer routes".into());
                 }
@@ -408,6 +418,9 @@ fn enroll(
                 return Err("hosted Unix origin binding changed".into());
             }
         }
+        if selected_mcp_path == Some("/dot/mcp") && oauth.is_none() {
+            return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
+        }
         finalize(&public_url, &reg.installation_id, &token)?;
         let next_dot_oauth = oauth.or_else(|| {
             descriptor
@@ -416,12 +429,20 @@ fn enroll(
                 .then(|| saved.dot_oauth.clone())
                 .flatten()
         });
-        if descriptor.is_some()
-            && (saved.unix_descriptor != descriptor || saved.dot_oauth != next_dot_oauth)
-        {
-            saved.dot_oauth = next_dot_oauth;
-            saved.unix_descriptor = descriptor;
-            save(&path, &saved)?;
+        if let Some(approved) = descriptor {
+            let approved_routes = saved
+                .requested_routes
+                .as_ref()
+                .map(|_| approved.mcp_paths.clone());
+            if saved.unix_descriptor.as_ref() != Some(&approved)
+                || saved.dot_oauth != next_dot_oauth
+                || saved.requested_routes != approved_routes
+            {
+                saved.dot_oauth = next_dot_oauth;
+                saved.requested_routes = approved_routes;
+                saved.unix_descriptor = Some(approved);
+                save(&path, &saved)?;
+            }
         }
         Ok(public_url)
     })();
@@ -548,11 +569,14 @@ pub(crate) fn reserve_selected_peer(
     origin: &Url,
     route: &str,
 ) -> Result<String, String> {
-    let intent = match load(&home.join(FILE))? {
+    reserve(home, origin, selected_intent(home)?, Some(route), None)
+}
+
+fn selected_intent(home: &Path) -> Result<OriginIntent, String> {
+    Ok(match load(&home.join(FILE))? {
         Some(saved) if saved.requested_routes.is_none() => OriginIntent::UnixV1,
         _ => OriginIntent::SelectableUnix,
-    };
-    reserve(home, origin, intent, Some(route), None)
+    })
 }
 
 pub(crate) fn has_selectable_reservation(home: &Path) -> Result<bool, String> {
@@ -675,7 +699,7 @@ pub(crate) fn reserve_dot(
     reserve(
         home,
         origin,
-        OriginIntent::SelectableUnix,
+        selected_intent(home)?,
         Some("/dot/mcp"),
         email,
     )
@@ -720,12 +744,11 @@ fn reserve(
     } else {
         println!("Hosted address reserved.");
     }
-    let reload = selected_mcp_path == Some("/dot/mcp");
-    if reload && !configure_saved_dot(&home, dot_email)? {
+    if selected_mcp_path == Some("/dot/mcp") && !configure_saved_dot(&home, dot_email)? {
         return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
     }
     let scheduled = if schedule {
-        match crate::lifecycle::schedule_hosted_unix_with_reload(&home, reload) {
+        match crate::lifecycle::schedule_hosted_unix(&home) {
             Ok(value) => value,
             Err(err) => {
                 println!("hosted_connector=staged");
@@ -955,6 +978,15 @@ mod tests {
         responses: Vec<(&'static str, Option<(u16, Value)>)>,
         expected_unix: bool,
     ) -> (String, thread::JoinHandle<()>) {
+        operator_expecting_routes(home, responses, expected_unix, None)
+    }
+
+    fn operator_expecting_routes(
+        home: &Path,
+        responses: Vec<(&'static str, Option<(u16, Value)>)>,
+        expected_unix: bool,
+        routes: Option<Vec<&'static str>>,
+    ) -> (String, thread::JoinHandle<()>) {
         let path = home.join(FILE);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -994,7 +1026,7 @@ mod tests {
                 if request.ends_with("/finish-unix HTTP/1.1") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
                     let mut expected = json!({"kind":"unix_v1", "nonce":saved.unix_nonce});
-                    if let Some(routes) = saved.requested_routes {
+                    if let Some(routes) = &routes {
                         expected["routes"] = json!(routes);
                     }
                     assert_eq!(body, expected);
@@ -1126,10 +1158,14 @@ mod tests {
 
     #[test]
     fn selected_enrollment_never_finalizes_a_wider_provider_scope() {
+        check_fixed_route("/muse/mcp");
+        check_fixed_route("/dot/mcp");
+    }
+
+    fn check_fixed_route(selected: &str) {
         let home = temp_home();
         let path = home.path().join(FILE);
         let origin = https_origin(ORIGIN).unwrap();
-        let selected = "/muse/mcp";
         let (drop_api, dropped) = operator_with_intent(home.path(), vec![(BEGIN, None)], true);
         let run = |api: &str, finalize: fn(&str, &str, &str) -> Result<(), String>| {
             enroll(
@@ -1148,9 +1184,15 @@ mod tests {
         dropped.join().unwrap();
         let pending = load(&path).unwrap().unwrap();
         assert_eq!(pending.selected_mcp_path.as_deref(), Some(selected));
+        assert!(selected_intent(home.path()).unwrap() == OriginIntent::UnixV1);
         let nonce = pending.unix_nonce.as_deref().unwrap();
         let finish =
             "POST /v1/enrollments/11111111-1111-4111-8111-111111111111/finish-unix HTTP/1.1";
+        let binding = if selected == "/dot/mcp" {
+            json!({"issuer":"https://fixture.cloudflareaccess.com","audience":"a".repeat(64)})
+        } else {
+            json!({"issuer":false})
+        };
         let complete = |paths: &[&str]| {
             vec![
                 (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
@@ -1164,7 +1206,8 @@ mod tests {
                         200,
                         json!({
                             "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
-                            "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":paths}
+                            "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":paths},
+                            "dot_oauth":binding
                         }),
                     )),
                 ),
@@ -1235,7 +1278,7 @@ mod tests {
             (
                 Some("/dot/mcp"),
                 &["/cue/mcp", "/muse/mcp", "/dot/mcp"][..],
-                true,
+                false,
             ),
         ] {
             if let Some(route) = selected {
@@ -1244,7 +1287,12 @@ mod tests {
                     Some(origin.clone())
                 );
             }
-            let (api, server) = operator_with_intent(home.path(), steps(paths), true);
+            let (api, server) = operator_expecting_routes(
+                home.path(),
+                steps(paths),
+                true,
+                Some(selected.into_iter().collect()),
+            );
             let result = enroll(
                 home.path(),
                 &origin,
@@ -1278,7 +1326,8 @@ mod tests {
             let mut responses = steps(&["/cue/mcp", "/muse/mcp", "/dot/mcp"]);
             responses[2].1.as_mut().unwrap().1["dot_oauth"] =
                 json!({"issuer":team,"audience":audience});
-            let (api, server) = operator_with_intent(home.path(), responses, true);
+            let (api, server) =
+                operator_expecting_routes(home.path(), responses, true, Some(vec!["/dot/mcp"]));
             let result = enroll(
                 home.path(),
                 &origin,
@@ -1297,7 +1346,42 @@ mod tests {
             assert_eq!(result.is_ok(), accepted);
             assert_eq!(load(&path).unwrap().unwrap().dot_oauth.is_some(), accepted);
         }
+        // A failed earlier selection is not a prerequisite for reconfiguring Cue.
+        let mut pending = load(&path).unwrap().unwrap();
+        pending
+            .requested_routes
+            .as_mut()
+            .unwrap()
+            .push("/instinct/mcp".into());
+        save(&path, &pending).unwrap();
+        // Even a malformed unsolicited Dot field from an older provider must not
+        // affect another peer or replace the binding already saved on this Mac.
+        let mut responses = steps(&["/cue/mcp", "/muse/mcp", "/dot/mcp"]);
+        responses[2].1.as_mut().unwrap().1["dot_oauth"] = json!({"issuer":false});
+        let (api, server) =
+            operator_expecting_routes(home.path(), responses, true, Some(vec!["/cue/mcp"]));
+        enroll(
+            home.path(),
+            &origin,
+            &api,
+            Duration::ZERO,
+            Duration::ZERO,
+            OriginIntent::SelectableUnix,
+            Some("/cue/mcp"),
+            |_| panic!("already approved"),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        server.join().unwrap();
         let current = load(&path).unwrap().unwrap();
+        assert!(
+            !current
+                .requested_routes
+                .unwrap()
+                .iter()
+                .any(|p| p == "/instinct/mcp")
+        );
+        assert_eq!(current.dot_oauth.unwrap().audience, "a".repeat(64));
         assert_eq!(current.request_id, saved.request_id);
         assert_eq!(
             current.unix_descriptor.unwrap().mcp_paths,

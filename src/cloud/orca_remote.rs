@@ -238,7 +238,7 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
             })
     });
     if staged_dot && hosted_enrollment::configure_saved_dot(home, options.dot_email)? {
-        if !crate::lifecycle::schedule_hosted_unix_with_reload(home, true)
+        if !crate::lifecycle::schedule_hosted_unix(home)
             .map_err(|err| format!("The hosted credential is still staged: {err}"))?
         {
             return Err(
@@ -246,10 +246,10 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
                     .into(),
             );
         }
-    } else if inventory.is_none() {
+    } else if inventory.is_none() || staged_dot {
         if let Some(provider) = options.provider.as_ref() {
             hosted_enrollment::reserve_dot(home, provider, options.dot_email)?;
-        } else if staged_dot {
+        } else if staged_dot && inventory.is_none() {
             return Err("Repeat hosted Dot setup with --orca-reserve-address to request the Dot OAuth binding.".into());
         }
     }
@@ -319,6 +319,7 @@ pub(crate) fn configure_hosted_dot(
             "The hosted Dot identity conflicts with the existing Codex Access binding.".into(),
         );
     }
+    let original_settings = settings.clone();
     settings.insert("issuer".into(), json!(oauth.issuer));
     settings.insert("email".into(), json!(email));
     settings.insert(
@@ -329,12 +330,19 @@ pub(crate) fn configure_hosted_dot(
     let mut entries = super::read_private_json::<BTreeMap<String, String>>(&inventory)
         .map_err(|_| "Check the owner-private orca-ingress.json file")?
         .unwrap_or_default();
-    entries.insert("dot".into(), url.to_string());
+    // Publish the approved endpoint before changing live hub settings. A retry
+    // can finish the Access update using the same staged enrollment.
+    if entries.get("dot").map(String::as_str) != Some(url.as_str()) {
+        entries.insert("dot".into(), url.to_string());
+        replace_private(&inventory, &serde_json::to_vec_pretty(&entries).unwrap())
+            .map_err(|_| "Cannot write private ingress inventory")?;
+    }
     prepare_events().map_err(|err| format!("Cannot prepare Dot Events: {err}"))?;
-    replace_private(&access, &serde_json::to_vec_pretty(&settings).unwrap())
-        .map_err(|_| "Cannot write private Access configuration")?;
-    replace_private(&inventory, &serde_json::to_vec_pretty(&entries).unwrap())
-        .map_err(|_| "Cannot write private ingress inventory")?;
+    if settings != original_settings {
+        crate::lifecycle::mark_dot_reload(home).map_err(|_| "Cannot stage hosted Dot reload")?;
+        replace_private(&access, &serde_json::to_vec_pretty(&settings).unwrap())
+            .map_err(|_| "Cannot write private Access configuration")?;
+    }
     Ok(())
 }
 

@@ -83,30 +83,7 @@ impl OriginDescriptor {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct HostedDotOauth {
-    pub(crate) issuer: String,
-    pub(crate) audience: String,
-}
-
-impl HostedDotOauth {
-    pub(crate) fn valid(&self) -> bool {
-        self.issuer
-            .strip_prefix("https://")
-            .and_then(|s| s.strip_suffix(".cloudflareaccess.com"))
-            .is_some_and(|team| {
-                !team.is_empty()
-                    && team.len() <= 63
-                    && !team.starts_with('-')
-                    && !team.ends_with('-')
-                    && team
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-            && self.audience.len() == 64
-            && self.audience.bytes().all(|b| b.is_ascii_hexdigit())
-    }
-}
+pub(crate) use crate::hosted_origin::HostedDotOauth;
 
 #[derive(Deserialize)]
 pub(crate) struct FinishUnixResponse {
@@ -122,7 +99,7 @@ pub(crate) fn finish_unix(
     id: &str,
     proof: &str,
     origin: &UnixOrigin,
-    routes: Option<&[String]>,
+    routes: Option<&[&str]>,
 ) -> Result<FinishUnixResponse, String> {
     if !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
         return Err("invalid_installation_id".into());
@@ -145,8 +122,18 @@ pub(crate) fn finish_unix(
     if !status.is_success() {
         return Err(map_error(status, &body));
     }
-    let response: FinishUnixResponse =
+    let mut value: serde_json::Value =
         serde_json::from_str(&body).map_err(|_| "invalid hosted Unix finish response")?;
+    // Older providers may include Dot's binding when a different peer is selected.
+    let accepts_dot = match routes {
+        Some(selected) => selected.contains(&"/dot/mcp"),
+        None => value["origin"]["mcp_paths"] == json!(["/dot/mcp"]),
+    };
+    if !accepts_dot && let Some(fields) = value.as_object_mut() {
+        fields.remove("dot_oauth");
+    }
+    let response: FinishUnixResponse =
+        serde_json::from_value(value).map_err(|_| "invalid hosted Unix finish response")?;
     if response.state != "ready" {
         return Err("unexpected_state".into());
     }
