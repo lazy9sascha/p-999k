@@ -56,6 +56,24 @@ impl Step {
         }
     }
 
+    fn for_installation(self, operator: &crate::Operator, id: Uuid) -> Self {
+        let replace = |value: &str| {
+            value
+                .replace(ACCOUNT, &operator.account_id)
+                .replace(ZONE, &operator.zone_id)
+                .replace(INSTALLATION, &id.to_string())
+                .replace(HOST, &operator.hostname(id))
+        };
+        let replace_json =
+            |value: serde_json::Value| serde_json::from_str(&replace(&value.to_string())).unwrap();
+        Self {
+            path: replace(&self.path),
+            result: replace_json(self.result),
+            payload: self.payload.map(replace_json),
+            ..self
+        }
+    }
+
     fn body(mut self, payload: serde_json::Value) -> Self {
         self.payload = Some(payload);
         self
@@ -123,6 +141,26 @@ fn configure() -> Step {
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"service":"http_status:404"}
     ]}}))
+}
+
+fn configure_unix(nonce: &str, paths: &[&str]) -> Step {
+    let mut ingress: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "hostname": HOST, "path": format!("^{path}$"),
+                "service": format!("unix:/private/tmp/pmq-{nonce}/hub.sock"),
+                "originRequest": {"httpHostHeader": "127.0.0.1:54843"}
+            })
+        })
+        .collect();
+    ingress.push(json!({"service":"http_status:404"}));
+    Step::result(
+        "PUT",
+        format!("{}/{ID}/configurations", tunnels_path()),
+        json!({}),
+    )
+    .body(json!({"config":{"ingress": ingress}}))
 }
 
 fn zone_count(info: serde_json::Value) -> Step {
@@ -227,22 +265,24 @@ async fn reconciles_definite_and_uncertain_dns_outcomes_without_duplicate_create
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
+        get_token(),
         configure(),
         zone_count(json!({"total_count":199})),
         create_dns().status(429),
         lookup_dns(json!([])),
         lookup_tunnel(json!([tunnel()])),
+        get_token(),
         configure(),
         zone_count(json!({"total_count":199})),
         create_dns().status(503),
         lookup_dns(json!([dns(&marker())])),
         lookup_tunnel(json!([tunnel()])),
-        configure(),
         get_token(),
+        configure(),
         lookup_dns(json!([dns(&marker())])),
         lookup_tunnel(json!([tunnel()])),
-        configure(),
         get_token(),
+        configure(),
     ])
     .await;
 
@@ -428,6 +468,7 @@ async fn refuses_dns_creation_at_quota_or_with_invalid_count() {
             lookup_dns(json!([])),
             lookup_tunnel(json!([])),
             create_tunnel(),
+            get_token(),
             configure(),
             zone_count(info),
         ])
@@ -461,17 +502,17 @@ async fn provisions_with_one_record_left_and_reprovisions_at_quota() {
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
+        get_token(),
         configure(),
         zone_count(json!({"total_count":199})),
         create_dns(),
-        get_token(),
         Step {
             result_info: Some(json!({"per_page":100,"total_count":200})),
             ..lookup_dns(json!([dns(&marker())]))
         },
         lookup_tunnel(json!([tunnel()])),
-        configure(),
         get_token(),
+        configure(),
     ])
     .await;
 
@@ -525,10 +566,10 @@ async fn reserves_a_hostname_without_publishing_a_peer_route() {
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
+        get_token(),
         configure().body(json!({"config":{"ingress":[{"service":"http_status:404"}]}})),
         zone_count(json!({"total_count":199})),
         create_dns(),
-        get_token(),
     ])
     .await;
     let reserved = provider
@@ -556,6 +597,7 @@ async fn publishes_explicit_paths_on_one_tunnel_and_keeps_default_denial() {
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
+        get_token(),
         configure().body(json!({"config":{"ingress":[
             route("^/dot/mcp$"),
             route(r"^/\.well-known/oauth-protected-resource/dot/mcp$"),
@@ -565,7 +607,6 @@ async fn publishes_explicit_paths_on_one_tunnel_and_keeps_default_denial() {
         ]}})),
         zone_count(json!({"total_count":199})),
         create_dns(),
-        get_token(),
     ])
     .await;
 
@@ -612,10 +653,10 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
+        get_token(),
         configure,
         zone_count(json!({"total_count":199})),
         create_dns(),
-        get_token(),
     ])
     .await;
     let mut resources = CloudflareResources::default();
@@ -656,25 +697,6 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
         .record(|registry| registry.approve_for_test(id, &proof, now))
         .unwrap();
 
-    let hostname = operator.hostname(id);
-    // Use the existing protocol fixtures with the server-issued installation and operator scope.
-    let translate = |step: Step| {
-        let replace = |input: &str| {
-            input
-                .replace(ACCOUNT, &operator.account_id)
-                .replace(ZONE, &operator.zone_id)
-                .replace(INSTALLATION, &id.to_string())
-                .replace(HOST, &hostname)
-        };
-        let replace_json =
-            |value: serde_json::Value| serde_json::from_str(&replace(&value.to_string())).unwrap();
-        Step {
-            path: replace(&step.path),
-            result: replace_json(step.result),
-            payload: step.payload.map(replace_json),
-            ..step
-        }
-    };
     let mut lost_tunnel = create_tunnel();
     lost_tunnel.drop_response = true;
     let (provider, server) = fixture(
@@ -684,17 +706,17 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
             lost_tunnel,
             lookup_dns(json!([])),
             lookup_tunnel(json!([tunnel()])),
+            get_token(),
             configure(),
             zone_count(json!({"total_count":199})),
             create_dns(),
-            get_token(),
             lookup_dns(json!([dns(&marker())])),
             lookup_tunnel(json!([tunnel()])),
-            configure(),
             get_token(),
+            configure(),
         ]
         .into_iter()
-        .map(translate)
+        .map(|step| step.for_installation(&operator, id))
         .collect(),
     )
     .await;
@@ -767,39 +789,28 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         .record(|registry| registry.approve_for_test(id, &proof, now))
         .unwrap();
     let nonce = "0123456789abcdef0123456789abcdef";
-    let configure = |paths: &[&str]| {
-        let mut ingress: Vec<_> = paths
-            .iter()
-            .map(|path| {
-                json!({
-                    "hostname": HOST, "path": format!("^{path}$"),
-                    "service": format!("unix:/private/tmp/pmq-{nonce}/hub.sock"),
-                    "originRequest": {"httpHostHeader": "127.0.0.1:54843"}
-                })
-            })
-            .collect();
-        ingress.push(json!({"service":"http_status:404"}));
-        Step::result(
-            "PUT",
-            format!("{}/{ID}/configurations", tunnels_path()),
-            json!({}),
-        )
-        .body(json!({"config":{"ingress": ingress}}))
-    };
-    let hostname = operator.hostname(id);
+    let configure = |paths: &[&str]| configure_unix(nonce, paths);
     let peers = [
         ("/muse/mcp", "/muse/pair"),
         ("/grok/mcp", "/grok/pair"),
         ("/instinct/mcp", "/instinct/pair"),
     ];
+    let dot = [
+        "/dot/mcp",
+        r"/\.well-known/oauth-protected-resource/dot/mcp",
+    ];
     let mut steps = vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
         create_tunnel(),
-        configure(&[]),
-        zone_count(json!({"total_count":199})),
-        create_dns(),
         get_token(),
+        configure(&dot),
+        zone_count(json!({"total_count":199})),
+        create_dns().status(503),
+        lookup_dns(json!([dns(&marker())])),
+        lookup_tunnel(json!([tunnel()])),
+        get_token(),
+        configure(&[]),
     ];
     let mut ready_tunnel = tunnel();
     ready_tunnel["status"] = json!("healthy");
@@ -809,62 +820,87 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         dot_access_step("GET"),
     ]);
     let mut published = Vec::new();
-    let dot = [
-        "/dot/mcp",
-        r"/\.well-known/oauth-protected-resource/dot/mcp",
-    ];
+    let ready = |steps: &mut Vec<Step>, access: Option<Step>, paths: &[&str], token: Step| {
+        let received_token = token.status == 200;
+        steps.extend(access);
+        steps.extend([
+            lookup_dns(json!([dns(&marker())])),
+            lookup_tunnel(json!([tunnel()])),
+            token,
+        ]);
+        if received_token {
+            steps.push(configure(paths));
+        }
+    };
     for (mcp, pairing) in peers {
         published.extend([mcp, pairing]);
-        steps.extend([
-            lookup_dns(json!([dns(&marker())])),
-            dot_access_step("GET"),
-            lookup_tunnel(json!([tunnel()])),
-            configure(&[published.as_slice(), &dot].concat()),
-            get_token(),
-        ]);
+        if mcp == "/muse/mcp" {
+            // Tracking an app cannot add Dot back after the operator withdraws it.
+            ready(&mut steps, None, &published, get_token());
+        } else {
+            ready(
+                &mut steps,
+                Some(dot_access_step("GET")),
+                &[published.as_slice(), &dot].concat(),
+                get_token(),
+            );
+        }
     }
-    steps.extend([
-        lookup_dns(json!([dns(&marker())])),
-        dot_access_step("GET"),
-        lookup_tunnel(json!([tunnel()])),
-        configure(&[published.as_slice(), &dot].concat()),
+    let with_dot = [published.as_slice(), &dot].concat();
+    ready(
+        &mut steps,
+        Some(dot_access_step("GET")),
+        &with_dot,
         get_token(),
-    ]);
-    // Select the already protected Dot route explicitly.
-    steps.extend([
-        lookup_dns(json!([dns(&marker())])),
-        dot_access_step("GET"),
-        lookup_tunnel(json!([tunnel()])),
-        configure(&[published.as_slice(), &dot].concat()),
+    ); // Empty refresh with implicit Dot.
+    ready(
+        &mut steps,
+        Some(dot_access_step("GET")),
+        &with_dot,
+        get_token().status(503),
+    ); // Failed Dot addition.
+    ready(
+        &mut steps,
+        Some(dot_access_step("GET")),
+        &with_dot,
         get_token(),
-    ]);
-    // Cue is added after Dot. Reapplying Cue uses the same combined ingress.
-    for _ in 0..2 {
-        steps.extend([
-            lookup_dns(json!([dns(&marker())])),
-            dot_access_step("GET"),
-            lookup_tunnel(json!([tunnel()])),
-            configure(&[published.as_slice(), &dot, &["/cue/mcp", "/cue/pair"]].concat()),
-            get_token(),
-        ]);
+    ); // Explicit Dot selection.
+    let cue = ["/cue/mcp", "/cue/pair"];
+    let all = [with_dot.as_slice(), &cue].concat();
+    let without_dot = [published.as_slice(), &cue].concat();
+    // The tracked app is gone while a cumulative client first adds Cue.
+    ready(
+        &mut steps,
+        Some(dot_access_step("GET").status(404)),
+        &without_dot,
+        get_token(),
+    );
+    ready(&mut steps, Some(dot_access_step("GET")), &all, get_token()); // Retry with a malformed binding.
+    ready(&mut steps, Some(dot_access_step("GET")), &all, get_token()); // Retry with a valid binding.
+    let mut shared = dot_access_step("GET");
+    shared.result["destinations"] = json!([{"uri":"other.example.test/dot/mcp"}]);
+    steps.push(shared); // Explicit Dot refresh must fail before any Cloudflare write.
+    for (access, active) in [
+        (
+            Some(dot_access_step("GET").status(404)),
+            without_dot.as_slice(),
+        ),
+        (
+            Some(dot_access_step("GET").status(503)),
+            without_dot.as_slice(),
+        ),
+        (
+            None,
+            &["/muse/mcp", "/muse/pair", "/cue/mcp", "/cue/pair"][..],
+        ),
+        (Some(dot_access_step("GET")), all.as_slice()),
+    ] {
+        ready(&mut steps, access, active, get_token());
     }
-    let replace = |s: &str| {
-        s.replace(ACCOUNT, &operator.account_id)
-            .replace(ZONE, &operator.zone_id)
-            .replace(INSTALLATION, &id.to_string())
-            .replace(HOST, &hostname)
-    };
-    let replace_json =
-        |value: serde_json::Value| serde_json::from_str(&replace(&value.to_string())).unwrap();
     let (provider, server) = fixture(
         steps
             .into_iter()
-            .map(|step| Step {
-                path: replace(&step.path),
-                result: replace_json(step.result),
-                payload: step.payload.map(replace_json),
-                ..step
-            })
+            .map(|step| step.for_installation(&operator, id))
             .collect(),
     )
     .await;
@@ -890,6 +926,9 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     operator = open();
     let endpoint = format!("/v1/enrollments/{id}/finish-unix");
     let payload = |routes: &[&str]| Some(json!({"kind":"unix_v1", "nonce":nonce, "routes":routes}));
+    let finish = async |operator: &crate::Operator, routes: &[&str]| {
+        call(operator, Method::POST, &endpoint, &proof, payload(routes)).await
+    };
     let wrong_proof = URL_SAFE_NO_PAD.encode([8; 32]);
     assert_eq!(
         call(
@@ -904,17 +943,22 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        call(
-            &operator,
-            Method::POST,
-            &endpoint,
-            &proof,
-            payload(&["/admin/mcp"])
-        )
-        .await
-        .0,
+        finish(&operator, &["/admin/mcp"]).await.0,
         StatusCode::BAD_REQUEST
     );
+    // An uncertain DNS create preserves the allocated resources. Dot still
+    // requires a valid first enrollment after the registrar reopens.
+    assert_eq!(
+        finish(&operator, &["/dot/mcp"]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    operator = open();
+    operator.dot_oauth = None;
+    assert_eq!(
+        finish(&operator, &["/dot/mcp", "/cue/mcp"]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    operator = open();
     let mut expected = Vec::new();
     let requested_routes = [None]
         .into_iter()
@@ -922,6 +966,9 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         .chain([None, Some("/dot/mcp"), Some("/cue/mcp"), Some("/cue/mcp")]);
     for (index, requested) in requested_routes.enumerate() {
         let requested: Vec<_> = requested.into_iter().collect();
+        if requested.contains(&"/muse/mcp") {
+            operator.selectable_mcp_paths.retain(|p| p != "/dot/mcp");
+        }
         if requested.contains(&"/cue/mcp") {
             operator.dot_oauth = if expected.contains(&"/cue/mcp") {
                 Some(json!({"issuer":false}))
@@ -935,40 +982,39 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
             }
         }
         if requested.contains(&"/dot/mcp") {
+            assert_eq!(
+                finish(&operator, &["/dot/mcp", "/cue/mcp"]).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            operator = open();
             operator.dot_oauth = None;
             assert_eq!(
-                call(
-                    &operator,
-                    Method::POST,
-                    &endpoint,
-                    &proof,
-                    payload(&requested)
-                )
-                .await
-                .0,
+                finish(&operator, &expected).await.0,
                 StatusCode::SERVICE_UNAVAILABLE
             );
             operator = open();
         }
-        // On the final Cue retry, emulate an older client that repeats every route.
-        let wire_routes = if requested.contains(&"/cue/mcp") && operator.dot_oauth.is_some() {
+        // 0.3.10 sends every route when adding Cue and on each retry.
+        let wire_routes = if requested.contains(&"/cue/mcp") {
             expected.as_slice()
         } else {
             requested.as_slice()
         };
-        let (status, result) = call(
-            &operator,
-            Method::POST,
-            &endpoint,
-            &proof,
-            payload(wire_routes),
-        )
-        .await;
+        let (status, result) = finish(&operator, wire_routes).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(result["public_url"], enrollment["public_url"]);
         assert_eq!(result["connector_token"], CONNECTOR);
         assert_eq!(result["origin"]["nonce"], nonce);
-        assert_eq!(result["origin"]["mcp_paths"], json!(expected));
+        if requested.contains(&"/cue/mcp") && operator.dot_oauth.is_none() {
+            assert_eq!(result["inactive_routes"], json!(["/dot/mcp"]));
+            assert_eq!(
+                result["origin"]["mcp_paths"],
+                json!(["/muse/mcp", "/grok/mcp", "/instinct/mcp", "/cue/mcp"])
+            );
+        } else {
+            assert_eq!(result["origin"]["mcp_paths"], json!(expected));
+            assert!(result.get("inactive_routes").is_none());
+        }
         assert_eq!(
             result.get("dot_oauth"),
             requested.contains(&"/dot/mcp").then_some(&binding)
@@ -979,10 +1025,131 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
             operator = open();
         }
     }
+    let (status, result) = finish(&operator, &expected).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["dot_oauth"], binding);
+    assert_eq!(result["origin"]["mcp_paths"], json!(expected));
+    assert!(result.get("inactive_routes").is_none());
+
+    assert_eq!(
+        finish(&operator, &["/dot/mcp"]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for requested in [&["/cue/mcp"][..], expected.as_slice()] {
+        let (status, result) = finish(&operator, requested).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["inactive_routes"], json!(["/dot/mcp"]));
+        assert_eq!(
+            result["origin"]["mcp_paths"],
+            json!(["/muse/mcp", "/grok/mcp", "/instinct/mcp", "/cue/mcp"])
+        );
+        assert!(result.get("dot_oauth").is_none());
+        operator = open();
+    }
+    operator
+        .selectable_mcp_paths
+        .retain(|p| p == "/cue/mcp" || p == "/muse/mcp");
+    assert_eq!(
+        finish(&operator, &["/cue/mcp", "/new/mcp"]).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, result) = finish(&operator, &expected).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result["origin"]["mcp_paths"],
+        json!(["/muse/mcp", "/cue/mcp"])
+    );
+    assert_eq!(
+        result["inactive_routes"],
+        json!(["/grok/mcp", "/instinct/mcp", "/dot/mcp"])
+    );
+    assert!(result.get("dot_oauth").is_none());
+
+    operator = open();
+    operator.dot_oauth = None;
+    operator.selectable_mcp_paths.retain(|p| p == "/dot/mcp");
+    assert_eq!(
+        finish(&operator, &["/cue/mcp", "/dot/mcp"]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    operator = open();
+    let (status, result) = finish(&operator, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["origin"]["mcp_paths"], json!(expected));
+    assert!(result.get("inactive_routes").is_none());
     let legacy = format!("/v1/enrollments/{id}/finish");
     assert_eq!(
         call(&operator, Method::POST, &legacy, &proof, None).await.0,
         StatusCode::BAD_REQUEST
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
+    use crate::hosted_origin::UnixOrigin;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use http::StatusCode;
+
+    let (_home, mut operator) = crate::tests::fixture();
+    let proof = URL_SAFE_NO_PAD.encode([7; 32]);
+    let now = crate::epoch_seconds().unwrap();
+    let record = operator
+        .record(|r| r.begin(Uuid::new_v4(), &proof, "A1B2C3D4", now))
+        .unwrap();
+    let id = record.id;
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let origin = UnixOrigin::parse(nonce).unwrap();
+    operator
+        .record(|r| r.approve_for_test(id, &proof, now))
+        .unwrap();
+    operator
+        .record(|r| r.bind_origin(id, &proof, now, Some(&origin)))
+        .unwrap();
+    let resources = CloudflareResources {
+        tunnel: ResourceState::Known(ID.into()),
+        dns_record: ResourceState::Known(DNS_ID.into()),
+        selected_routes: None,
+        dot_access_app: Some(DOT_ACCESS_ID.into()),
+    };
+    operator.persist_resources(id, &resources).unwrap();
+    operator.record(|r| r.mark_ready(id, now, false)).unwrap();
+    let (provider, server) = fixture(
+        [
+            dot_access_step("GET").status(404),
+            dot_access_step("GET"),
+            lookup_dns(json!([dns(&marker())])),
+            lookup_tunnel(json!([tunnel()])),
+            get_token(),
+            configure_unix(
+                nonce,
+                &[
+                    "/muse/mcp",
+                    "/muse/pair",
+                    "/dot/mcp",
+                    r"/\.well-known/oauth-protected-resource/dot/mcp",
+                ],
+            ),
+        ]
+        .into_iter()
+        .map(|step| step.for_installation(&operator, id))
+        .collect(),
+    )
+    .await;
+    operator.cloudflare.api = provider.api;
+    operator.cloudflare.authorization = provider.authorization;
+    let path = format!("/v1/enrollments/{id}/finish-unix");
+    let payload = Some(json!({"kind":"unix_v1","nonce":nonce}));
+    assert_eq!(
+        crate::tests::call(&operator, Method::POST, &path, &proof, payload.clone())
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (status, result) =
+        crate::tests::call(&operator, Method::POST, &path, &proof, payload).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["origin"]["mcp_paths"], json!(["/muse/mcp"]));
+    assert!(result.get("inactive_routes").is_none());
     server.await.unwrap();
 }

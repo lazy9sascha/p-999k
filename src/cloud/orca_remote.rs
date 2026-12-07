@@ -231,12 +231,16 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
     let route = "/dot/mcp";
     let inventory = dot_oauth_endpoint(home, route)?;
     let staged = hosted_enrollment::staged_unix(home)?;
-    let staged_dot = staged.as_ref().is_some_and(|(_, scope, origin)| {
-        scope.mcp_paths.iter().any(|p| p == route)
-            && inventory.as_ref().is_none_or(|url| {
-                url.origin().ascii_serialization() == origin.trim_end_matches('/')
-            })
-    });
+    if let Some(url) = &inventory
+        && staged.as_ref().is_none_or(|(_, _, origin)| {
+            url.origin().ascii_serialization() != origin.trim_end_matches('/')
+        })
+    {
+        return Ok(()); // The operator configured a separate Dot ingress.
+    }
+    let staged_dot = staged
+        .as_ref()
+        .is_some_and(|(_, scope, _)| scope.mcp_paths.iter().any(|p| p == route));
     if staged_dot && hosted_enrollment::configure_saved_dot(home, options.dot_email)? {
         if !crate::lifecycle::schedule_hosted_unix(home)
             .map_err(|err| format!("The hosted credential is still staged: {err}"))?
@@ -246,12 +250,13 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
                     .into(),
             );
         }
-    } else if inventory.is_none() || staged_dot {
-        if let Some(provider) = options.provider.as_ref() {
-            hosted_enrollment::reserve_dot(home, provider, options.dot_email)?;
-        } else if staged_dot && inventory.is_none() {
-            return Err("Repeat hosted Dot setup with --orca-reserve-address to request the Dot OAuth binding.".into());
-        }
+    } else if let Some(provider) = options.provider.as_ref() {
+        hosted_enrollment::reserve_dot(home, provider, options.dot_email)?;
+    } else if staged_dot || inventory.is_some() {
+        return Err(
+            "Repeat hosted Dot setup with --orca-reserve-address to request the Dot OAuth binding."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -702,6 +707,77 @@ mod tests {
         )
         .unwrap();
         assert!(dot_oauth_endpoint(&home, "/dot/mcp").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hosted_dot_repairs_missing_bindings_and_inactive_routes_at_the_registrar() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            os::unix::fs::PermissionsExt,
+        };
+
+        for paths in [&["/cue/mcp", "/dot/mcp"][..], &["/cue/mcp"]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().canonicalize().unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            hosted_enrollment::stage_unix_fixture(&home, uuid::Uuid::new_v4(), 54843, paths);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let provider =
+                Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let journal = home.join(hosted_enrollment::FILE);
+            let mut state: Value =
+                serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+            state["origin"] = json!(provider.as_str());
+            state["requested_routes"] = json!(["/cue/mcp", "/dot/mcp"]);
+            state["dot_oauth"] = json!({"issuer":false});
+            radio999k::private_file::replace_private(
+                &journal,
+                &serde_json::to_vec(&state).unwrap(),
+            )
+            .unwrap();
+            let inventory = home.join(INVENTORY);
+            let options = |provider| Options {
+                provider,
+                dot_email: None,
+                bearer_file: None,
+            };
+            radio999k::private_file::replace_private(
+                &inventory,
+                br#"{"dot":"https://custom.example.test/dot/mcp"}"#,
+            )
+            .unwrap();
+            prepare_hosted_dot(&home, &options(Some(provider.clone()))).unwrap();
+
+            radio999k::private_file::replace_private(
+                &inventory,
+                br#"{"dot":"https://u-fixture.example.test/dot/mcp"}"#,
+            )
+            .unwrap();
+            assert!(
+                prepare_hosted_dot(&home, &options(None))
+                    .unwrap_err()
+                    .contains("--orca-reserve-address")
+            );
+            // A synchronous error from the registrar proves explicit repair reached it.
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8192];
+                let n = stream.read(&mut request).unwrap();
+                assert!(request[..n].starts_with(b"POST /v1/enrollments HTTP/1.1"));
+                let body = r#"{"error":"hosted_capacity"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 503 fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let err = prepare_hosted_dot(&home, &options(Some(provider))).unwrap_err();
+            assert!(err.contains("Hosted addresses are full"), "{err}");
+            server.join().unwrap();
+        }
     }
 
     #[test]

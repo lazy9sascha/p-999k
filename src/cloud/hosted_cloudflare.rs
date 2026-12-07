@@ -431,15 +431,18 @@ impl CloudflareProvisioner {
         if record.is_some() && !matches!(resources.tunnel, ResourceState::Known(_)) {
             return Err(ProvisionError::Conflict);
         }
-        if let Some(app_id) = resources.dot_access_app.as_deref() {
-            self.require_dot_access(hostname, app_id).await?;
-        }
         let tunnel = self
             .ensure_tunnel(&collection, &name, resources, &mut persist)
             .await?;
         let target = format!("{tunnel}.cfargotunnel.com");
         if record.is_some_and(|r| !r.matches(hostname, &target, &marker)) {
             return Err(ProvisionError::Conflict);
+        }
+
+        let token: Envelope<String> =
+            Self::send(self.request(Method::GET, &format!("{collection}/{tunnel}/token"))?).await?;
+        if token.result.is_empty() || token.result.bytes().any(|c| c.is_ascii_whitespace()) {
+            return Err(ProvisionError::Response);
         }
 
         let origin_host = format!("127.0.0.1:{loopback_port}");
@@ -453,15 +456,7 @@ impl CloudflareProvisioner {
             json!({"hostname": hostname, "path": path, "service": service,
                    "originRequest": {"httpHostHeader": origin_host}})
         };
-        let added_dot = resources.dot_access_app.is_some()
-            && !approved_mcp_paths
-                .iter()
-                .any(|path| path.as_ref() == "/dot/mcp");
-        let paths = approved_mcp_paths
-            .iter()
-            .map(AsRef::as_ref)
-            .chain(added_dot.then_some("/dot/mcp"));
-        for path in paths {
+        for path in approved_mcp_paths.iter().map(AsRef::as_ref) {
             ingress.push(route(format!("^{path}$")));
             if unix.is_some()
                 && let Some(pair) = radio999k::mailbox_catalog::pairing_sibling(path)
@@ -527,11 +522,6 @@ impl CloudflareProvisioner {
             )?;
         }
 
-        let token: Envelope<String> =
-            Self::send(self.request(Method::GET, &format!("{collection}/{tunnel}/token"))?).await?;
-        if token.result.is_empty() || token.result.bytes().any(|c| c.is_ascii_whitespace()) {
-            return Err(ProvisionError::Response);
-        }
         Ok(ProvisionedTunnel {
             origin: format!("https://{hostname}"),
             connector_token: token.result,
