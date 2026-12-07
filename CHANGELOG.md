@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.11 - 2026-12-07
+
+- Cue, Muse, and other hosted peers can enroll independently when Dot is already connected. Each setup requests only its own route and keeps previously approved routes.
+- Hosted Dot setup resumes after an interruption and reuses the running hub when its Access and Events settings are unchanged.
+
 ## 0.3.10 - 2026-12-04
 
 - Auto-provisioned hosted Dot OAuth in `999k init --orca --orca-peer dot` (`--orca-dot-email`): parses optional `dot_oauth` (`issuer`, `audience`) from hosted registration, writes owner-private `0600` `cloudflare-access.json` (preserving any existing `codex` binding), `orca-ingress.json`, and Dot Events policy, and preserves saved `dot_oauth` across partial-enrollment retries.
