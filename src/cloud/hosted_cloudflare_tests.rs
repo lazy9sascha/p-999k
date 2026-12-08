@@ -747,8 +747,10 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
                 dns_record: ResourceState::Known(DNS_ID.into()),
                 selected_routes: None,
                 pending_requests: Default::default(),
+                withdrawn_pending_routes: Default::default(),
+                pending_dot_oauth: None,
                 pending_routes: Vec::new(),
-                hub_port: None,
+                hub_port: Some(54843),
                 dot_access_app: None,
                 verified_dot_oauth: None,
             }
@@ -758,8 +760,10 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
                 dns_record: ResourceState::New,
                 selected_routes: None,
                 pending_requests: Default::default(),
+                withdrawn_pending_routes: Default::default(),
+                pending_dot_oauth: None,
                 pending_routes: Vec::new(),
-                hub_port: None,
+                hub_port: Some(54843),
                 dot_access_app: None,
                 verified_dot_oauth: None,
             }
@@ -1104,6 +1108,17 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         finish(&operator, &expected).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+    // A withdrawn route also cancels a verified but uncommitted binding rotation.
+    let before = operator
+        .record(|r| r.lifecycle(id))
+        .unwrap()
+        .resources
+        .unwrap();
+    let mut pending = operator.bound_resources(Some(&before)).unwrap();
+    pending.pending_dot_oauth = serde_json::from_value(rotated.clone()).unwrap();
+    operator
+        .persist_route_resources(id, &pending, Some(&before))
+        .unwrap();
     operator.selectable_mcp_paths.retain(|p| p != "/dot/mcp");
     for requested in [&["/cue/mcp"][..], expected.as_slice()] {
         let (status, result) = finish(&operator, requested).await;
@@ -1115,6 +1130,14 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
         );
         assert!(result.get("dot_oauth").is_none());
         operator = open();
+        let row = operator.record(|r| r.lifecycle(id)).unwrap();
+        assert!(
+            operator
+                .bound_resources(row.resources.as_deref())
+                .unwrap()
+                .pending_dot_oauth
+                .is_none()
+        );
     }
     operator
         .selectable_mcp_paths
@@ -1214,6 +1237,8 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
         dns_record: ResourceState::Known(DNS_ID.into()),
         selected_routes: None,
         pending_requests: Default::default(),
+        withdrawn_pending_routes: Default::default(),
+        pending_dot_oauth: None,
         pending_routes: Vec::new(),
         hub_port: None,
         dot_access_app: Some(DOT_ACCESS_ID.into()),
@@ -1221,9 +1246,15 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
     };
     operator.persist_resources(id, &resources).unwrap();
     operator.record(|r| r.mark_ready(id, now, false)).unwrap();
+    let current = || {
+        let live = configure_unix(nonce, &["/muse/mcp", "/muse/pair"]);
+        Step::result("GET", live.path, live.payload.unwrap())
+    };
     let (provider, server) = fixture(
         [
+            current(),
             dot_access_step("GET").status(404),
+            current(),
             dot_access_step("GET"),
             lookup_dns(json!([dns(&marker())])),
             lookup_tunnel(json!([tunnel()])),
@@ -1243,6 +1274,7 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
         .collect(),
     )
     .await;
+    operator.hub_port = 54844;
     operator.cloudflare.api = provider.api;
     operator.cloudflare.authorization = provider.authorization;
     let path = format!("/v1/enrollments/{id}/finish-unix");
@@ -1258,6 +1290,15 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["origin"]["mcp_paths"], json!(["/muse/mcp"]));
     assert!(result.get("inactive_routes").is_none());
+    assert_eq!(result["origin"]["hub_port"], 54843);
+    let row = operator.record(|r| r.lifecycle(id)).unwrap();
+    assert_eq!(
+        operator
+            .bound_resources(row.resources.as_deref())
+            .unwrap()
+            .hub_port,
+        Some(54843)
+    );
     server.await.unwrap();
 }
 
@@ -1287,13 +1328,16 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
     let muse = "/muse/mcp";
     let grok = "/grok/mcp";
     let instinct = "/instinct/mcp";
+    let cancelled = "/codex/mcp";
     operator
         .persist_resources(
             id,
             &CloudflareResources {
                 tunnel: ResourceState::Known(ID.into()),
                 dns_record: ResourceState::Known(DNS_ID.into()),
-                selected_routes: Some(vec![cue.into()]),
+                // Old registrars could copy an absent pending peer into selected history.
+                selected_routes: Some(vec![cue.into(), cancelled.into()]),
+                pending_routes: vec![cancelled.into()],
                 dot_access_app: Some(DOT_ACCESS_ID.into()),
                 ..Default::default()
             },
@@ -1309,17 +1353,24 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
     let all = [&cue_dot[..], &[muse, "/muse/pair"], &other_rules].concat();
     let mut steps = Vec::new();
     for (before, after, verify_dot, status) in [
-        (&cue_rules[..], &cue_dot[..], true, 503),
-        (&cue_rules, &cue_rules, false, 200),
-        (&cue_rules, &cue_muse, false, 200),
-        (&cue_muse, &cue_muse, false, 200),
-        (&cue_muse, &siblings, false, 503),
-        (&cue_muse, &siblings, false, 200),
-        (&siblings, &all, true, 200),
-        (&all, &all, false, 200),
+        (&cue_rules[..], &cue_dot[..], true, Some(503)),
+        (&cue_rules, &cue_rules, false, Some(200)),
+        (&cue_rules, &cue_rules, false, Some(200)),
+        (&cue_rules, &cue_muse, false, Some(200)),
+        (&cue_muse, &cue_muse, false, Some(200)),
+        (&cue_muse, &siblings, false, Some(503)),
+        (&cue_muse, &siblings, false, Some(200)),
+        (&siblings, &all, true, Some(503)),
+        (&all, &all, false, Some(200)),
+        (&all, &all, false, None),
+        (&all, &all, false, Some(200)),
+        (&all, &all, false, Some(200)),
     ] {
         let live = configure_unix(nonce, before);
         steps.push(Step::result("GET", live.path, live.payload.unwrap()));
+        let Some(status) = status else {
+            continue;
+        };
         if verify_dot {
             steps.push(dot_access_step("GET"));
         }
@@ -1346,6 +1397,8 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             vec![],
             vec![],
         ),
+        (vec![cancelled], StatusCode::BAD_REQUEST, vec![], vec![]),
+        (vec![cue, cancelled], StatusCode::OK, vec![cue], vec![]),
         (vec![cue], StatusCode::OK, vec![cue], vec![]),
         (
             vec![cue, dot, muse],
@@ -1371,6 +1424,21 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             vec![cue, muse, grok, instinct],
             vec![dot],
         ),
+        // The provider applied this retry before reporting a failure. Muse can proceed
+        // without consulting Dot, and the original request can recover its verified binding.
+        (
+            vec![cue, dot],
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![],
+            vec![],
+        ),
+        (
+            vec![muse],
+            StatusCode::OK,
+            vec![cue, dot, muse, grok, instinct],
+            vec![],
+        ),
+        (vec![dot], StatusCode::SERVICE_UNAVAILABLE, vec![], vec![]),
         (
             vec![dot, cue],
             StatusCode::OK,
@@ -1388,7 +1456,12 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
         reopened.cloudflare.api = provider.api.clone();
         reopened.cloudflare.authorization = provider.authorization.clone();
         reopened.selectable_mcp_paths = [cue, dot, muse, grok, instinct].map(str::to_string).into();
-        reopened.dot_oauth = Some(binding.clone());
+        if requested == [cue, cancelled] {
+            reopened.selectable_mcp_paths.push(cancelled.into());
+        }
+        if requested != [dot] && requested != [dot, cue] && requested != [muse] {
+            reopened.dot_oauth = Some(binding.clone());
+        }
         let (actual, response) = crate::tests::call(
             &reopened,
             Method::POST,
@@ -1398,6 +1471,9 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
         )
         .await;
         assert_eq!(actual, status, "request {requested:?}");
+        if status == StatusCode::BAD_REQUEST {
+            assert_eq!(response["error"], "route_withdrawn");
+        }
         if status.is_success() {
             assert_eq!(response["origin"]["mcp_paths"], json!(active));
             assert_eq!(
@@ -1409,7 +1485,7 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             );
             assert_eq!(
                 response.get("dot_oauth"),
-                active.contains(&dot).then_some(&binding)
+                (active.contains(&dot) && requested.contains(&dot)).then_some(&binding)
             );
         }
     }

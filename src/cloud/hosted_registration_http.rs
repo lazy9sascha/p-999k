@@ -61,6 +61,7 @@ pub(crate) enum RequestKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RegistrationHttpError {
     InvalidRequest,
+    RouteWithdrawn,
     RegistrationNotFound,
     LoginPending,
     RegistrationExpired,
@@ -75,6 +76,7 @@ impl RegistrationHttpError {
     pub(crate) fn response(self) -> RegistrationResponse {
         let (status, code) = match self {
             Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::RouteWithdrawn => (StatusCode::BAD_REQUEST, "route_withdrawn"),
             Self::RegistrationNotFound => (StatusCode::NOT_FOUND, "registration_not_found"),
             Self::LoginPending => (StatusCode::CONFLICT, "login_pending"),
             Self::RegistrationExpired => (StatusCode::GONE, "registration_expired"),

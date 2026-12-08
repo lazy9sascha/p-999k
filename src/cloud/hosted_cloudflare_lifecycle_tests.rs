@@ -8,6 +8,8 @@ fn saved_resources() -> CloudflareResources {
         dns_record: ResourceState::Known(DNS_ID.to_owned()),
         selected_routes: None,
         pending_requests: Default::default(),
+        withdrawn_pending_routes: Default::default(),
+        pending_dot_oauth: None,
         pending_routes: Vec::new(),
         hub_port: None,
         dot_access_app: None,

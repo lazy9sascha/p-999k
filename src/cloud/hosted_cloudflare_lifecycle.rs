@@ -194,6 +194,7 @@ impl CloudflareProvisioner {
         };
         let mut selected = resources.selected_routes.clone().unwrap_or_default();
         selected.extend_from_slice(&resources.pending_routes);
+        selected.extend(resources.withdrawn_pending_routes.iter().cloned());
         selected.extend_from_slice(requested_paths);
         selected.push("/dot/mcp".into());
         selected.sort();

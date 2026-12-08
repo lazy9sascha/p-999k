@@ -31,6 +31,15 @@ pub(crate) struct CloudflareResources {
     pub(crate) pending_routes: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pending_requests: BTreeMap<String, BTreeSet<String>>,
+    // A cancelled addition stays outside client history until a new explicit selection.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) withdrawn_pending_routes: BTreeSet<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::hosted_origin::cached_dot_oauth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) pending_dot_oauth: Option<crate::hosted_origin::HostedDotOauth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hub_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,7 +470,7 @@ impl CloudflareProvisioner {
         loopback_port: u16,
         unix: Option<&super::hosted_origin::UnixOrigin>,
         approved_mcp_paths: &[impl AsRef<str>],
-        ready_request: Option<&[String]>,
+        ready_request: Option<(&[String], Option<&crate::hosted_origin::HostedDotOauth>)>,
         resources: &mut CloudflareResources,
         mut persist: impl FnMut(&CloudflareResources) -> io::Result<()>,
     ) -> Result<ProvisionedTunnel, ProvisionError> {
@@ -521,17 +530,26 @@ impl CloudflareProvisioner {
 
         // A dropped PUT response can leave a new family live before enrollment commits.
         // Journal only after ownership and token checks, immediately before the mutation.
-        if let Some(requested) = ready_request {
+        if let Some((requested, dot_oauth)) = ready_request {
             let selected = resources.selected_routes.as_deref().unwrap_or_default();
             let mut next = resources.clone();
             for path in requested {
-                if !selected.contains(path) && !next.pending_routes.contains(path) {
+                if !selected.contains(path)
+                    && !next.pending_routes.contains(path)
+                    && (!next.withdrawn_pending_routes.contains(path) || requested.len() == 1)
+                {
                     next.pending_routes.push(path.clone());
                     next.pending_requests
                         .insert(path.clone(), requested.iter().cloned().collect());
                 }
             }
-            if next.pending_routes.len() != resources.pending_routes.len() {
+            if let Some(binding) = dot_oauth
+                && (next.verified_dot_oauth.as_ref() != Some(binding)
+                    || next.pending_dot_oauth.is_some())
+            {
+                next.pending_dot_oauth = Some(binding.clone());
+            }
+            if &next != resources {
                 save(resources, next, &mut persist)?;
             }
         }
