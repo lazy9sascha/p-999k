@@ -325,14 +325,19 @@ fn quickstart_runs_local_only_and_passes_doctor_without_manual_registration() {
     assert_eq!(status["hub"]["state"], "ready");
     assert_eq!(status["queue"]["state"], "readable");
     assert_eq!(
-        status["peers"],
-        json!({
-            "email_wake":{"state":"absent","unconfigured_peers":[]},
-            "relay_profiles":{"state":"absent"},
-            "grok_wake":{"state":"absent"},
-            "mailboxes":{"state":"configured","active_count":1}
-        })
+        status["peers"]["email_wake"],
+        json!({"state":"absent","unconfigured_peers":[]})
     );
+    assert_eq!(status["peers"]["relay_profiles"], json!({"state":"absent"}));
+    assert_eq!(status["peers"]["grok_wake"], json!({"state":"absent"}));
+    assert_eq!(
+        status["peers"]["mailboxes"],
+        json!({"state":"configured","active_count":1})
+    );
+    assert_eq!(status["peers"]["by_peer"]["instinct"]["wake_mode"], "email");
+    assert_eq!(status["peers"]["by_peer"]["instinct"]["state"], "degraded");
+    assert_eq!(status["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(status["warnings"][0]["peer"], "instinct");
 }
 
 #[test]
@@ -368,14 +373,25 @@ fn private_peer_files_report_only_configuration_state() {
 
     let (_, state) = doctor(&home, &[]);
     assert_eq!(
-        state["peers"],
-        json!({
-            "email_wake":{"state":"absent","unconfigured_peers":[]},
-            "relay_profiles":{"state":"configured","count":1},
-            "mailboxes":{"state":"configured","active_count":1},
-            "grok_wake":{"state":"configured","source":"files"}
-        })
+        state["peers"]["email_wake"],
+        json!({"state":"absent","unconfigured_peers":[]})
     );
+    assert_eq!(
+        state["peers"]["relay_profiles"],
+        json!({"state":"configured","count":1})
+    );
+    assert_eq!(
+        state["peers"]["mailboxes"],
+        json!({"state":"configured","active_count":1})
+    );
+    assert_eq!(
+        state["peers"]["grok_wake"],
+        json!({"state":"configured","source":"files"})
+    );
+    assert_eq!(state["peers"]["by_peer"]["cue"]["wake_mode"], "email");
+    assert_eq!(state["peers"]["by_peer"]["cue"]["state"], "ready");
+    assert!(state["peers"]["by_peer"].get("secret-token-xyz").is_none());
+    assert_eq!(state["warnings"], json!([]));
     let corrupt = b"{secret-token-xyz";
     private_file::replace_private(&profiles, corrupt).unwrap();
     private_file::replace_private(&registry, corrupt).unwrap();
@@ -392,4 +408,69 @@ fn private_peer_files_report_only_configuration_state() {
     assert_eq!(std::fs::read(profiles).unwrap(), corrupt);
     assert_eq!(std::fs::read(registry).unwrap(), corrupt);
     assert!(!home.join("grok-webhook-auth").exists());
+}
+
+#[test]
+fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let managed = home.join(".pigeonmq-lifecycle");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&managed)
+        .unwrap();
+
+    // Register muse, grok-bot, cue, and instinct; add dot via orca-ingress.json.
+    let records = json!({
+        "muse":{"mailbox":"muse","revoked":false},
+        "grok-bot":{"mailbox":"grok-bot","revoked":false},
+        "cue":{"mailbox":"cue","revoked":false},
+        "instinct":{"mailbox":"instinct","revoked":false}
+    });
+    private_file::replace_private(
+        &home.join("pigeonmq-cloud-registration.json"),
+        records.to_string().as_bytes(),
+    )
+    .unwrap();
+    private_file::replace_private(
+        &home.join("orca-ingress.json"),
+        json!({"dot": "https://example.test/dot/mcp"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    private_file::replace_private(
+        &home.join("grok-wake-status.json"),
+        json!({"state":"auth_blocked","detail":{"status":401},"updated":1})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    private_file::replace_private(
+        &managed.join("relay-profiles.json"),
+        json!({"cue":{"generation":"cue","after":0,"recipient":"owner@example.invalid"}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let db = home.join(QUEUE);
+    let _queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+
+    let (_, state) = doctor(&home, &[]);
+    let by_peer = &state["peers"]["by_peer"];
+    assert_eq!(by_peer["cue"]["state"], "ready");
+    assert_eq!(by_peer["dot"]["state"], "pending_setup");
+    assert_eq!(by_peer["grok-bot"]["state"], "degraded");
+    assert_eq!(by_peer["instinct"]["state"], "degraded");
+    assert_eq!(by_peer["muse"]["state"], "ready");
+
+    let warnings = state["warnings"].as_array().unwrap();
+    let warning_peers: Vec<&str> = warnings
+        .iter()
+        .map(|w| w["peer"].as_str().unwrap())
+        .collect();
+    assert_eq!(warning_peers, vec!["dot", "grok-bot", "instinct"]);
 }

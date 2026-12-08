@@ -4,6 +4,8 @@
 
 Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
 
+`peers.by_peer` reports per-peer wake and liveness state (`ready`, `pending_setup`, `attention`, or `degraded`), unclaimed backlog, and recent acknowledgement age for each peer configured in the home. Top-level `warnings` lists every peer that needs setup or attention along with a short remediation hint. Peer warnings do not change top-level `healthy`, which continues to reflect hub, socket, queue, and tunnel readiness.
+
 If a managed peer's policy fails to load on macOS, `doctor` lists its path under `peers.disabled_routes`. The hub can report `ready` and serve the other peers while the overall report is unhealthy. Repair the listed policy, restart the managed hub, and check that the list is empty.
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid. Before rolling back a registration service, complete pending enrollments and back up its registry. Older registrars can discard retry records on their next write.

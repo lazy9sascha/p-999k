@@ -9,7 +9,33 @@ use crate::{
     validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{io::Read, path::Path, time::Duration};
+use serde::Serialize;
+use std::{collections::BTreeMap, io::Read, path::Path, time::Duration};
+
+/// Per-recipient backlog and recent acknowledgement summary without reading message bodies.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PeerQueueSnapshot {
+    pub unclaimed_count: i64,
+    pub oldest_unclaimed_age_ms: Option<i64>,
+    pub oldest_unclaimed_seq: Option<i64>,
+    pub last_ack_age_ms: Option<i64>,
+}
+
+/// Summary of Dot Events subscriptions and outbox delivery state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DotEventsSnapshot {
+    pub active_subscriptions: i64,
+    pub inactive_subscriptions: i64,
+    pub outbox_stopped: i64,
+    pub outbox_pending: i64,
+}
+
+/// Read-only per-peer queue and Dot Events inspection report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PeerActivityReport {
+    pub by_recipient: BTreeMap<String, PeerQueueSnapshot>,
+    pub dot_events: Option<DotEventsSnapshot>,
+}
 
 const DEAD_LETTER_PAGE_SIZE: usize = 50;
 const DEAD_LETTER_REQUEST: &str = "dead_lettered_at_ms IS NOT NULL
@@ -344,6 +370,106 @@ impl Queue {
         })
     }
 
+    /// Inspect per-recipient backlog, recent ACKs, and Dot Events tables without writes or reading bodies.
+    pub fn inspect_peer_activity(path: &Path) -> Result<PeerActivityReport> {
+        let connection = Self::open_inspection_queue(path)?;
+        let now = now_ms()?;
+        let mut stmt = connection.prepare(
+            "WITH acks AS (
+                 SELECT recipient, MAX(acknowledged_at_ms) AS last_ack_ms
+                 FROM messages
+                 GROUP BY recipient
+             )
+             SELECT
+                 m.recipient,
+                 SUM(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
+                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+                          AND m.in_reply_to IS NULL
+                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
+                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
+                     THEN 1 ELSE 0 END),
+                 MIN(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
+                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+                          AND m.in_reply_to IS NULL
+                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
+                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
+                     THEN m.created_at_ms END),
+                 MIN(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
+                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+                          AND m.in_reply_to IS NULL
+                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
+                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
+                     THEN m.seq END),
+                 a.last_ack_ms
+             FROM messages m
+             JOIN acks a ON a.recipient = m.recipient
+             GROUP BY m.recipient",
+        )?;
+        let mut by_recipient = BTreeMap::new();
+        let rows = stmt.query_map([], |row| {
+            let recipient: String = row.get(0)?;
+            let unclaimed_count: i64 = row.get(1)?;
+            let oldest_created_ms: Option<i64> = row.get(2)?;
+            let oldest_unclaimed_seq: Option<i64> = row.get(3)?;
+            let last_ack_ms: Option<i64> = row.get(4)?;
+            Ok((
+                recipient,
+                PeerQueueSnapshot {
+                    unclaimed_count,
+                    oldest_unclaimed_age_ms: oldest_created_ms
+                        .map(|created| now.saturating_sub(created).max(0)),
+                    oldest_unclaimed_seq,
+                    last_ack_age_ms: last_ack_ms.map(|ack| now.saturating_sub(ack).max(0)),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (recipient, snapshot) = row?;
+            by_recipient.insert(recipient, snapshot);
+        }
+
+        let dot_tables: i64 = connection.query_row(
+            "SELECT count(*) FROM sqlite_master
+             WHERE type='table' AND name IN ('dot_event_subscriptions', 'dot_event_outbox')",
+            [],
+            |row| row.get(0),
+        )?;
+        let dot_events = if dot_tables == 2 {
+            let now_s = (now as f64) / 1000.0;
+            let (active_subscriptions, inactive_subscriptions): (i64, i64) = connection.query_row(
+                "SELECT
+                     COALESCE(SUM(CASE WHEN active = 1 AND (expires = 0.0 OR expires > ?1) THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN active = 0 OR (expires > 0.0 AND expires <= ?1) THEN 1 ELSE 0 END), 0)
+                 FROM dot_event_subscriptions
+                 WHERE owner = 'dot'",
+                params![now_s],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let (outbox_stopped, outbox_pending): (i64, i64) = connection.query_row(
+                "SELECT
+                     COALESCE(SUM(CASE WHEN state = 'stopped' THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0)
+                 FROM dot_event_outbox
+                 WHERE subscription_id IN (SELECT id FROM dot_event_subscriptions WHERE owner = 'dot')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Some(DotEventsSnapshot {
+                active_subscriptions,
+                inactive_subscriptions,
+                outbox_stopped,
+                outbox_pending,
+            })
+        } else {
+            None
+        };
+
+        Ok(PeerActivityReport {
+            by_recipient,
+            dot_events,
+        })
+    }
+
     /// Trace one message ID and its linked replies without reading message bodies or writing.
     pub fn trace_message(path: &Path, id: &str) -> Result<Option<MessageTrace>> {
         nonempty(id)?;
@@ -488,5 +614,170 @@ impl Queue {
         validate_queue_journal(&connection)?;
         crate::mailbox_generation::scope_connection(&connection)?;
         Ok(connection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Envelope;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_queue() -> (tempfile::TempDir, std::path::PathBuf, Queue) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = dir.path().join("queue.sqlite3");
+        let queue = Queue::open(&db).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (dir, db, queue)
+    }
+
+    #[test]
+    fn inspect_peer_activity_reports_backlog_acks_and_missing_dot_tables() {
+        let (_dir, db, mut queue) = temp_queue();
+        let m1 = queue
+            .send(Envelope {
+                sender: "orca".into(),
+                recipient: "cue".into(),
+                body: "secret-body-1".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap();
+        let _m2 = queue
+            .send(Envelope {
+                sender: "orca".into(),
+                recipient: "cue".into(),
+                body: "secret-body-2".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap();
+        let m3 = queue
+            .send(Envelope {
+                sender: "orca".into(),
+                recipient: "muse".into(),
+                body: "secret-body-3".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap();
+        // Claim and ACK muse's message.
+        let delivery = queue
+            .receive("muse", Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.message.id, m3.message.id);
+        queue
+            .ack("muse", &delivery.message.id, &delivery.receipt)
+            .unwrap();
+
+        // A reply (in_reply_to IS NOT NULL) must not count as an unclaimed request.
+        queue
+            .send(Envelope {
+                sender: "cue".into(),
+                recipient: "orca".into(),
+                body: "reply".into(),
+                correlation_id: Some(m1.message.id.clone()),
+                in_reply_to: Some(m1.message.id.clone()),
+                idempotency_key: None,
+            })
+            .unwrap();
+
+        let report = Queue::inspect_peer_activity(&db).unwrap();
+        assert_eq!(report.dot_events, None);
+
+        let cue = report.by_recipient.get("cue").unwrap();
+        assert_eq!(cue.unclaimed_count, 2);
+        assert!(cue.oldest_unclaimed_age_ms.is_some());
+        assert_eq!(cue.oldest_unclaimed_seq, Some(1));
+        assert_eq!(cue.last_ack_age_ms, None);
+
+        let muse = report.by_recipient.get("muse").unwrap();
+        assert_eq!(muse.unclaimed_count, 0);
+        assert_eq!(muse.oldest_unclaimed_age_ms, None);
+        assert_eq!(muse.oldest_unclaimed_seq, None);
+        assert!(muse.last_ack_age_ms.is_some());
+
+        let orca = report.by_recipient.get("orca").unwrap();
+        assert_eq!(orca.unclaimed_count, 0);
+        assert_eq!(orca.oldest_unclaimed_seq, None);
+    }
+
+    #[test]
+    fn inspect_peer_activity_reads_dot_events_tables_when_present() {
+        let (_dir, db, _queue) = temp_queue();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE dot_event_subscriptions(
+                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, url TEXT NOT NULL,
+                 secret TEXT NOT NULL, previous_secret TEXT, rotation_until REAL,
+                 expires REAL NOT NULL, active INTEGER NOT NULL
+             );
+             CREATE TABLE dot_event_outbox(
+                 subscription_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                 event_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                 next_at REAL NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'pending',
+                 PRIMARY KEY(subscription_id, message_id)
+             );",
+        )
+        .unwrap();
+        let now_s = (now_ms().unwrap() as f64) / 1000.0;
+        // 1 active non-expiring, 1 active future-expiring, 1 inactive (active=0), 1 expired (active=1, expires<=now)
+        conn.execute(
+            "INSERT INTO dot_event_subscriptions VALUES ('s1','dot','https://a','sec',NULL,NULL,0.0,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_subscriptions VALUES ('s2','dot','https://b','sec',NULL,NULL,?1,1)",
+            params![now_s + 3600.0],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_subscriptions VALUES ('s3','dot','https://c','sec',NULL,NULL,?1,0)",
+            params![now_s + 3600.0],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_subscriptions VALUES ('s4','dot','https://d','sec',NULL,NULL,1.0,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s1','m1','e1','stopped')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s1','m2','e2','pending')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s1','m3','e3','pending')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s1','m4','e4','delivered')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let report = Queue::inspect_peer_activity(&db).unwrap();
+        assert_eq!(
+            report.dot_events,
+            Some(DotEventsSnapshot {
+                active_subscriptions: 2,
+                inactive_subscriptions: 2,
+                outbox_stopped: 1,
+                outbox_pending: 2,
+            })
+        );
     }
 }
