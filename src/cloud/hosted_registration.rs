@@ -54,12 +54,16 @@ pub(crate) struct OriginDescriptor {
 }
 
 impl OriginDescriptor {
-    pub(crate) fn validate(&self, expected: &UnixOrigin) -> Result<(), String> {
+    pub(crate) fn validate(
+        &self,
+        expected: &UnixOrigin,
+        inactive_routes: &[String],
+    ) -> Result<(), String> {
         let mut unique = std::collections::HashSet::new();
         if self.kind != "unix_v1"
             || self.nonce != expected.nonce()
             || self.hub_port == 0
-            || !self.mcp_paths.iter().all(|route| {
+            || !self.mcp_paths.iter().chain(inactive_routes).all(|route| {
                 radio999k::mailbox_catalog::valid_mcp_route(route)
                     && !matches!(route.as_str(), "/receiver/mcp" | "/admin/mcp" | "/rpc/mcp")
                     && unique.insert(route)
@@ -78,35 +82,12 @@ impl OriginDescriptor {
 
     pub(crate) fn origin(&self) -> Result<UnixOrigin, String> {
         let origin = UnixOrigin::parse(&self.nonce).ok_or("invalid hosted Unix origin")?;
-        self.validate(&origin)?;
+        self.validate(&origin, &[])?;
         Ok(origin)
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct HostedDotOauth {
-    pub(crate) issuer: String,
-    pub(crate) audience: String,
-}
-
-impl HostedDotOauth {
-    pub(crate) fn valid(&self) -> bool {
-        self.issuer
-            .strip_prefix("https://")
-            .and_then(|s| s.strip_suffix(".cloudflareaccess.com"))
-            .is_some_and(|team| {
-                !team.is_empty()
-                    && team.len() <= 63
-                    && !team.starts_with('-')
-                    && !team.ends_with('-')
-                    && team
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-            && self.audience.len() == 64
-            && self.audience.bytes().all(|b| b.is_ascii_hexdigit())
-    }
-}
+pub(crate) use crate::hosted_origin::HostedDotOauth;
 
 #[derive(Deserialize)]
 pub(crate) struct FinishUnixResponse {
@@ -114,6 +95,8 @@ pub(crate) struct FinishUnixResponse {
     pub(crate) public_url: String,
     pub(crate) connector_token: String,
     pub(crate) origin: OriginDescriptor,
+    #[serde(default)]
+    pub(crate) inactive_routes: Vec<String>,
     pub(crate) dot_oauth: Option<HostedDotOauth>,
 }
 
@@ -122,7 +105,7 @@ pub(crate) fn finish_unix(
     id: &str,
     proof: &str,
     origin: &UnixOrigin,
-    routes: Option<&[String]>,
+    routes: Option<&[&str]>,
 ) -> Result<FinishUnixResponse, String> {
     if !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
         return Err("invalid_installation_id".into());
@@ -145,13 +128,27 @@ pub(crate) fn finish_unix(
     if !status.is_success() {
         return Err(map_error(status, &body));
     }
-    let response: FinishUnixResponse =
+    let mut value: serde_json::Value =
         serde_json::from_str(&body).map_err(|_| "invalid hosted Unix finish response")?;
+    // Older providers may include Dot's binding when a different peer is selected.
+    let accepts_dot = match routes {
+        Some(selected) => selected.contains(&"/dot/mcp"),
+        None => value["origin"]["mcp_paths"] == json!(["/dot/mcp"]),
+    };
+    if !accepts_dot && let Some(fields) = value.as_object_mut() {
+        fields.remove("dot_oauth");
+    }
+    let response: FinishUnixResponse =
+        serde_json::from_value(value).map_err(|_| "invalid hosted Unix finish response")?;
     if response.state != "ready" {
         return Err("unexpected_state".into());
     }
-    response.origin.validate(origin)?;
-    if routes.is_none() && response.origin.mcp_paths.is_empty() {
+    response
+        .origin
+        .validate(origin, &response.inactive_routes)?;
+    if routes.is_none()
+        && (response.origin.mcp_paths.is_empty() || !response.inactive_routes.is_empty())
+    {
         return Err("hosted Unix origin binding changed or is unsafe".into());
     }
     if response.dot_oauth.as_ref().is_some_and(|oauth| {
@@ -195,6 +192,7 @@ fn map_error(status: reqwest::StatusCode, body: &str) -> String {
         status.as_u16(),
         value.as_ref().and_then(|v| v["error"].as_str()),
     ) {
+        (400, Some("route_withdrawn")) => return "route_withdrawn".into(),
         (410, Some("registration_expired")) => return "registration_expired".into(),
         (410, Some("registration_revoked")) => return "registration_revoked".into(),
         (409, Some("login_pending")) => return "login_pending".into(),

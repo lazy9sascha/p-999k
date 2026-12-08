@@ -86,7 +86,7 @@ fn success((status, response): (u16, Value)) -> Value {
 }
 
 #[test]
-fn hosted_cue_bearer_rotation_isolated_from_local_stdio() {
+fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
     use std::os::unix::net::UnixStream;
     let home = tempfile::Builder::new()
         .prefix("hc")
@@ -135,7 +135,7 @@ fn hosted_cue_bearer_rotation_isolated_from_local_stdio() {
         json!({"port":port,"registration":registration,"relay_command":null,"profiles":{}});
     private_json(&state, baseline.clone());
     let descriptor: crate::hosted_registration::OriginDescriptor = serde_json::from_value(json!({
-        "kind":"unix_v1","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/cue/mcp"],
+        "kind":"unix_v1","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/muse/mcp", "/cue/mcp"],
     }))
     .unwrap();
     let cue = Binding::bundled(
@@ -143,12 +143,18 @@ fn hosted_cue_bearer_rotation_isolated_from_local_stdio() {
         policy.clone(),
         home.path(),
     );
+    let muse = Binding::bundled(
+        catalog::by_adapter(Adapter::Muse),
+        home.path().join("bad-muse-policy.json"),
+        home.path(),
+    );
+    private_json(&muse.policy, json!({"invalid": true}));
     let root_path = root.path().to_owned();
     let worker = std::thread::spawn(move || {
         serve_hub_on(
             db,
             None,
-            vec![cue],
+            vec![muse, cue],
             Vec::new(),
             Some("managed"),
             (port, Some(4), HubMode::Managed),
@@ -199,6 +205,11 @@ fn hosted_cue_bearer_rotation_isolated_from_local_stdio() {
     let authority = format!("127.0.0.1:{port}");
     let hosted = |token| post(&socket, public, "/cue/mcp", token);
     let local_post = |token| post(&stdio, crate::stdio_mcp::AUTHORITY, "/cue/mcp", token);
+    assert_eq!(post(&socket, public, "/muse/mcp", local), 404);
+    assert_eq!(
+        post(&stdio, crate::stdio_mcp::AUTHORITY, "/muse/mcp", local),
+        404
+    );
     assert_eq!(hosted(local), 200); // Legacy installations have not enabled C22.
     assert_eq!(post(&socket, &authority, "/cue/mcp", local), 200);
     assert_eq!(post(&stdio, public, "/cue/mcp", local), 403);
@@ -384,6 +395,56 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
         foreign.accept().err().unwrap().kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn managed_access_configuration_disables_only_the_affected_routes() {
+    let valid = json!({"audience": "b".repeat(64), "bearer_file": "codex.key"});
+    for (dot, codex_enabled) in [
+        (
+            json!({"audience":"malformed", "bearer_file":"dot.key"}),
+            true,
+        ),
+        (json!({"audience":"a".repeat(64)}), true),
+        (valid.clone(), false),
+    ] {
+        let (home, _, mut state) = fixture();
+        let hub = Arc::get_mut(&mut state).unwrap();
+        for profile in [catalog::codex_http(), catalog::http_by_id("cue").unwrap()] {
+            let binding =
+                Binding::bundled(profile, home.path().join(profile.policy_file), home.path());
+            hub.routes
+                .mount(
+                    profile.route,
+                    MAX_MUSE_ENVELOPE,
+                    RouteHandler::Mailbox(binding.mailbox(&hub.db).unwrap(), None),
+                )
+                .unwrap();
+        }
+        private_json(
+            &home.path().join("cloudflare-access.json"),
+            json!({
+                "issuer":"https://fixture.cloudflareaccess.com", "email":"user@example.test",
+                "dot":dot, "codex":valid,
+            }),
+        );
+        assert!(access::mount(&hub.db, &mut hub.routes, false, false).is_err());
+        access::mount(&hub.db, &mut hub.routes, false, true).unwrap();
+        assert!(matches!(
+            hub.routes.get(DOT_MCP_PATH).unwrap().handler,
+            RouteHandler::Disabled
+        ));
+        let codex = hub.routes.get("/codex/mcp").unwrap();
+        assert_eq!(
+            matches!(codex.handler, RouteHandler::Mailbox(_, _)),
+            codex_enabled
+        );
+        assert_eq!(codex.access.is_some(), codex_enabled);
+        assert!(matches!(
+            hub.routes.get("/cue/mcp").unwrap().handler,
+            RouteHandler::Mailbox(_, _)
+        ));
+    }
 }
 
 #[test]

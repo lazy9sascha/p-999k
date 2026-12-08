@@ -4,6 +4,12 @@
 
 Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
 
+`peers.by_peer` reports per-peer wake and liveness state (`ready`, `pending_setup`, `attention`, or `degraded`), unclaimed backlog, and recent acknowledgement age for each peer configured in the home. Top-level `warnings` lists every peer that needs setup or attention along with a short remediation hint. Peer warnings do not change top-level `healthy`, which continues to reflect hub, socket, queue, and tunnel readiness.
+
+If a managed peer's policy fails to load on macOS, `doctor` lists its path under `peers.disabled_routes`. The hub can report `ready` and serve the other peers while the overall report is unhealthy. Repair the listed policy, restart the managed hub, and check that the list is empty.
+
+Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid. Before rolling back a registration service, complete pending enrollments and back up its registry. Older registrars can discard retry records on their next write.
+
 For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
 
 On macOS, a managed hosted connector also has a `tunnel.connector.state`. A stopped job reports `stopped`. If doctor cannot verify the job, it reports `unknown`. Both make the report unhealthy.
@@ -21,6 +27,8 @@ If a setup command fails, read its terminal error first. If `run` started, check
 
 If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
+
+On a managed hub, an invalid peer policy disables that peer at startup. Other peers can still serve requests. Repair the affected peer's policy and restart the managed hub to load it again.
 
 ## Older queue databases
 
@@ -120,11 +128,14 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-If Orca reported **Queued**, the request is already in the hub. The relay
-can schedule up to three checks for that request. If you still need the
-answer, return to the original project chat. Ask your project agent to
-check the pending reply with the relay. Include the original request ID
-if you have it.
+If Orca reports **Queued**, the hub has stored the request. In a project chat,
+the relay uses the wait command in the send receipt and the question ID from
+the incoming Orca message. Exit code 2 means the peer has yet to reply. The
+relay can repeat that wait with the same IDs. In a direct bot chat, the
+receipt identifies the matching MCP wait call.
+
+If the relay ends its turn early, ask it to resume the original wait. If the
+peer has yet to read the request, check its intake in its existing app.
 
 If you have the original 999K ID and need to check the hub, run your peer's
 setup command with `--orca-proof-original <original-id>`. Use the same hub

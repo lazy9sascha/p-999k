@@ -38,6 +38,7 @@ pub mod muse_mailbox;
 pub mod private_file;
 mod queue_progress;
 mod queue_read;
+pub use queue_read::{DotEventsSnapshot, PeerActivityReport, PeerQueueSnapshot};
 #[path = "receiver/receiver_api.rs"]
 pub mod receiver_api;
 #[path = "receiver/receiver_client.rs"]

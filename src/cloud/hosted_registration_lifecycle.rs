@@ -55,7 +55,7 @@ impl Operator {
         id: Uuid,
         resources: &CloudflareResources,
     ) -> io::Result<()> {
-        self.persist_route_resources(id, resources, None)
+        self.persist_route_resources(id, resources, None).map(drop)
     }
 
     pub(super) fn persist_route_resources(
@@ -63,7 +63,7 @@ impl Operator {
         id: Uuid,
         resources: &CloudflareResources,
         ready_snapshot: Option<&[u8]>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<u8>> {
         let data = serde_json::to_vec(&BoundResources {
             account_id: self.account_id.clone(),
             zone_id: self.zone_id.clone(),
@@ -71,14 +71,14 @@ impl Operator {
         })
         .map_err(|_| unavailable())?;
         if let Some(previous) = ready_snapshot {
-            return self
-                .record(|registry| registry.update_ready_resources(id, previous, &data))
-                .map_err(|_| unavailable());
+            self.record(|registry| registry.update_ready_resources(id, previous, &data))
+                .map_err(|_| unavailable())?;
+        } else {
+            let now = epoch_seconds().map_err(|_| unavailable())?;
+            self.record(|registry| registry.save_resources(id, &data, now))
+                .map_err(|_| unavailable())?;
         }
-        let now = epoch_seconds().map_err(|_| unavailable())?;
-        self.record(|registry| registry.save_resources(id, &data, now))
-            .map(|_| ())
-            .map_err(|_| unavailable())
+        Ok(data)
     }
 
     pub(super) fn check_finish_lifecycle(&self, id: Uuid) -> io::Result<()> {
@@ -144,6 +144,7 @@ impl Operator {
             .map_err(io::Error::other)?;
         resources.dot_access_app = Some(app_id.to_owned());
         self.persist_route_resources(id, &resources, Some(snapshot))
+            .map(drop)
     }
 
     pub(super) async fn revoke_installation(&self, id: Uuid) -> io::Result<()> {

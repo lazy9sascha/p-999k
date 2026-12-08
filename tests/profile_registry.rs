@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -183,6 +183,8 @@ impl Hub {
     }
 
     fn launch(port: u16, command: &mut Command) -> (Self, Value) {
+        let mut diagnostics = tempfile::tempfile().unwrap();
+        command.stderr(diagnostics.try_clone().unwrap());
         let mut hub = Self {
             child: command.spawn().unwrap(),
             port,
@@ -193,12 +195,8 @@ impl Hub {
             .unwrap();
         if line.is_empty() {
             let mut diagnostic = String::new();
-            hub.child
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_string(&mut diagnostic)
-                .unwrap();
+            diagnostics.rewind().unwrap();
+            diagnostics.read_to_string(&mut diagnostic).unwrap();
             panic!("synthetic hub failed: {diagnostic}");
         }
         let ready = serde_json::from_str(&line).unwrap();
@@ -219,6 +217,75 @@ impl Hub {
             hdr.split_whitespace().nth(1).unwrap().parse().unwrap(),
             serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.into())),
         )
+    }
+}
+
+#[test]
+fn managed_restart_serves_cue_while_muse_policy_is_broken() {
+    let fixture = Fixture::new();
+    let home = fixture.home.path();
+    let registrations = home.join(REG);
+    let mut peers: Value = serde_json::from_slice(&fs::read(&registrations).unwrap()).unwrap();
+    peers["cue"] = json!({"mailbox":"cue","revoked":false});
+    private(&registrations, &peers);
+    let cue_policy = home.join("cue-policy.json");
+    let cue_digest: String = Sha256::digest(b"test-cue")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    private(
+        &cue_policy,
+        &json!({"principals":[{
+            "id":"cue","token_sha256":cue_digest,"operations":["read","wait","reply"],
+            "send_to":[],"mailboxes":["cue"],"revoked":false
+        }]}),
+    );
+    let dir = home.join(".pigeonmq-lifecycle");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let row = |route: &str, policy: &Path| {
+        json!({
+            "phase":"active","source":{"route":route,"policy":policy},"policy":policy
+        })
+    };
+    let port = Hub::available_port();
+    private(
+        &dir.join("profiles.json"),
+        &json!({
+            "port":port, "registration":registrations, "profiles":{
+                "muse":row("/muse/mcp", &fixture.muse_policy), "cue":row("/cue/mcp", &cue_policy)
+            }
+        }),
+    );
+    let restart = || {
+        let mut command = Command::new(BIN);
+        command
+            .env_clear()
+            .args(["serve-managed", "--home"])
+            .arg(home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        Hub::launch(port, &mut command)
+    };
+    let tools = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    let original = fs::read(&fixture.muse_policy).unwrap();
+    for broken in [false, true, false] {
+        fs::write(
+            &fixture.muse_policy,
+            if broken { b"{".as_slice() } else { &original },
+        )
+        .unwrap();
+        let (hub, ready) = restart();
+        assert_eq!(ready["muse_enabled"], !broken);
+        assert_eq!(ready["cue_enabled"], true);
+        assert!(hub.request("/cue/mcp", "test-cue", &tools).1["result"]["tools"].is_array());
+        let muse = hub.request("/muse/mcp", "test-muse", &tools);
+        assert_eq!(muse.1["result"]["tools"].is_array(), !broken);
+        if broken {
+            assert!(muse.0 >= 400 || muse.1.get("error").is_some());
+        }
+        let (status, reply) = hub.request("/cue/mcp", "test-muse", &tools);
+        assert!(status >= 400 || reply.get("error").is_some());
     }
 }
 

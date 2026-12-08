@@ -21,7 +21,7 @@ mod hosted_origin;
 use hosted_cloudflare::lifecycle::SavedCloudflareInstallation;
 use hosted_cloudflare::{CloudflareProvisioner, CloudflareResources, valid_public_mcp_path};
 use hosted_email::{SmtpMailer, SmtpSettings};
-use hosted_origin::UnixOrigin;
+use hosted_origin::{HostedDotOauth, UnixOrigin};
 use hosted_registration_http::{
     RegistrationHttpError as HttpError, RegistrationResponse, RequestKind, approval_blocked,
     approval_result, json_response, login_form, otp_form, parse_request,
@@ -115,6 +115,7 @@ struct Config {
     #[serde(default)]
     mcp_paths: Vec<String>,
     selectable_mcp_paths: Option<Vec<String>>,
+    dot_oauth: Option<serde_json::Value>,
 }
 
 impl Config {
@@ -154,6 +155,7 @@ struct Operator {
     hub_port: u16,
     mcp_paths: Vec<String>,
     selectable_mcp_paths: Vec<String>,
+    dot_oauth: Option<serde_json::Value>,
     registry: Mutex<Registry>,
     home: PathBuf,
     account_id: String,
@@ -276,6 +278,7 @@ impl Operator {
             hub_port: config.hub_port,
             mcp_paths,
             selectable_mcp_paths,
+            dot_oauth: config.dot_oauth,
             registry: Mutex::new(
                 Registry::open(&home.join("enrollments.sqlite3")).map_err(|_| unavailable())?,
             ),
@@ -322,6 +325,126 @@ impl Operator {
         true
     }
 
+    fn validate_route_request(
+        &self,
+        resources: &CloudflareResources,
+        has_saved_resources: bool,
+        requested: Option<&[String]>,
+    ) -> Result<(), HttpError> {
+        let Some(requested) = requested else {
+            if resources.selected_routes.is_some() {
+                return Err(HttpError::InvalidRequest);
+            }
+            return Ok(());
+        };
+        if has_saved_resources && resources.selected_routes.is_none() {
+            return Err(HttpError::InvalidRequest);
+        }
+        let selected = resources.selected_routes.as_deref().unwrap_or_default();
+        if selected
+            .iter()
+            .chain(&resources.pending_routes)
+            .chain(&resources.withdrawn_pending_routes)
+            .any(|path| !valid_public_mcp_path(path))
+        {
+            return Err(HttpError::TemporarilyUnavailable);
+        }
+        // Older clients repeat their saved routes. Accept a withdrawn route in
+        // that history only when the request also selects a permitted route.
+        let selecting_permitted = requested
+            .iter()
+            .any(|p| self.selectable_mcp_paths.contains(p));
+        let known = |path: &String| {
+            selected.contains(path)
+                || resources.pending_routes.contains(path)
+                || resources.withdrawn_pending_routes.contains(path)
+        };
+        if let [path] = requested
+            && !selecting_permitted
+            && known(path)
+        {
+            return Err(HttpError::RouteWithdrawn);
+        }
+        let withdrawn_count = selected
+            .iter()
+            .chain(&resources.pending_routes)
+            .chain(&resources.withdrawn_pending_routes)
+            .filter(|p| !self.selectable_mcp_paths.contains(p))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if requested.len() > self.selectable_mcp_paths.len() + withdrawn_count
+            || requested.iter().any(|p| {
+                !self.selectable_mcp_paths.contains(p) && !(selecting_permitted && known(p))
+            })
+        {
+            return Err(HttpError::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    fn selectable_routes(
+        &self,
+        resources: &CloudflareResources,
+        requested: &[String],
+        published: &[String],
+    ) -> (Vec<String>, Vec<String>, bool) {
+        let previous = resources.selected_routes.as_deref().unwrap_or_default();
+        let pending = &resources.pending_routes;
+        let request = requested.iter().cloned().collect();
+        let live = |path: &String| {
+            published.contains(path) && !resources.withdrawn_pending_routes.contains(path)
+        };
+        let targets = |path: &String| {
+            if !requested.contains(path) || requested.len() == 1 {
+                return requested.contains(path);
+            }
+            if pending.contains(path) {
+                return resources.pending_requests.get(path) == Some(&request)
+                    && (!live(path) || path == "/dot/mcp");
+            }
+            !previous.contains(path) && !resources.withdrawn_pending_routes.contains(path)
+        };
+        let withdrawn_pending = |path: &String| {
+            !self.selectable_mcp_paths.contains(path) && pending.contains(path) && !live(path)
+        };
+        let mut selected: Vec<_> = previous
+            .iter()
+            .filter(|path| !withdrawn_pending(path))
+            .cloned()
+            .collect();
+        for path in pending {
+            if !selected.contains(path)
+                && !withdrawn_pending(path)
+                && (live(path) || requested.contains(path))
+            {
+                selected.push(path.clone());
+            }
+        }
+        for path in requested {
+            if !selected.contains(path)
+                && !withdrawn_pending(path)
+                && (!resources.withdrawn_pending_routes.contains(path)
+                    || targets(path)
+                    || live(path))
+            {
+                selected.push(path.clone());
+            }
+        }
+        let mut active: Vec<_> = selected
+            .iter()
+            .filter(|path| {
+                self.selectable_mcp_paths.contains(path) && (targets(path) || live(path))
+            })
+            .cloned()
+            .collect();
+        let dot = String::from("/dot/mcp");
+        let dot_allowed = self.selectable_mcp_paths.contains(&dot);
+        if dot_allowed && live(&dot) && !active.contains(&dot) {
+            active.push(dot.clone());
+        }
+        (selected, active, dot_allowed && targets(&dot))
+    }
+
     #[cfg(test)]
     async fn finish(&self, id: Uuid, proof: String) -> Result<RegistrationResponse, HttpError> {
         self.finish_at(id, proof, None, None).await
@@ -352,59 +475,184 @@ impl Operator {
         let mut resources = self
             .bound_resources(record.resources.as_deref())
             .map_err(|_| HttpError::TemporarilyUnavailable)?;
-        let paths = match routes {
-            Some(requested) => {
-                if requested.len() > self.selectable_mcp_paths.len()
-                    || requested
-                        .iter()
-                        .any(|path| !self.selectable_mcp_paths.contains(path))
-                    || (resources.selected_routes.is_none() && record.resources.is_some())
-                {
-                    return Err(HttpError::InvalidRequest);
-                }
-                let mut selected = resources.selected_routes.take().unwrap_or_default();
-                if selected
-                    .iter()
-                    .any(|path| !self.selectable_mcp_paths.contains(path))
-                {
-                    return Err(HttpError::TemporarilyUnavailable);
-                }
-                for path in requested {
-                    if !selected.contains(&path) {
-                        selected.push(path);
+        resources.recover_legacy_pending_requests();
+        let requested = routes.as_deref();
+        let validation =
+            self.validate_route_request(&resources, record.resources.is_some(), requested);
+        if matches!(validation, Err(HttpError::RouteWithdrawn)) {
+            self.record(|reg| reg.bind_origin(id, &proof, now, unix.as_ref()))?;
+            let mut cancelled = resources.clone();
+            for path in &resources.pending_routes {
+                if !self.selectable_mcp_paths.contains(path) {
+                    cancelled.withdrawn_pending_routes.insert(path.clone());
+                    cancelled.pending_requests.remove(path);
+                    if let Some(selected) = &mut cancelled.selected_routes {
+                        selected.retain(|saved| saved != path);
                     }
                 }
-                resources.selected_routes = Some(selected.clone());
-                selected
             }
-            None if resources.selected_routes.is_some() => return Err(HttpError::InvalidRequest),
-            None => self.mcp_paths.clone(),
-        };
-        self.record(|reg| reg.bind_origin(id, &proof, now, unix.as_ref()))?;
-        if resources.selected_routes.is_some() {
-            self.persist_route_resources(
-                id,
-                &resources,
-                record
+            cancelled
+                .pending_routes
+                .retain(|path| self.selectable_mcp_paths.contains(path));
+            if !self
+                .selectable_mcp_paths
+                .iter()
+                .any(|path| path == "/dot/mcp")
+            {
+                cancelled.pending_dot_oauth = None;
+            }
+            if cancelled != resources {
+                let snapshot = record
                     .resources
                     .as_deref()
-                    .filter(|_| record.state == EnrollmentState::Ready),
-            )
-            .map_err(|_| HttpError::TemporarilyUnavailable)?;
+                    .filter(|_| record.state == EnrollmentState::Ready);
+                self.persist_route_resources(id, &cancelled, snapshot)
+                    .map_err(|_| HttpError::TemporarilyUnavailable)?;
+            }
         }
+        validation?;
+        let dot = String::from("/dot/mcp");
+        let requests_dot =
+            requested.is_some_and(|p| p.contains(&dot)) && self.selectable_mcp_paths.contains(&dot);
+        self.record(|reg| reg.bind_origin(id, &proof, now, unix.as_ref()))?;
+        let hostname = self.hostname(id);
+        let saved_port = resources.hub_port;
+        let mut port = saved_port.unwrap_or(self.hub_port);
+        if port == 0 {
+            return Err(HttpError::TemporarilyUnavailable);
+        }
+        let published = if record.state == EnrollmentState::Ready
+            && (requested.is_some() || saved_port.is_none())
+        {
+            let (live_port, published) = self
+                .cloudflare
+                .published_routes(
+                    &resources,
+                    &hostname,
+                    port,
+                    unix.as_ref(),
+                    requested.unwrap_or(&self.mcp_paths),
+                )
+                .await
+                .map_err(|_| HttpError::TemporarilyUnavailable)?;
+            port = live_port;
+            published
+        } else {
+            Vec::new()
+        };
+        let (selected, mut paths, requires_dot) = if let Some(requested) = requested {
+            let (selected, paths, requires_dot) =
+                self.selectable_routes(&resources, requested, &published);
+            (Some(selected), paths, requires_dot)
+        } else {
+            (None, self.mcp_paths.clone(), false)
+        };
+        // Pending cumulative targets already matched their original unordered request.
+        // A singleton is explicit setup and always checks the current Dot binding.
+        let replay_dot = requires_dot
+            && requested.is_some_and(|paths| paths.len() > 1)
+            && resources.pending_routes.contains(&dot)
+            && published.contains(&dot)
+            && resources.pending_dot_oauth.is_some();
+        let legacy_dot_only =
+            unix.is_some() && requested.is_none() && self.mcp_paths == ["/dot/mcp"];
+        let mut dot_oauth = if replay_dot {
+            resources.pending_dot_oauth.clone()
+        } else if requires_dot || legacy_dot_only {
+            self.dot_oauth
+                .clone()
+                .and_then(|value| serde_json::from_value::<HostedDotOauth>(value).ok())
+                .filter(HostedDotOauth::valid)
+        } else if requests_dot && !resources.pending_routes.contains(&dot) {
+            resources.verified_dot_oauth.clone()
+        } else {
+            None
+        };
+        if requires_dot && dot_oauth.is_none() {
+            return Err(HttpError::TemporarilyUnavailable);
+        }
+        if ((requires_dot && !replay_dot) || requested.is_none())
+            && let Some(app) = &resources.dot_access_app
+        {
+            self.cloudflare
+                .require_dot_access(&hostname, app)
+                .await
+                .map_err(|_| HttpError::TemporarilyUnavailable)?;
+            if !paths.contains(&dot) {
+                paths.push(dot.clone());
+            }
+        }
+        if !paths.contains(&dot) {
+            dot_oauth = None;
+        }
+        resources.hub_port = Some(port);
+        // Save the selectable mode and provider IDs during allocation. A failed
+        // provisioning attempt must not admit its proposed routes on a retry.
+        if selected.is_some() && record.resources.is_none() {
+            resources.selected_routes = Some(Vec::new());
+            self.persist_resources(id, &resources)
+                .map_err(|_| HttpError::TemporarilyUnavailable)?;
+        }
+        let mut ready_snapshot = record
+            .resources
+            .filter(|_| record.state == EnrollmentState::Ready);
+        let ready_request = requested
+            .filter(|_| ready_snapshot.is_some())
+            .map(|paths| (paths, dot_oauth.as_ref().filter(|_| requires_dot)));
         let provisioned = self
             .cloudflare
             .provision_at(
                 id,
-                &self.hostname(id),
-                self.hub_port,
+                &hostname,
+                port,
                 unix.as_ref(),
                 &paths,
+                ready_request,
                 &mut resources,
-                |resources| self.persist_resources(id, resources),
+                |resources| {
+                    let saved =
+                        self.persist_route_resources(id, resources, ready_snapshot.as_deref())?;
+                    if ready_snapshot.is_some() {
+                        ready_snapshot = Some(saved);
+                    }
+                    Ok(())
+                },
             )
             .await
             .map_err(|_| HttpError::TemporarilyUnavailable)?;
+        let binding_changed = requires_dot && resources.verified_dot_oauth != dot_oauth;
+        if binding_changed
+            || resources.pending_dot_oauth.is_some()
+            || !resources.withdrawn_pending_routes.is_empty()
+            || !resources.pending_routes.is_empty()
+            || resources.selected_routes != selected
+            || saved_port != resources.hub_port
+        {
+            if binding_changed {
+                resources.verified_dot_oauth = dot_oauth.clone();
+            }
+            if requires_dot || !self.selectable_mcp_paths.contains(&dot) {
+                resources.pending_dot_oauth = None;
+            }
+            for path in &resources.pending_routes {
+                if !self.selectable_mcp_paths.contains(path) && !published.contains(path) {
+                    resources.withdrawn_pending_routes.insert(path.clone());
+                }
+            }
+            resources
+                .withdrawn_pending_routes
+                .retain(|path| !paths.contains(path));
+            resources.pending_routes.retain(|path| {
+                self.selectable_mcp_paths.contains(path)
+                    && (!paths.contains(path) || (path == &dot && !requires_dot))
+            });
+            resources
+                .pending_requests
+                .retain(|path, _| resources.pending_routes.contains(path));
+            resources.selected_routes = selected;
+            self.persist_route_resources(id, &resources, ready_snapshot.as_deref())
+                .map_err(|_| HttpError::TemporarilyUnavailable)?;
+        }
         let now = epoch_seconds()?;
         self.record(|reg| reg.mark_ready(id, now, self.notice_to.is_some()))?;
         let public_url = provisioned.origin.clone();
@@ -412,11 +660,26 @@ impl Operator {
             "state": "ready", "public_url": public_url,
             "connector_token": provisioned.into_connector_token()
         });
+        // An implicit tracked Dot route does not enroll the client in Dot.
+        let enrollment_paths = resources
+            .selected_routes
+            .as_ref()
+            .unwrap_or(&self.mcp_paths);
+        paths.retain(|p| enrollment_paths.contains(p));
+        if let Some(selected) = &resources.selected_routes {
+            let inactive: Vec<_> = selected.iter().filter(|p| !paths.contains(p)).collect();
+            if !inactive.is_empty() {
+                response["inactive_routes"] = json!(inactive);
+            }
+        }
         if let Some(unix) = unix {
             response["origin"] = json!({
                 "kind": "unix_v1", "nonce": unix.nonce(),
-                "hub_port": self.hub_port, "mcp_paths": paths,
+                "hub_port": port, "mcp_paths": paths,
             });
+        }
+        if let Some(binding) = dot_oauth {
+            response["dot_oauth"] = json!(binding);
         }
         Ok(json_response(StatusCode::OK, response))
     }
@@ -692,6 +955,57 @@ mod tests {
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
     use serde_json::Value;
+
+    #[test]
+    fn cumulative_retry_recovers_pending_routes_without_enabling_a_sibling() {
+        let (_home, mut operator) = fixture();
+        let paths = |values: &[&str]| values.iter().map(|p| String::from(*p)).collect::<Vec<_>>();
+        let cue = ["/cue/mcp"];
+        let all = ["/cue/mcp", "/dot/mcp", "/muse/mcp"];
+        operator.selectable_mcp_paths = paths(&all);
+        let mut resources = CloudflareResources {
+            selected_routes: Some(paths(&cue)),
+            pending_routes: paths(&["/dot/mcp"]),
+            ..CloudflareResources::default()
+        };
+
+        resources.recover_legacy_pending_requests();
+        // A dropped, unapplied PUT is still retryable by the same cumulative client.
+        let retry = paths(&all[..2]);
+        let (selected, active, verify_dot) =
+            operator.selectable_routes(&resources, &retry, &paths(&cue));
+        assert_eq!(selected, retry);
+        assert_eq!(active, retry);
+        assert!(verify_dot);
+
+        // A different peer action observes a pending Dot without rotating its binding.
+        let (selected, active, verify_dot) =
+            operator.selectable_routes(&resources, &paths(&all), &retry);
+        assert_eq!(selected, all);
+        assert_eq!(active, all);
+        assert!(!verify_dot);
+
+        // If Dot was absent, identical cumulative requests must leave it absent.
+        let (selected, active, verify_dot) =
+            operator.selectable_routes(&resources, &paths(&all), &paths(&cue));
+        assert_eq!(selected, all);
+        assert_eq!(active, ["/cue/mcp", "/muse/mcp"]);
+        assert!(!verify_dot);
+        let (recalled, published, _) = {
+            operator.selectable_mcp_paths.retain(|p| p != "/dot/mcp");
+            operator.selectable_routes(&resources, &paths(&["/muse/mcp"]), &retry)
+        };
+        assert_eq!(recalled, selected);
+        assert_eq!(published, active);
+        operator.selectable_mcp_paths = paths(&all);
+        resources.selected_routes = Some(recalled);
+        resources.pending_routes.clear();
+        let (selected_again, active_again, verify_dot) =
+            operator.selectable_routes(&resources, &paths(&all), &active);
+        assert_eq!(selected_again, selected);
+        assert_eq!(active_again, active);
+        assert!(!verify_dot);
+    }
 
     pub(crate) fn fixture() -> (tempfile::TempDir, Operator) {
         let home = tempfile::tempdir().unwrap();
