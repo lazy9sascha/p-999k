@@ -1365,6 +1365,10 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
         (&all, &all, false, None),
         (&all, &all, false, Some(200)),
         (&all, &all, false, Some(200)),
+        // An old journal still needs verification after a sibling succeeds.
+        (&all, &all, false, Some(200)),
+        (&all, &all, false, None),
+        (&all, &all, true, Some(200)),
     ] {
         let live = configure_unix(nonce, before);
         steps.push(Step::result("GET", live.path, live.payload.unwrap()));
@@ -1489,5 +1493,45 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             );
         }
     }
+    let mut reopened = crate::Operator::from_home(home.path()).unwrap();
+    reopened.cloudflare.api = provider.api.clone();
+    reopened.cloudflare.authorization = provider.authorization.clone();
+    reopened.selectable_mcp_paths = [cue, dot, muse, grok, instinct].map(str::to_string).into();
+    reopened.dot_oauth = None;
+    let before = reopened
+        .record(|r| r.lifecycle(id))
+        .unwrap()
+        .resources
+        .unwrap();
+    let mut legacy = reopened.bound_resources(Some(&before)).unwrap();
+    assert!(legacy.verified_dot_oauth.is_some() && legacy.pending_dot_oauth.is_none());
+    legacy.pending_routes.push(dot.into());
+    legacy
+        .pending_requests
+        .insert(dot.into(), [cue.into(), dot.into()].into());
+    reopened
+        .persist_route_resources(id, &legacy, Some(&before))
+        .unwrap();
+    let finish = async |operator: &crate::Operator, routes: &[&str]| {
+        crate::tests::call(
+            operator,
+            Method::POST,
+            &format!("/v1/enrollments/{id}/finish-unix"),
+            &proof,
+            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":routes})),
+        )
+        .await
+    };
+    assert_eq!(finish(&reopened, &[muse]).await.0, StatusCode::OK);
+    assert_eq!(
+        finish(&reopened, &[cue, dot]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let current =
+        json!({"issuer":"https://replacement.cloudflareaccess.com","audience":"b".repeat(64)});
+    reopened.dot_oauth = Some(current.clone());
+    let (status, response) = finish(&reopened, &[cue, dot]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["dot_oauth"], current);
     server.await.unwrap();
 }

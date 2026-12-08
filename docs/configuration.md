@@ -76,7 +76,7 @@ If an existing installation loses the response to a tunnel update, you can conti
 
 Removing a peer from the operator's allowlist withdraws its routes on the next successful setup for each installation. To restore the peer, allow it again and run setup for that peer. Selecting another peer leaves it withdrawn.
 
-Mac clients from 0.3.8 through 0.3.10 send their entire saved selection on every setup. If a pending Dot route stays inactive while Muse succeeds at the registrar, these clients reject the partial result and keep sending all three routes. Upgrade the Mac client, keep the existing hub home, and run setup for Muse again. Run hosted Dot setup separately when Dot is allowed. The registrar preserves the last verified binding for active Dot when a cumulative client repeats its selection.
+Mac clients from 0.3.8 through 0.3.10 send their entire saved selection on every setup. If a pending Dot route stays inactive while Muse succeeds at the registrar, these clients reject the partial result and keep sending all three routes. Upgrade the Mac client, keep the existing hub home, and run setup for Muse again. Run hosted Dot setup separately when Dot is allowed. For a completed Dot enrollment, a cumulative retry returns the last verified binding. If an older registrar recorded a pending Dot request without its binding, repeating that request checks the current binding again. Other peers can finish setup while Dot is pending.
 
 An explicit hosted Dot setup with `--orca-reserve-address` checks the registration provider again, even when the Mac has a cached binding. If the operator has withdrawn Dot, restore it to the allowlist before repeating setup. `hosted-status` reports the address reservation. Check each peer's connection separately.
 

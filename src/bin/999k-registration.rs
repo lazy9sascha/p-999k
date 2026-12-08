@@ -400,10 +400,7 @@ impl Operator {
             }
             if pending.contains(path) {
                 return resources.pending_requests.get(path) == Some(&request)
-                    && (!live(path)
-                        || (path == "/dot/mcp"
-                            && (resources.pending_dot_oauth.is_some()
-                                || resources.verified_dot_oauth.is_none())));
+                    && (!live(path) || path == "/dot/mcp");
             }
             !previous.contains(path) && !resources.withdrawn_pending_routes.contains(path)
         };
@@ -566,7 +563,7 @@ impl Operator {
                 .clone()
                 .and_then(|value| serde_json::from_value::<HostedDotOauth>(value).ok())
                 .filter(HostedDotOauth::valid)
-        } else if requests_dot {
+        } else if requests_dot && !resources.pending_routes.contains(&dot) {
             resources.verified_dot_oauth.clone()
         } else {
             None
@@ -637,8 +634,6 @@ impl Operator {
             if requires_dot || !self.selectable_mcp_paths.contains(&dot) {
                 resources.pending_dot_oauth = None;
             }
-            let uncommitted_dot =
-                resources.pending_dot_oauth.is_some() || resources.verified_dot_oauth.is_none();
             for path in &resources.pending_routes {
                 if !self.selectable_mcp_paths.contains(path) && !published.contains(path) {
                     resources.withdrawn_pending_routes.insert(path.clone());
@@ -649,7 +644,7 @@ impl Operator {
                 .retain(|path| !paths.contains(path));
             resources.pending_routes.retain(|path| {
                 self.selectable_mcp_paths.contains(path)
-                    && (!paths.contains(path) || (path == &dot && uncommitted_dot && !requires_dot))
+                    && (!paths.contains(path) || (path == &dot && !requires_dot))
             });
             resources
                 .pending_requests

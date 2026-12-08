@@ -544,8 +544,7 @@ impl CloudflareProvisioner {
                 }
             }
             if let Some(binding) = dot_oauth
-                && (next.verified_dot_oauth.as_ref() != Some(binding)
-                    || next.pending_dot_oauth.is_some())
+                && next.pending_routes.iter().any(|path| path == "/dot/mcp")
             {
                 next.pending_dot_oauth = Some(binding.clone());
             }
