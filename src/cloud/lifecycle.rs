@@ -881,14 +881,20 @@ fn change(
         if stdio_changed && !phase_changed {
             write_json(&dir.join(STATE), &next)?;
         }
-        let routes = active_routes(&next);
-        if !routes.is_empty() {
+        if next.profiles.values().any(|p| p.phase == Phase::Active) {
+            // On retirement prove the remaining hub's ownership without probing another peer.
+            let routes = if next.profiles[name].phase == Phase::Active {
+                std::slice::from_ref(&next.profiles[name].source.route)
+            } else {
+                &[]
+            };
             if !hub.loaded || phase_changed || stdio_changed {
                 hub.start(jobs)?;
             }
-            jobs.service.hub_ready(&hub.path, next.port, &routes)?;
+            jobs.service
+                .hub_ready(&hub.path, next.port, routes, false)?;
             if next.local_stdio {
-                jobs.service.stdio_ready(&hub.path, home, &routes)?;
+                jobs.service.stdio_ready(&hub.path, home, routes)?;
             }
         }
         Ok::<_, io::Error>(())
@@ -909,10 +915,11 @@ fn change(
             {
                 private_file::replace_private(&current.registration, registration_before)?;
             }
-            if hub.loaded && !active_routes(current).is_empty() {
+            let restored_routes = active_routes(current);
+            if hub.loaded && !restored_routes.is_empty() {
                 hub.start(jobs)?;
                 jobs.service
-                    .hub_ready(&hub.path, current.port, &active_routes(current))?;
+                    .hub_ready(&hub.path, current.port, &restored_routes, true)?;
             } else if !hub.exists && verify_plist(jobs.directory, hub.label, &hub.args)?.is_some() {
                 fs::remove_file(&hub.path)?;
                 File::open(jobs.directory)?.sync_all()?;
@@ -973,8 +980,10 @@ fn change(
     Ok(())
 }
 
-pub(crate) fn schedule_hosted_unix(home: &Path) -> io::Result<bool> {
-    schedule_hosted_unix_with_reload(home, false)
+const DOT_RELOAD_PENDING: &str = "dot-reload-pending";
+
+pub(super) fn mark_dot_reload(home: &Path) -> io::Result<()> {
+    write_json(&home.join(DIRECTORY).join(DOT_RELOAD_PENDING), &true)
 }
 
 pub(crate) const HOSTED_DOT_BEARER: &str = "pigeonmq-cloud-dot-token";
@@ -1033,6 +1042,7 @@ pub(crate) fn configure_hosted_dot(
                     true,
                     profile.generation.as_deref(),
                 )?;
+                mark_dot_reload(home)?;
                 write_json(&profile.policy, &policy)?;
             } else {
                 eprintln!("Install 999k-dot-resolve to enable Dot Events.");
@@ -1042,7 +1052,7 @@ pub(crate) fn configure_hosted_dot(
     })
 }
 
-pub(crate) fn schedule_hosted_unix_with_reload(home: &Path, reload: bool) -> io::Result<bool> {
+pub(crate) fn schedule_hosted_unix(home: &Path, selected_route: Option<&str>) -> io::Result<bool> {
     let dir = home.join(DIRECTORY);
     if absent(&dir)? {
         return Ok(false);
@@ -1071,14 +1081,14 @@ pub(crate) fn schedule_hosted_unix_with_reload(home: &Path, reload: bool) -> io:
         executable: &executable,
         installation: Some(&installation),
     };
-    schedule_hosted_with(&jobs, home, &cloudflared, reload)
+    schedule_hosted_with(&jobs, home, &cloudflared, selected_route)
 }
 
 fn schedule_hosted_with(
     jobs: &Jobs<'_>,
     home: &Path,
     cloudflared: &Path,
-    reload: bool,
+    selected_route: Option<&str>,
 ) -> io::Result<bool> {
     let dir = private_dir(&home.join(DIRECTORY))?;
     let _guard = lock(&dir)?;
@@ -1088,7 +1098,10 @@ fn schedule_hosted_with(
     else {
         return Ok(false);
     };
-    if !scope_matches(&state, &scope) {
+    if !scope_matches(&state, &scope)
+        || selected_route
+            .is_some_and(|selected| !scope.mcp_paths.iter().any(|path| path == selected))
+    {
         return Ok(false);
     }
     let owner = HostedOwner {
@@ -1119,8 +1132,11 @@ fn schedule_hosted_with(
             Path::new(&socket),
             scope.hub_port,
             &scope.mcp_paths,
+            selected_route,
         )
     };
+    let pending = dir.join(DOT_RELOAD_PENDING);
+    let reload = !absent(&pending)?;
     if !hub.loaded {
         hub.start(jobs)?;
         readiness()?;
@@ -1128,6 +1144,9 @@ fn schedule_hosted_with(
         jobs.service.bootout(HUB_LABEL)?;
         hub.start(jobs)?;
         readiness()?;
+    }
+    if reload {
+        fs::remove_file(pending)?;
     }
     if !hosted.loaded {
         hosted.start(jobs)?;
@@ -1170,7 +1189,7 @@ pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     let origin = scope.origin().map_err(io::Error::other)?;
     let socket = crate::hosted_origin_local::attest_system_path(&origin, id)?;
     jobs.service
-        .hosted_ready(&hub.path, &socket, scope.hub_port, &scope.mcp_paths)?;
+        .hosted_ready(&hub.path, &socket, scope.hub_port, &scope.mcp_paths, None)?;
     // An in-progress retirement still owns this lock. Do not start within it.
     let _owner = lock(&dir)?;
     if read_hosted_owner(&home)?.as_ref() != Some(&owner)
@@ -1191,7 +1210,7 @@ pub(crate) fn serve_hosted_connector(_: &Path) -> io::Result<()> {
 }
 
 pub(crate) struct ManagedDiagnostics {
-    pub(crate) hub_ready: bool,
+    pub(crate) disabled_routes: Option<Vec<String>>,
     pub(crate) stdio_required: bool,
     pub(crate) tunnel: Value,
 }
@@ -1207,9 +1226,9 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
     }
     let state: Registry = read_json(&path)?;
     let routes = active_routes(&state);
-    let hub_ready = (|| -> io::Result<bool> {
+    let disabled_routes = (|| -> io::Result<Vec<String>> {
         if routes.is_empty() {
-            return Ok(false);
+            return Err(error("managed hub is inactive"));
         }
         let (directory, executable, installation) = system_jobs()?;
         let jobs = Jobs {
@@ -1220,12 +1239,11 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         };
         let job = managed_hub_job(&jobs, home)?;
         if !job.loaded {
-            return Ok(false);
+            return Err(error("managed hub is inactive"));
         }
-        jobs.service.hub_ready(&job.path, state.port, &routes)?;
-        Ok(true)
+        jobs.service.hub_ready(&job.path, state.port, &routes, true)
     })()
-    .unwrap_or(false);
+    .ok();
     let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
         Some((_, scope, origin)) if scope_matches(&state, &scope) => {
             let paths: BTreeMap<_, _> = state
@@ -1249,7 +1267,7 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         },
     };
     Ok(Some(ManagedDiagnostics {
-        hub_ready,
+        disabled_routes,
         stdio_required: state.local_stdio && !routes.is_empty(),
         tunnel,
     }))

@@ -16,13 +16,13 @@ For a new installation, run the 999K CLI installer in an empty directory.
 (
 	set -e
 	curl -q --proto '=https' --proto-redir '=https' -fLsS -o install.sh \
-		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.10/install.sh
+		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.13/install.sh
 	sh ./install.sh
 	"$HOME/.local/bin/999k" --version
 )
 ```
 
-Check that the CLI prints `999k 0.3.10`. In Orca, open **Settings → Plugins**.
+Check that the CLI prints `999k 0.3.13`. In Orca, open **Settings → Plugins**.
 Turn on plugins if prompted. Search for **P-999K** by **lazy9sascha** in
 the Community catalog. Select **Review & install** or **Install**.
 Check the requested permissions, then select **Install & enable**.
@@ -33,7 +33,7 @@ The plugin uses them to find your workspace and run setup in a terminal.
 ### Upgrade an existing installation
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
-For the default installation, run the 0.3.10 installer from its download directory.
+For the default installation, run the 0.3.13 installer from its download directory.
 
 ```sh
 sh ./install.sh --upgrade
@@ -161,12 +161,20 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 
 1. In your Orca project chat, name the connected peer and give it the
    context it needs. Try "Ask Dot to find missing steps in this migration plan."
-2. Look for **Queued**. The hub stored your request. If the peer waits
-   for a prompt, open its existing app conversation and ask it to check
-   its P-999K mailbox.
+2. Look for **Queued**. The hub stored your request. If the peer uses a
+   poller, webhook, or email notification, let it pick up the request.
+   For a peer configured for manual pickup, ask it to check its P-999K
+   mailbox in its existing app conversation.
 3. Check the original project chat for the linked reply. If the first wait
-   ends before the answer arrives, the relay can check the same request
-   later. [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
+   ends, the request is still pending. Check the same request with the relay.
+   [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
+
+To find the peer from a project agent such as Codex, run `orca bot list`.
+Look for the bot whose description names the P-999K mailbox you want.
+For example, if the listed bot is GrokBot, the project agent can ask it with
+`orca orchestration send --to bot:GrokBot --type question --subject "Review" --body "<question>"`.
+The relay sends the question through its own P-999K connection. A sign-in
+prompt from the Dot connector applies to requests sent through Dot.
 
 You can consult more than one connected peer from the same chat. Try
 "Ask Muse to turn this plan into a rollout checklist. Ask GrokBot to

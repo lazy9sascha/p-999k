@@ -760,7 +760,13 @@ mod tests {
         })
         .to_string();
         assert!(bytes.len() as u64 > DELIVERY_STATE_LIMIT);
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         file.write_all(bytes.as_bytes()).unwrap();
         assert!(state_file(file.path(), RUNTIME_STATE_LIMIT).is_some());
         assert!(state_file(file.path(), DELIVERY_STATE_LIMIT).is_none());

@@ -141,6 +141,88 @@ impl CloudflareProvisioner {
         Ok(())
     }
 
+    /// Read the currently published rules. Remembered selections can include withdrawn routes.
+    pub(crate) async fn published_routes(
+        &self,
+        resources: &CloudflareResources,
+        hostname: &str,
+        port: u16,
+        unix: Option<&crate::hosted_origin::UnixOrigin>,
+        requested_paths: &[String],
+    ) -> Result<(u16, Vec<String>), ProvisionError> {
+        let ResourceState::Known(id) = &resources.tunnel else {
+            return Err(ProvisionError::Uncertain);
+        };
+        if Uuid::parse_str(id).is_err() {
+            return Err(ProvisionError::Conflict);
+        }
+        let path = format!(
+            "accounts/{}/cfd_tunnel/{id}/configurations",
+            self.account_id
+        );
+        let config: Envelope<serde_json::Value> =
+            Self::send(self.request(Method::GET, &path)?).await?;
+        let config = config
+            .result
+            .get("config")
+            .and_then(|v| v.as_object())
+            .ok_or(ProvisionError::Response)?;
+        for (key, value) in config {
+            match key.as_str() {
+                "ingress" => (),
+                "originRequest" if value == &json!({}) => (),
+                "warp-routing" if value == &json!({"enabled": false}) => (),
+                _ => return Err(ProvisionError::Conflict),
+            }
+        }
+        let live = config
+            .get("ingress")
+            .and_then(|v| v.as_array())
+            .ok_or(ProvisionError::Response)?;
+        let Some((fallback, rules)) = live.split_last() else {
+            return Err(ProvisionError::Conflict);
+        };
+        let live_port = match rules.first() {
+            None => port,
+            Some(first) => first
+                .pointer("/originRequest/httpHostHeader")
+                .and_then(|v| v.as_str())
+                .and_then(|header| header.strip_prefix("127.0.0.1:"))
+                .and_then(|port| port.parse::<u16>().ok())
+                .filter(|port| *port != 0 && resources.hub_port.is_none_or(|saved| saved == *port))
+                .ok_or(ProvisionError::Conflict)?,
+        };
+        let mut selected = resources.selected_routes.clone().unwrap_or_default();
+        selected.extend_from_slice(&resources.pending_routes);
+        selected.extend(resources.withdrawn_pending_routes.iter().cloned());
+        selected.extend_from_slice(requested_paths);
+        selected.push("/dot/mcp".into());
+        selected.sort();
+        selected.dedup();
+        if fallback != &json!({"service":"http_status:404"}) {
+            return Err(ProvisionError::Conflict);
+        }
+        let mut published = Vec::new();
+        let mut matched = 0;
+        for path in selected {
+            let mut family = ingress_rules(hostname, live_port, unix, &[&path]);
+            family.pop(); // Each per-peer family excludes the tunnel-wide fallback.
+            let present = family.iter().filter(|rule| rules.contains(rule)).count();
+            if present == 0 {
+                continue;
+            }
+            if present != family.len() {
+                return Err(ProvisionError::Conflict);
+            }
+            matched += present;
+            published.push(path);
+        }
+        if matched != rules.len() {
+            return Err(ProvisionError::Conflict);
+        }
+        Ok((live_port, published))
+    }
+
     async fn remove_dot_access(
         &self,
         saved: &SavedCloudflareInstallation<'_>,

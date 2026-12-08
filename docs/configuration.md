@@ -68,6 +68,20 @@ Use a Bearer token for a profile or API that already allows the operation.
 
 `999k-registration preflight --home <home>` checks the registration service home and its `settings.json` file. This read-only check prints a redacted report. For a valid `enrollments.sqlite3` database in rollback journal mode, the report includes total, active, pending, and revoked enrollment counts.
 
+For selectable hosted Dot setup, protect the installation hostnames and the Dot route with your Cloudflare Access application. Include `/dot/mcp` in `selectable_mcp_paths` and set `dot_oauth` in the registration service's private `settings.json` to that application's `issuer` and `audience`. Use the team's HTTPS origin and the application's 64-character hexadecimal audience. Use this shared setting only for installation routes protected by that application. The service checks and returns the binding when you select Dot. Older Unix installations with a fixed Dot-only route can also receive this binding. An installation protected by the shared app can have no per-installation Access app ID. Remove `/dot/mcp` from `selectable_mcp_paths` to withdraw that route on the next successful setup for each installation.
+
+Selecting a peer changes that peer's tunnel routes. For example, Cue setup preserves the current Dot route and its OAuth discovery route. It does not query the Dot Access app. Dot setup checks the Dot binding. The hub still checks the signed Cloudflare Access assertion on hosted Dot MCP calls.
+
+If an existing installation loses the response to a tunnel update, you can continue setting up another peer. The registrar reads the tunnel to see which changes took effect. Select the original peer again to apply a change that did not reach the tunnel.
+
+Removing a peer from the operator's allowlist withdraws its routes on the next successful setup for each installation. To restore the peer, allow it again and run setup for that peer. Selecting another peer leaves it withdrawn.
+
+Mac clients from 0.3.8 through 0.3.10 send their entire saved selection on every setup. If a pending Dot route stays inactive while Muse succeeds at the registrar, these clients reject the partial result and keep sending all three routes. Upgrade the Mac client, keep the existing hub home, and run setup for Muse again. Run hosted Dot setup separately when Dot is allowed. For a completed Dot enrollment, a cumulative retry returns the last verified binding. If an older registrar recorded a pending Dot request without its binding, repeating that request checks the current binding again. Other peers can finish setup while Dot is pending.
+
+An explicit hosted Dot setup with `--orca-reserve-address` checks the registration provider again, even when the Mac has a cached binding. If the operator has withdrawn Dot, restore it to the allowlist before repeating setup. `hosted-status` reports the address reservation. Check each peer's connection separately.
+
+Existing installations with published routes keep their bound loopback port when the operator changes the default. This applies to both selectable and fixed routes. If the registrar cannot read or recognize the existing configuration, it leaves it in place and returns a retryable error. Clients through 0.3.11 reject a response that withdraws a previously confirmed route. Upgrade the client to apply a withdrawal.
+
 Before creating a Cloudflare DNS record, the registration service checks the zone record count. If the count is unavailable or reaches the default limit of 200 (`DEFAULT_MAX_DNS_RECORDS`), the service refuses to create the record. It reuses a matching record it already owns, even at the limit.
 
 ## Orca setup commands
@@ -209,9 +223,10 @@ For hosted Dot OAuth, run
 with your own Access sign-in address. You can omit the flag if the private
 `cloudflare-access.json` already contains that email. The registration provider
 must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
-with mode 0600, adds the Dot URL to `orca-ingress.json`, and reloads the managed
-hub. Each hub checks its owner's email even when Macs share the same Access
-application. An existing Codex binding requires the same issuer and owner email
+with mode 0600 and adds the Dot URL to `orca-ingress.json`. The managed hub
+reloads when its Access or Events settings change. If setup stops partway
+through, repeat the same Dot command. Each hub checks its owner's email even
+when Macs share the same Access application. An existing Codex binding requires the same issuer and owner email
 and a distinct audience.
 
 Hosted Dot setup enables Events for `connectors.api.openai.com` when it finds
@@ -459,7 +474,7 @@ Keep `codex-local` separate from the Cloud mailbox `codex-cloud`.
 Give each local session its own receiver token and mailbox, such as `codex-local1` or `codex-local2`.
 Register each mailbox and grant its worker `receive` and `reply` for that mailbox. The workers share the hub's `/receiver` route.
 
-In Dot, call `p-999k_recipients` to list registered mailboxes. Choose the session's exact mailbox name and pass it as `recipient` to `p-999k_send`.
+In Dot, pass the session's exact mailbox name as `recipient` to `p-999k_send`. If you need the name, look it up with `p-999k_recipients`.
 A mailbox can appear in the list while its worker is offline.
 
 ### Configure the receiver

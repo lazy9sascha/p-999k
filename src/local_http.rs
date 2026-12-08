@@ -460,6 +460,17 @@ impl HubRoutes {
         Ok(())
     }
 
+    fn disable(&mut self, path: &str) {
+        if let Some(route) = self.0.get_mut(path) {
+            tracing::warn!(
+                route = path,
+                "mailbox configuration unavailable; disabling route"
+            );
+            route.handler = RouteHandler::Disabled;
+            route.access = None;
+        }
+    }
+
     fn mount_generic(&mut self, policy: PathBuf) -> io::Result<()> {
         let policy = Arc::new(policy);
         for &(path, limit) in GENERIC_ROUTES {
@@ -856,10 +867,12 @@ fn handle_hub_routes(
             {
                 return Err((404, "route_not_found"));
             }
-            state
-                .routes
-                .get(mcp)
-                .map(|route| pairing.map_or(route.body_limit, |_| crate::pairing::BODY_LIMIT))
+            state.routes.get(mcp).and_then(|route| {
+                if matches!(route.handler, RouteHandler::Disabled) {
+                    return Err((404, "profile_disabled"));
+                }
+                Ok(pairing.map_or(route.body_limit, |_| crate::pairing::BODY_LIMIT))
+            })
         },
         |input, body, peer_closed| {
             let hosted = hosted.map(|ingress| ingress.installation);
@@ -1048,6 +1061,135 @@ pub(crate) fn serve_managed_hosted_hub(
     )
 }
 
+#[derive(Default)]
+struct ProfileWorkers {
+    dot: Option<(String, Arc<radio999k::dot_profile::events::Runtime>)>,
+    codex: Option<(String, Arc<crate::codex_events::Runtime>)>,
+    grok: Option<(PathBuf, Option<PathBuf>, Option<BoundGeneration>)>,
+}
+
+impl ProfileWorkers {
+    fn prepare(
+        &mut self,
+        binding: &Binding,
+        db: &Path,
+        deadline: Option<Instant>,
+    ) -> io::Result<(RouteHandler, Option<BoundGeneration>)> {
+        let descriptor = binding.descriptor;
+        let generation = BoundGeneration::load(db, binding)?;
+        let handler = match descriptor.adapter {
+            Adapter::Muse => {
+                auth::validate_muse(&binding.policy).map_err(|(_, reason)| {
+                    auth::local_policy_error(reason, "invalid Muse policy")
+                })?;
+                if !muse_mailbox::is_prepared(db)
+                    .map_err(|_| io::Error::other("Muse storage unavailable"))?
+                {
+                    return Err(io::Error::other("Muse storage unprepared"));
+                }
+                RouteHandler::Muse(Arc::new(MuseState::new(
+                    db.to_owned(),
+                    binding.policy.clone(),
+                    deadline,
+                )))
+            }
+            Adapter::Dot => {
+                let events = radio999k::dot_profile::check_with_generation(
+                    db,
+                    &binding.policy,
+                    false,
+                    binding.generation.as_deref(),
+                )?
+                .map(Arc::new);
+                self.dot = events.clone().map(|events| (binding.route.clone(), events));
+                RouteHandler::Dot(radio999k::dot_profile::DotBackend::host_with_events(
+                    db.to_owned(),
+                    binding.policy.clone(),
+                    events,
+                ))
+            }
+            Adapter::Grok => {
+                if !check_grok(db, &binding.policy)? {
+                    return Err(io::Error::other("Grok storage unprepared"));
+                }
+                self.grok = Some((
+                    binding.policy.clone(),
+                    binding.wake_files_dir.clone(),
+                    generation.clone(),
+                ));
+                RouteHandler::Grok(grok_bot::GrokState::new(
+                    db.to_owned(),
+                    binding.policy.clone(),
+                    deadline,
+                ))
+            }
+            Adapter::SharedMailbox => {
+                let profile = binding
+                    .mailbox(db)
+                    .ok_or_else(|| io::Error::other("missing mailbox binding"))?;
+                profile
+                    .validate()
+                    .map_err(|(_, reason)| io::Error::other(reason))?;
+                let events = if descriptor
+                    .mailbox
+                    .as_ref()
+                    .is_some_and(|profile| profile.events == catalog::EventsCapability::Codex)
+                {
+                    let events = crate::codex_events::Runtime::new_with_generation(
+                        &profile,
+                        binding.generation.as_deref(),
+                    )
+                    .map_err(|(_, reason)| io::Error::other(reason))?
+                    .map(Arc::new);
+                    if let Some(events) = &events {
+                        events
+                            .check()
+                            .map_err(|error| io::Error::other(error.reason))?;
+                    }
+                    self.codex = events.clone().map(|events| (binding.route.clone(), events));
+                    events
+                } else {
+                    None
+                };
+                RouteHandler::Mailbox(profile, events)
+            }
+            Adapter::Receiver => {
+                let registration = binding
+                    .registration
+                    .clone()
+                    .ok_or_else(|| io::Error::other("missing receiver registration"))?;
+                let receiver = ReceiverProfile::new(db, binding.policy.clone(), registration)
+                    .map_err(|(_, reason)| io::Error::other(reason))?;
+                RouteHandler::Receiver(receiver)
+            }
+        };
+        Ok((handler, generation))
+    }
+}
+
+fn start_profile_events<R, W>(
+    pending: Option<(String, Arc<R>)>,
+    routes: &mut HubRoutes,
+    managed: bool,
+    start: impl FnOnce(Arc<R>) -> io::Result<W>,
+) -> io::Result<Option<W>> {
+    let Some((path, runtime)) = pending else {
+        return Ok(None);
+    };
+    let route = routes.0.get(&path).expect("prepared route is mounted");
+    if matches!(route.handler, RouteHandler::Disabled) {
+        return Ok(None);
+    }
+    match start(runtime) {
+        Ok(worker) => Ok(Some(worker)),
+        Err(_) if managed => {
+            routes.disable(&path);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "Both startup modes pass their explicit configuration to this shared listener"
@@ -1094,8 +1236,7 @@ fn serve_hub_on(
     }
     let (queue_owner, db) = lock_hub_queue(&db)?;
     let queue_owner = Arc::new(queue_owner);
-    let prepared = muse_mailbox::is_prepared(&db)
-        .map_err(|_| io::Error::other("existing queue unavailable"))?;
+    Queue::open_existing(&db).map_err(|_| io::Error::other("existing queue unavailable"))?;
     let deadline = seconds.map(|value| Instant::now() + Duration::from_secs(value));
     let generic_enabled = generic_policy.is_some();
     let mut routes = HubRoutes::default();
@@ -1116,12 +1257,10 @@ fn serve_hub_on(
         auth::validate_private(&policy).map_err(|_| io::Error::other("invalid generic policy"))?;
         routes.mount_generic(policy)?;
     }
-    let mut enabled = serde_json::Map::new();
     for descriptor in catalog::http_profiles() {
         let mounted = bindings
             .iter()
             .any(|binding| binding.descriptor == descriptor);
-        enabled.insert(descriptor.enabled_key.into(), json!(mounted));
         if !mounted && !managed && manifest_fingerprint.is_none() && !local_mailbox_enabled {
             routes.mount(
                 descriptor.route,
@@ -1130,97 +1269,22 @@ fn serve_hub_on(
             )?;
         }
     }
-    let mut dot_events = None;
-    let mut codex_events = None;
-    let mut grok_wake_binding = None;
-    for binding in bindings {
-        let descriptor = binding.descriptor;
-        let generation = BoundGeneration::load(&db, &binding)?;
-        let handler = match descriptor.adapter {
-            Adapter::Muse => {
-                auth::validate_muse(&binding.policy).map_err(|(_, reason)| {
-                    auth::local_policy_error(reason, "invalid Muse policy")
-                })?;
-                if !prepared {
-                    return Err(io::Error::other("Muse storage unprepared"));
-                }
-                RouteHandler::Muse(Arc::new(MuseState::new(
-                    db.clone(),
-                    binding.policy,
-                    deadline,
-                )))
+    let mut workers = ProfileWorkers::default();
+    for binding in &bindings {
+        let (handler, generation) = match workers.prepare(binding, &db, deadline) {
+            Ok(route) => route,
+            Err(_) if managed => {
+                tracing::warn!(
+                    profile = binding.descriptor.id,
+                    "mailbox configuration unavailable; disabling route"
+                );
+                (RouteHandler::Disabled, None)
             }
-            Adapter::Dot => {
-                dot_events = radio999k::dot_profile::check_with_generation(
-                    &db,
-                    &binding.policy,
-                    false,
-                    binding.generation.as_deref(),
-                )?
-                .map(Arc::new);
-                RouteHandler::Dot(radio999k::dot_profile::DotBackend::host_with_events(
-                    db.clone(),
-                    binding.policy,
-                    dot_events.clone(),
-                ))
-            }
-            Adapter::Grok => {
-                if !check_grok(&db, &binding.policy)? {
-                    return Err(io::Error::other("Grok storage unprepared"));
-                }
-                grok_wake_binding = Some((
-                    binding.policy.clone(),
-                    binding.wake_files_dir,
-                    generation.clone(),
-                ));
-                RouteHandler::Grok(grok_bot::GrokState::new(
-                    db.clone(),
-                    binding.policy,
-                    deadline,
-                ))
-            }
-            Adapter::SharedMailbox => {
-                let profile = binding
-                    .mailbox(&db)
-                    .ok_or_else(|| io::Error::other("missing mailbox binding"))?;
-                profile
-                    .validate()
-                    .map_err(|(_, reason)| io::Error::other(reason))?;
-                let events = if descriptor
-                    .mailbox
-                    .as_ref()
-                    .is_some_and(|profile| profile.events == catalog::EventsCapability::Codex)
-                {
-                    let events = crate::codex_events::Runtime::new_with_generation(
-                        &profile,
-                        binding.generation.as_deref(),
-                    )
-                    .map_err(|(_, reason)| io::Error::other(reason))?
-                    .map(Arc::new);
-                    if let Some(events) = &events {
-                        events
-                            .check()
-                            .map_err(|error| io::Error::other(error.reason))?;
-                    }
-                    codex_events = events.clone();
-                    events
-                } else {
-                    None
-                };
-                RouteHandler::Mailbox(profile, events)
-            }
-            Adapter::Receiver => {
-                let registration = binding
-                    .registration
-                    .ok_or_else(|| io::Error::other("missing receiver registration"))?;
-                let receiver = ReceiverProfile::new(&db, binding.policy, registration)
-                    .map_err(|(_, reason)| io::Error::other(reason))?;
-                RouteHandler::Receiver(receiver)
-            }
+            Err(error) => return Err(error),
         };
         routes.mount_bound(
             &binding.route,
-            descriptor.body_limit(MAX_HEADERS),
+            binding.descriptor.body_limit(MAX_HEADERS),
             handler,
             generation,
         )?;
@@ -1246,12 +1310,19 @@ fn serve_hub_on(
         let home = db
             .parent()
             .ok_or_else(|| io::Error::other("hub home required"))?;
-        crate::hosted_enrollment::has_selectable_reservation(home).map_err(io::Error::other)?
+        match crate::hosted_enrollment::has_selectable_reservation(home) {
+            Ok(selectable) => selectable,
+            Err(_) if managed => {
+                routes.disable(DOT_MCP_PATH);
+                true
+            }
+            Err(reason) => return Err(io::Error::other(reason)),
+        }
     } else {
         false
     };
     if !local_mailbox_enabled && prebound.is_none() {
-        access::mount(&db, &mut routes, hosted_dot)?;
+        access::mount(&db, &mut routes, hosted_dot, managed)?;
     }
     let hosted_listener = if let Some(socket) = &hosted {
         if !managed
@@ -1278,6 +1349,20 @@ fn serve_hub_on(
     } else {
         None
     };
+    let listener = match prebound {
+        Some(listener) => listener,
+        None => TcpListener::bind((Ipv4Addr::LOCALHOST, port))?,
+    };
+    let dot_worker = start_profile_events(workers.dot, &mut routes, managed, |events| {
+        events
+            .start(deadline)
+            .map_err(|e| io::Error::other(e.reason))
+    })?;
+    let codex_worker = start_profile_events(workers.codex, &mut routes, managed, |events| {
+        events
+            .start(deadline)
+            .map_err(|e| io::Error::other(e.reason))
+    })?;
     let stdio_routes: Vec<String> = routes
         .0
         .iter()
@@ -1303,12 +1388,8 @@ fn serve_hub_on(
     } else {
         None
     };
-    let listener = match prebound {
-        Some(listener) => listener,
-        None => TcpListener::bind((Ipv4Addr::LOCALHOST, port))?,
-    };
     // Best-effort wake on its own thread. It never blocks a commit.
-    let grok_wake = if let Some((policy, files_dir, generation)) = grok_wake_binding {
+    let grok_wake = if let Some((policy, files_dir, generation)) = workers.grok {
         use radio999k::grok_wake::WakeConfig;
         let config = match files_dir {
             Some(dir) => Some(WakeConfig::from_files_dir(&db, &dir)),
@@ -1318,7 +1399,7 @@ fn serve_hub_on(
             ),
         };
         let queue = db.clone();
-        config
+        let spawned = config
             .map(|config| {
                 let owner = queue_owner.clone();
                 radio999k::grok_wake::spawn(config, deadline, move |id| {
@@ -1335,8 +1416,15 @@ fn serve_hub_on(
                         .then_some(conversation_id)
                 })
             })
-            .transpose()?
-            .is_some()
+            .transpose();
+        match spawned {
+            Ok(worker) => worker.is_some(),
+            Err(_) if managed => {
+                tracing::warn!("Grok wake unavailable");
+                false
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         false
     };
@@ -1409,31 +1497,29 @@ fn serve_hub_on(
             }),
         ));
     }
-    let dot_events_enabled = dot_events.is_some();
-    let _dot_events_worker = dot_events
-        .map(|events| events.start(deadline))
-        .transpose()
-        .map_err(|e| io::Error::other(e.reason))?;
-    let codex_events_enabled = codex_events.is_some();
-    let _events_worker = codex_events
-        .map(|events| events.start(deadline))
-        .transpose()
-        .map_err(|error| io::Error::other(error.reason))?;
     let mut ready = json!({
         "transport":"hub-local-http",
         "url":format!("http://127.0.0.1:{port}"),
         "generic_enabled":generic_enabled,
         "local_mailbox_enabled":local_mailbox_enabled,
         "local_mailbox_port":local_mailbox_enabled.then_some(port),
-        "dot_events_enabled":dot_events_enabled,
-        "codex_events_enabled":codex_events_enabled,
+        "dot_events_enabled":dot_worker.is_some(),
+        "codex_events_enabled":codex_worker.is_some(),
         "grok_wake_enabled":grok_wake,
         "runtime_verified":false,"remote_verified":false,
     });
-    ready
-        .as_object_mut()
-        .expect("readiness object")
-        .extend(enabled);
+    for descriptor in catalog::http_profiles() {
+        let active = bindings
+            .iter()
+            .filter(|binding| binding.descriptor == descriptor)
+            .any(|binding| {
+                state
+                    .routes
+                    .get(&binding.route)
+                    .is_ok_and(|route| !matches!(route.handler, RouteHandler::Disabled))
+            });
+        ready[descriptor.enabled_key] = json!(active);
+    }
     if local_stdio {
         ready["local_stdio_socket"] = json!(stdio_listener.is_some());
     }
