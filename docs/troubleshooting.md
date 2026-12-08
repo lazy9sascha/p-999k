@@ -157,3 +157,14 @@ the app’s tool list before creating another connector.
 3. In the original conversation, call the tool with a synthetic test message.
    If the conversation still uses an older schema, retry with the same app in
    a new conversation.
+
+## External platform limits
+
+Some failures come from limits in external platforms rather than the local hub.
+
+| Platform | Limit or failure mode | Mitigation |
+| --- | --- | --- |
+| Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
+| Cloudflare DNS (Free zone) | 200-record per-zone quota. | `999k-registration` checks the zone record count before creating new records (`DEFAULT_MAX_DNS_RECORDS`) and reuses matching records it already owns. |
+| External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Each stalled peer reports its wake mode, unclaimed count since its last ACK, and the exact recovery step. |
+| Paseo plugin registry | Official installs follow the Git commit pinned in `plugins.paseo.sh/index.json`, not the latest GitHub tag. | Check `plugins.paseo.sh/index.json` after a release and wait for the `getpaseo/plugins` update PR to merge before expecting Paseo users to receive the new version. |
