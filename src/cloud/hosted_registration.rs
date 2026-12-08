@@ -192,6 +192,7 @@ fn map_error(status: reqwest::StatusCode, body: &str) -> String {
         status.as_u16(),
         value.as_ref().and_then(|v| v["error"].as_str()),
     ) {
+        (400, Some("route_withdrawn")) => return "route_withdrawn".into(),
         (410, Some("registration_expired")) => return "registration_expired".into(),
         (410, Some("registration_revoked")) => return "registration_revoked".into(),
         (409, Some("login_pending")) => return "login_pending".into(),

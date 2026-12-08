@@ -25,7 +25,7 @@ impl UnixOrigin {
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub(crate) struct HostedDotOauth {
     pub(crate) issuer: String,
     pub(crate) audience: String,
@@ -48,4 +48,22 @@ impl HostedDotOauth {
             && self.audience.len() == 64
             && self.audience.bytes().all(|b| b.is_ascii_hexdigit())
     }
+}
+
+// Dot's cached binding is optional. An explicit Dot enrollment can repair it.
+pub(crate) fn cached_dot_oauth<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HostedDotOauth>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Cached {
+        Binding(HostedDotOauth),
+        Invalid(serde::de::IgnoredAny),
+    }
+    Ok(
+        match <Cached as serde::Deserialize>::deserialize(deserializer)? {
+            Cached::Binding(binding) if binding.valid() => Some(binding),
+            _ => None,
+        },
+    )
 }

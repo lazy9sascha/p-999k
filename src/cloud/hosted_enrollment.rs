@@ -40,26 +40,10 @@ struct Enrollment {
     requested_routes: Option<Vec<String>>,
     #[serde(
         default,
-        deserialize_with = "cached_dot_oauth",
+        deserialize_with = "crate::hosted_origin::cached_dot_oauth",
         skip_serializing_if = "Option::is_none"
     )]
     dot_oauth: Option<hosted_registration::HostedDotOauth>,
-}
-
-// Dot's cached binding is optional. An explicit Dot enrollment can repair it.
-fn cached_dot_oauth<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<hosted_registration::HostedDotOauth>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Cached {
-        Binding(hosted_registration::HostedDotOauth),
-        Invalid(serde::de::IgnoredAny),
-    }
-    Ok(match Cached::deserialize(deserializer)? {
-        Cached::Binding(binding) if binding.valid() => Some(binding),
-        _ => None,
-    })
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -376,7 +360,7 @@ fn enroll(
                     .as_ref()
                     .map(|_| selected_mcp_path.as_slice()),
             );
-            if matches!(&result, Err(reason) if reason == "http_400")
+            if matches!(&result, Err(reason) if matches!(reason.as_str(), "http_400" | "route_withdrawn"))
                 && saved.requested_routes != previous_routes
             {
                 saved.requested_routes = previous_routes;
@@ -412,11 +396,10 @@ fn enroll(
         if let Some(descriptor) = descriptor.as_ref() {
             if let Some(requested) = &saved.requested_routes {
                 // A lost finish response can leave an earlier selection pending locally.
-                // Accept only requested paths and require the provider to account for old routes.
+                // Only routes in the local journal can become active.
                 if descriptor
                     .mcp_paths
                     .iter()
-                    .chain(&inactive_routes)
                     .any(|path| !requested.contains(path))
                     || selected_mcp_path
                         .is_some_and(|selected| !descriptor.mcp_paths.iter().any(|p| p == selected))
@@ -456,12 +439,17 @@ fn enroll(
                 .flatten()
         });
         if let Some(approved) = descriptor {
-            let approved_routes = saved.requested_routes.as_ref().map(|_| {
+            let approved_routes = saved.requested_routes.as_ref().map(|requested| {
+                // Older registrars may remember inactive paths that this Mac never confirmed.
                 approved
                     .mcp_paths
                     .iter()
                     .cloned()
-                    .chain(inactive_routes)
+                    .chain(
+                        inactive_routes
+                            .into_iter()
+                            .filter(|path| requested.contains(path)),
+                    )
                     .collect()
             });
             if saved.unix_descriptor.as_ref() != Some(&approved)
@@ -493,6 +481,9 @@ fn enroll(
         ),
         Err(reason) if reason == "active_hosted_address" => Err(
             "This email already has a hosted address. Use the existing installation or your own HTTPS domain.".into(),
+        ),
+        Err(reason) if reason == "route_withdrawn" => Err(
+            "The operator withdrew this peer’s hosted route. Select another peer or ask the operator to restore this route.".into(),
         ),
         Err(reason) if reason == "hosted_capacity" => Err(
             "Hosted addresses are full. Try again later or use your own HTTPS domain.".into(),
@@ -778,7 +769,7 @@ fn reserve(
         return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
     }
     let scheduled = if schedule {
-        match crate::lifecycle::schedule_hosted_unix(&home) {
+        match crate::lifecycle::schedule_hosted_unix(&home, selected_mcp_path) {
             Ok(value) => value,
             Err(err) => {
                 println!("hosted_connector=staged");
@@ -829,7 +820,7 @@ pub(crate) fn stage_unix_fixture(home: &Path, id: Uuid, port: u16, paths: &[&str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::{
@@ -863,7 +854,7 @@ mod tests {
         })
     }
 
-    fn read_request(stream: &TcpStream) -> (String, String, Vec<u8>) {
+    pub(crate) fn read_request(stream: &TcpStream) -> (String, String, Vec<u8>) {
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -1474,7 +1465,6 @@ mod tests {
             json!([]),
             json!([dot, dot]),
             json!([dot, cue]),
-            json!([dot, "/muse/mcp"]),
             json!([dot, "/admin/mcp"]),
             json!([false]),
         ] {
@@ -1486,7 +1476,26 @@ mod tests {
             staged_unix(home.path()).unwrap().unwrap().1.mcp_paths,
             [dot]
         );
-        finish(cue, &[cue], json!([dot]), Value::Null, 54843, true);
+        finish(
+            cue,
+            &[cue],
+            json!([dot, "/muse/mcp"]),
+            Value::Null,
+            54843,
+            true,
+        );
+        assert_eq!(
+            load(&path).unwrap().unwrap().requested_routes.unwrap(),
+            [cue, dot]
+        );
+        finish(
+            cue,
+            &[cue, "/muse/mcp"],
+            json!([dot]),
+            Value::Null,
+            54843,
+            false,
+        );
         assert_eq!(
             staged_unix(home.path()).unwrap().unwrap().1.mcp_paths,
             [cue]
@@ -1515,6 +1524,90 @@ mod tests {
         finish(dot, &[cue, dot], json!([]), Value::Null, 54843, false);
         finish(dot, &[cue, dot], json!([]), oauth, 54843, true);
         assert!(load(&path).unwrap().unwrap().dot_oauth.unwrap().valid());
+    }
+
+    #[test]
+    fn upgraded_journals_resume_a_healthy_peer_without_authorizing_unknown_routes() {
+        let cue = "/cue/mcp";
+        let muse = "/muse/mcp";
+        let dot = "/dot/mcp";
+        let grok = "/grok/mcp";
+        // Old cumulative clients kept every attempt. Later clients dropped a pending Dot
+        // request when Muse succeeded, then rejected the registrar's inactive Dot history.
+        for (old_active, old_requested, next_peer) in [
+            (&[cue][..], &[cue, dot, muse][..], muse),
+            (&[cue, dot][..], &[cue, dot, muse][..], muse),
+            (&[cue, muse][..], &[cue, muse, grok][..], grok),
+        ] {
+            let home = temp_home();
+            let origin = https_origin(ORIGIN).unwrap();
+            let path = home.path().join(FILE);
+            let nonce = hosted_origin_local::new_origin().unwrap();
+            let mut saved = new_enrollment(&origin);
+            saved.binding = Some(serde_json::from_value(json!({
+                "installation_id":ID, "public_url":PUBLIC, "expires_at":begin(ORIGIN, ID, None)["expires_at"]
+            })).unwrap());
+            saved.unix_nonce = Some(nonce.nonce().to_owned());
+            saved.unix_descriptor = Some(serde_json::from_value(json!({
+                "kind":"unix_v1", "nonce":nonce.nonce(), "hub_port":54843, "mcp_paths":old_active
+            })).unwrap());
+            saved.requested_routes =
+                Some(old_requested.iter().copied().map(String::from).collect());
+            save(&path, &saved).unwrap();
+            crate::hosted_connector::stage(home.path(), PUBLIC, ID, "fixture-token").unwrap();
+
+            let attempt = |selected, paths: &[&str], status: u16, accepted: bool| {
+                let mut steps = selectable_steps(&nonce, paths);
+                let finish = steps[2].1.as_mut().unwrap();
+                if status == 200 {
+                    finish.1["inactive_routes"] = json!([dot]);
+                } else {
+                    *finish = (status, json!({"error":"route_withdrawn"}));
+                }
+                let (api, server) =
+                    operator_expecting_routes(home.path(), steps, true, Some(vec![selected]));
+                let result = enroll(
+                    home.path(),
+                    &origin,
+                    &api,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    OriginIntent::SelectableUnix,
+                    Some(selected),
+                    |_| panic!("already approved"),
+                    |url, id, token| {
+                        assert!(accepted);
+                        crate::hosted_connector::stage(home.path(), url, id, token)
+                    },
+                );
+                server.join().unwrap();
+                assert_eq!(result.is_ok(), accepted);
+                result
+            };
+            let mut active = old_active.to_vec();
+            active.retain(|p| *p != dot);
+            active.push(next_peer);
+            attempt(next_peer, &active, 200, true).unwrap();
+            let recovered = load(&path).unwrap().unwrap();
+            assert_eq!(
+                staged_unix(home.path()).unwrap().unwrap().1.mcp_paths,
+                active
+            );
+            assert_eq!(
+                recovered.requested_routes.unwrap().iter().any(|p| p == dot),
+                old_requested.contains(&dot)
+            );
+            let before_withdrawal = fs::read(&path).unwrap();
+            let error = attempt(dot, &[], 400, false).unwrap_err();
+            assert!(error.contains("operator withdrew") && !error.contains("resume"));
+            assert!(fs::read(&path).unwrap() == before_withdrawal);
+            active.push("/instinct/mcp");
+            assert!(
+                attempt(next_peer, &active, 200, false)
+                    .unwrap_err()
+                    .contains("requested peer routes")
+            );
+        }
     }
 
     #[test]

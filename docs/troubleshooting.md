@@ -4,6 +4,10 @@
 
 Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
 
+If a managed peer's policy fails to load on macOS, `doctor` lists its path under `peers.disabled_routes`. The hub can report `ready` and serve the other peers while the overall report is unhealthy. Repair the listed policy, restart the managed hub, and check that the list is empty.
+
+Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid. Before rolling back a registration service, complete pending enrollments and back up its registry. Older registrars can discard retry records on their next write.
+
 For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
 
 On macOS, a managed hosted connector also has a `tunnel.connector.state`. A stopped job reports `stopped`. If doctor cannot verify the job, it reports `unknown`. Both make the report unhealthy.
@@ -21,6 +25,8 @@ If a setup command fails, read its terminal error first. If `run` started, check
 
 If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
+
+On a managed hub, an invalid peer policy disables that peer at startup. Other peers can still serve requests. Repair the affected peer's policy and restart the managed hub to load it again.
 
 ## Older queue databases
 
