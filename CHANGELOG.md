@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.13 - 2026-12-08
+
+- A failed Dot registration can resume after a different peer finishes setup. Explicit Dot setup checks the current binding. Existing installations keep their bound port.
+- A damaged managed peer policy leaves other peers available. On macOS, doctor lists the disabled routes and reports the listener state separately.
+
 ## 0.3.12 - 2026-12-07
 
 - Hosted setup can add Cue or Muse when Dot is disabled or its tracked Access app is unavailable. The registrar reports inactive routes and removes them from the tunnel.

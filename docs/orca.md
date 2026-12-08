@@ -16,13 +16,13 @@ For a new installation, run the 999K CLI installer in an empty directory.
 (
 	set -e
 	curl -q --proto '=https' --proto-redir '=https' -fLsS -o install.sh \
-		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.12/install.sh
+		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.13/install.sh
 	sh ./install.sh
 	"$HOME/.local/bin/999k" --version
 )
 ```
 
-Check that the CLI prints `999k 0.3.12`. In Orca, open **Settings → Plugins**.
+Check that the CLI prints `999k 0.3.13`. In Orca, open **Settings → Plugins**.
 Turn on plugins if prompted. Search for **P-999K** by **lazy9sascha** in
 the Community catalog. Select **Review & install** or **Install**.
 Check the requested permissions, then select **Install & enable**.
@@ -33,7 +33,7 @@ The plugin uses them to find your workspace and run setup in a terminal.
 ### Upgrade an existing installation
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
-For the default installation, run the 0.3.12 installer from its download directory.
+For the default installation, run the 0.3.13 installer from its download directory.
 
 ```sh
 sh ./install.sh --upgrade
