@@ -891,7 +891,8 @@ fn change(
             if !hub.loaded || phase_changed || stdio_changed {
                 hub.start(jobs)?;
             }
-            jobs.service.hub_ready(&hub.path, next.port, routes)?;
+            jobs.service
+                .hub_ready(&hub.path, next.port, routes, false)?;
             if next.local_stdio {
                 jobs.service.stdio_ready(&hub.path, home, routes)?;
             }
@@ -914,9 +915,11 @@ fn change(
             {
                 private_file::replace_private(&current.registration, registration_before)?;
             }
-            if hub.loaded && !active_routes(current).is_empty() {
+            let restored_routes = active_routes(current);
+            if hub.loaded && !restored_routes.is_empty() {
                 hub.start(jobs)?;
-                jobs.service.hub_ready(&hub.path, current.port, &[])?;
+                jobs.service
+                    .hub_ready(&hub.path, current.port, &restored_routes, true)?;
             } else if !hub.exists && verify_plist(jobs.directory, hub.label, &hub.args)?.is_some() {
                 fs::remove_file(&hub.path)?;
                 File::open(jobs.directory)?.sync_all()?;
@@ -1207,7 +1210,7 @@ pub(crate) fn serve_hosted_connector(_: &Path) -> io::Result<()> {
 }
 
 pub(crate) struct ManagedDiagnostics {
-    pub(crate) hub_ready: bool,
+    pub(crate) disabled_routes: Option<Vec<String>>,
     pub(crate) stdio_required: bool,
     pub(crate) tunnel: Value,
 }
@@ -1223,9 +1226,9 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
     }
     let state: Registry = read_json(&path)?;
     let routes = active_routes(&state);
-    let hub_ready = (|| -> io::Result<bool> {
+    let disabled_routes = (|| -> io::Result<Vec<String>> {
         if routes.is_empty() {
-            return Ok(false);
+            return Err(error("managed hub is inactive"));
         }
         let (directory, executable, installation) = system_jobs()?;
         let jobs = Jobs {
@@ -1236,12 +1239,11 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         };
         let job = managed_hub_job(&jobs, home)?;
         if !job.loaded {
-            return Ok(false);
+            return Err(error("managed hub is inactive"));
         }
-        jobs.service.hub_ready(&job.path, state.port, &routes)?;
-        Ok(true)
+        jobs.service.hub_ready(&job.path, state.port, &routes, true)
     })()
-    .unwrap_or(false);
+    .ok();
     let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
         Some((_, scope, origin)) if scope_matches(&state, &scope) => {
             let paths: BTreeMap<_, _> = state
@@ -1265,7 +1267,7 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         },
     };
     Ok(Some(ManagedDiagnostics {
-        hub_ready,
+        disabled_routes,
         stdio_required: state.local_stdio && !routes.is_empty(),
         tunnel,
     }))

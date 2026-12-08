@@ -134,10 +134,13 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         let mut hub = health["hub"]["state"].as_str().unwrap_or("unavailable");
         let mut tunnel = health["tunnel"].clone();
         let mut socket_required = false;
+        let mut peers_ready = true;
         if hub == "runner_inactive" {
             match lifecycle::managed_diagnostics(&home) {
                 Ok(Some(managed)) => {
-                    hub = if managed.hub_ready {
+                    hub = if let Some(disabled) = &managed.disabled_routes {
+                        peers_ready = disabled.is_empty();
+                        result["peers"]["disabled_routes"] = json!(disabled);
                         "ready"
                     } else {
                         "managed_hub_not_ready"
@@ -146,7 +149,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
                     tunnel = runtime.block_on(tunnel_health(
                         &managed.tunnel,
                         true,
-                        managed.hub_ready,
+                        managed.disabled_routes.is_some(),
                         probe_public,
                     ));
                 }
@@ -173,7 +176,8 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         }
         runtime.shutdown_background();
         let registration = hosted_enrollment::local_registration_state(&home).unwrap_or("invalid");
-        let healthy = hub == "ready"
+        let healthy = peers_ready
+            && hub == "ready"
             && hosted_ready
             && readable
             && (socket == "ready" || (!socket_required && socket == "absent"))

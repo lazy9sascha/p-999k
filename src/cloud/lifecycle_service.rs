@@ -17,10 +17,16 @@ pub(crate) trait LaunchControl {
     fn bootstrap(&self, path: &Path) -> io::Result<()>;
     fn bootout(&self, label: &str) -> io::Result<()>;
     #[cfg(not(test))]
-    fn hub_ready(&self, plist: &Path, port: u16, routes: &[String]) -> io::Result<()>;
+    fn hub_ready(
+        &self,
+        plist: &Path,
+        port: u16,
+        routes: &[String],
+        allow_disabled: bool,
+    ) -> io::Result<Vec<String>>;
     #[cfg(test)]
-    fn hub_ready(&self, _: &Path, _: u16, _: &[String]) -> io::Result<()> {
-        Ok(())
+    fn hub_ready(&self, _: &Path, _: u16, _: &[String], _: bool) -> io::Result<Vec<String>> {
+        Ok(Vec::new())
     }
     #[cfg(not(test))]
     fn hosted_ready(
@@ -40,7 +46,7 @@ pub(crate) trait LaunchControl {
         routes: &[String],
         _: Option<&str>,
     ) -> io::Result<()> {
-        self.hub_ready(plist, port, routes)
+        self.hub_ready(plist, port, routes, false).map(|_| ())
     }
     #[cfg(not(test))]
     fn stdio_ready(&self, plist: &Path, home: &Path, routes: &[String]) -> io::Result<()>;
@@ -386,9 +392,40 @@ fn launchctl(args: &[&std::ffi::OsStr]) -> io::Result<Captured> {
 }
 
 #[cfg(target_os = "macos")]
-async fn probe_mcp_route(port: u16, route: &str, timeout: std::time::Duration) -> io::Result<bool> {
+#[derive(PartialEq, Eq)]
+enum RouteStatus {
+    Ready,
+    Disabled,
+    Unexpected,
+}
+
+#[cfg(target_os = "macos")]
+async fn route_status(stream: impl tokio::io::AsyncRead + Unpin) -> io::Result<RouteStatus> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut response = BufReader::new(stream.take(2049));
+    let mut status = Vec::new();
+    response.read_until(b'\n', &mut status).await?;
+    if unauthorized_status(&status) {
+        return Ok(RouteStatus::Ready);
+    }
+    if status.starts_with(b"HTTP/1.1 404 ") {
+        let mut rest = Vec::new();
+        response.read_to_end(&mut rest).await?;
+        if status.len() + rest.len() <= 2048 && disabled_profile_body(&rest) {
+            return Ok(RouteStatus::Disabled);
+        }
+    }
+    Ok(RouteStatus::Unexpected)
+}
+
+#[cfg(target_os = "macos")]
+async fn probe_mcp_route(
+    port: u16,
+    route: &str,
+    timeout: std::time::Duration,
+) -> io::Result<RouteStatus> {
     use std::net::Ipv4Addr;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     const BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
     tokio::time::timeout(timeout, async {
         let mut client = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
@@ -397,9 +434,7 @@ async fn probe_mcp_route(port: u16, route: &str, timeout: std::time::Duration) -
             BODY.len()
         );
         client.write_all(request.as_bytes()).await?;
-        let mut status = Vec::new();
-        BufReader::new(client.take(256)).read_until(b'\n', &mut status).await?;
-        Ok(unauthorized_status(&status))
+        route_status(client).await
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "999K hub probe timed out"))?
@@ -428,7 +463,12 @@ pub(crate) async fn owns_loopback(
 }
 
 #[cfg(target_os = "macos")]
-async fn wait_for_hub(plist: &Path, port: u16, routes: &[String]) -> io::Result<()> {
+async fn wait_for_hub(
+    plist: &Path,
+    port: u16,
+    routes: &[String],
+    allow_disabled: bool,
+) -> io::Result<Vec<String>> {
     use std::time::{Duration, Instant};
     let end = Instant::now() + Duration::from_secs(12);
     let target = format!("gui/{}/{HUB_LABEL}", euid());
@@ -446,21 +486,21 @@ async fn wait_for_hub(plist: &Path, port: u16, routes: &[String]) -> io::Result<
         if let Some(pid) = inspect_from_print(&status, plist)?.and_then(|job| job.pid)
             && owns_loopback(port, pid, inspection_budget()).await?
         {
-            let mut all_ready = true;
+            let mut disabled = Vec::new();
+            let mut accounted = 0;
             for route in routes {
-                if !probe_mcp_route(port, route, request_budget())
-                    .await
-                    .unwrap_or(false)
-                {
-                    all_ready = false;
-                    break;
+                match probe_mcp_route(port, route, request_budget()).await {
+                    Ok(RouteStatus::Ready) => {}
+                    Ok(RouteStatus::Disabled) if allow_disabled => disabled.push(route.clone()),
+                    _ => break,
                 }
+                accounted += 1;
             }
-            if all_ready
+            if accounted == routes.len()
                 && Instant::now() < end
                 && owns_loopback(port, pid, inspection_budget()).await?
             {
-                return Ok(());
+                return Ok(disabled);
             }
         }
         let pause = end
@@ -483,7 +523,7 @@ async fn probe_private_socket(
     allow_disabled: bool,
 ) -> io::Result<bool> {
     use std::{os::fd::AsRawFd, time::Duration};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     const BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
     tokio::time::timeout(Duration::from_millis(900), async {
         let mut client = tokio::net::UnixStream::connect(socket).await?;
@@ -510,18 +550,8 @@ async fn probe_private_socket(
             BODY.len()
         );
         client.write_all(request.as_bytes()).await?;
-        let mut status = Vec::new();
-        let mut response = BufReader::new(client.take(2049));
-        response.read_until(b'\n', &mut status).await?;
-        if unauthorized_status(&status) {
-            return Ok(true);
-        }
-        if !allow_disabled || !status.starts_with(b"HTTP/1.1 404 ") {
-            return Ok(false);
-        }
-        let mut rest = Vec::new();
-        response.read_to_end(&mut rest).await?;
-        Ok(status.len() + rest.len() <= 2048 && disabled_profile_body(&rest))
+        let status = route_status(client).await?;
+        Ok(status == RouteStatus::Ready || (allow_disabled && status == RouteStatus::Disabled))
     }).await.map_err(|_| fail("hosted socket probe timed out"))?
 }
 
@@ -651,7 +681,13 @@ impl LaunchControl for SystemLaunchctl {
         Ok(())
     }
 
-    fn hub_ready(&self, plist: &Path, port: u16, routes: &[String]) -> io::Result<()> {
+    fn hub_ready(
+        &self,
+        plist: &Path,
+        port: u16,
+        routes: &[String],
+        allow_disabled: bool,
+    ) -> io::Result<Vec<String>> {
         if !plist.is_absolute()
             || port == 0
             || routes
@@ -663,7 +699,7 @@ impl LaunchControl for SystemLaunchctl {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(wait_for_hub(plist, port, routes))
+            .block_on(wait_for_hub(plist, port, routes, allow_disabled))
     }
     fn hosted_ready(
         &self,
@@ -719,7 +755,7 @@ impl LaunchControl for SystemLaunchctl {
         Err(fail("999K LaunchAgents require macOS"))
     }
 
-    fn hub_ready(&self, _: &Path, _: u16, _: &[String]) -> io::Result<()> {
+    fn hub_ready(&self, _: &Path, _: u16, _: &[String], _: bool) -> io::Result<Vec<String>> {
         Err(fail("999K LaunchAgents require macOS"))
     }
     fn hosted_ready(
@@ -778,6 +814,28 @@ async fn hosted_probe_checks_kernel_pid_before_using_http() {
             .unwrap()
     );
     worker.join().unwrap();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn route_probe_distinguishes_disabled_peers_from_missing_routes() {
+    for (status, body, expected) in [
+        (401, "", RouteStatus::Ready),
+        (
+            404,
+            r#"{"error":{"code":"profile_disabled"}}"#,
+            RouteStatus::Disabled,
+        ),
+        (
+            404,
+            r#"{"error":{"code":"route_not_found"}}"#,
+            RouteStatus::Unexpected,
+        ),
+    ] {
+        let reply =
+            format!("HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\n\r\n{body}");
+        assert!(route_status(reply.as_bytes()).await.unwrap() == expected);
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

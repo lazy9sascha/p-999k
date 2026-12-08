@@ -32,7 +32,13 @@ impl LaunchControl for FakeLaunchctl {
         }
     }
 
-    fn hub_ready(&self, plist: &Path, _: u16, routes: &[String]) -> io::Result<()> {
+    fn hub_ready(
+        &self,
+        plist: &Path,
+        _: u16,
+        routes: &[String],
+        _: bool,
+    ) -> io::Result<Vec<String>> {
         if !self.loaded(HUB_LABEL, plist)? {
             return Err(error("fake hub was not loaded"));
         }
@@ -45,7 +51,7 @@ impl LaunchControl for FakeLaunchctl {
         {
             return Err(error("fake loopback did not bind"));
         }
-        Ok(())
+        Ok(vec![])
     }
 
     fn bootstrap(&self, path: &Path) -> io::Result<()> {
@@ -435,14 +441,9 @@ fn failed_hub_readiness_keeps_the_new_profile_staged_and_restores_ready_routes()
     let staged = init_with(&fixture.home, "cue", &fixture.options(false, None), None).unwrap();
     assert_eq!(staged["state"], "staged");
     assert_eq!(staged["runtime_verified"], false);
-    assert!(
-        fixture
-            .fake
-            .ready_routes
-            .borrow()
-            .last()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        fixture.fake.ready_routes.borrow().last().unwrap(),
+        &["/muse/mcp"]
     );
     assert_eq!(fixture.protected_bytes(), before);
     assert_eq!(fs::read(&hub_plist).unwrap(), original_plist);
