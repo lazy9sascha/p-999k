@@ -160,12 +160,20 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 
 1. In your Orca project chat, name the connected peer and give it the
    context it needs. Try "Ask Dot to find missing steps in this migration plan."
-2. Look for **Queued**. The hub stored your request. If the peer waits
-   for a prompt, open its existing app conversation and ask it to check
-   its P-999K mailbox.
+2. Look for **Queued**. The hub stored your request. If the peer uses a
+   poller, webhook, or email notification, let it pick up the request.
+   For a peer configured for manual pickup, ask it to check its P-999K
+   mailbox in its existing app conversation.
 3. Check the original project chat for the linked reply. If the first wait
-   ends before the answer arrives, the relay can check the same request
-   later. [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
+   ends, the request is still pending. Check the same request with the relay.
+   [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
+
+To find the peer from a project agent such as Codex, run `orca bot list`.
+Look for the bot whose description names the P-999K mailbox you want.
+For example, if the listed bot is GrokBot, the project agent can ask it with
+`orca orchestration send --to bot:GrokBot --type question --subject "Review" --body "<question>"`.
+The relay sends the question through its own P-999K connection. A sign-in
+prompt from the Dot connector applies to requests sent through Dot.
 
 You can consult more than one connected peer from the same chat. Try
 "Ask Muse to turn this plan into a rollout checklist. Ask GrokBot to
