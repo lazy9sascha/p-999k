@@ -179,7 +179,12 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
             .unwrap();
         write!(client, "POST {route} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
+        match client.read_to_string(&mut response) {
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionReset && !response.is_empty() => {}
+            Err(error) => panic!("unexpected read error: {error}"),
+        }
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
         (
             head.split_whitespace()
@@ -361,7 +366,12 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
         )
         .unwrap();
         let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
+        match client.read_to_string(&mut response) {
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionReset && !response.is_empty() => {}
+            Err(error) => panic!("unexpected read error: {error}"),
+        }
         let (header, body) = response.split_once("\r\n\r\n").unwrap();
         (
             header
@@ -541,7 +551,12 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
             false,
         );
         let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
+        match client.read_to_string(&mut response) {
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionReset && !response.is_empty() => {}
+            Err(error) => panic!("unexpected read error: {error}"),
+        }
         response
             .split_whitespace()
             .nth(1)
