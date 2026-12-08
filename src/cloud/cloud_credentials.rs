@@ -28,6 +28,7 @@ enum CredentialProfile {
     CodexCloud,
     CodexLocal,
 }
+#[cfg(any(target_os = "macos", test))]
 impl CredentialProfile {
     fn http_profile(self) -> &'static catalog::HttpProfile {
         match self {
@@ -81,11 +82,13 @@ enum CredentialFormat {
     AuthorizationHeader,
 }
 
+#[cfg(any(target_os = "macos", test))]
 trait SecretStore {
     fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>>;
     fn put_missing(&mut self, account: &str, bearer: &[u8]) -> io::Result<()>;
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn valid_bearer(bytes: &[u8]) -> io::Result<()> {
     if bytes.is_empty() || bytes.len() > 256 || !bytes.iter().all(|b| (33..=126).contains(b)) {
         return Err(io::Error::other("invalid Cloud bearer"));
@@ -93,6 +96,7 @@ fn valid_bearer(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn read_token_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private token path required"));
@@ -110,6 +114,7 @@ fn read_token_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn export_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::{
         ffi::CString,
@@ -199,6 +204,7 @@ fn export_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     directory.sync_all()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn credentials_with(
     options: &CredentialOptions,
     store: &mut impl SecretStore,
@@ -206,6 +212,7 @@ fn credentials_with(
     credentials_with_rng(options, store, random_repair_bearer)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn random_repair_bearer() -> io::Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
@@ -217,6 +224,7 @@ fn random_repair_bearer() -> io::Result<Vec<u8>> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn valid_repair_bearer(bytes: &[u8]) -> io::Result<()> {
     if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return Err(io::Error::other(
@@ -226,6 +234,7 @@ fn valid_repair_bearer(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn read_repair_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private repair path required"));
@@ -238,6 +247,7 @@ fn read_repair_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn credentials_with_rng(
     options: &CredentialOptions,
     store: &mut impl SecretStore,
@@ -529,6 +539,7 @@ fn sha256(value: &[u8]) -> String {
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn matching_bearer(expected: &str, bearer: &[u8]) -> bool {
     sha256(bearer).eq_ignore_ascii_case(expected)
 }
