@@ -61,6 +61,13 @@ Use the CLI or app UI as appropriate. Verify a form targets the intended test pe
 - **Keep it small.** Reuse the existing queue, adapters, and tests. No new storage layer, daemon, or shared library for hypothetical needs.
 - **Evidence.** Keep local tests, tunnel readiness, and real app results separate. A tool list proves discovery only. A webhook 200 proves a run started. It does not prove that the run finished.
 
+## External constraints
+
+- **GitHub Actions macOS queue.** Shared macOS runners cancel queued jobs at 15 minutes with empty logs when `CI` and `Release artifacts` compete. Keep `CI` (`Format, clippy, build, test`) on `ubuntu-latest` and leave Apple Silicon build and smoke tests to `Release artifacts` (`macos-15`). Never use partial `--failed` reruns on `Release artifacts`: `assemble` only downloads archives from the current attempt, so rerun the full workflow instead.
+- **Cloudflare Access sessions.** Cloudflare caps session and Managed OAuth grant duration at 1 month, and a policy's session duration overrides the application setting (both default to 24 hours). Set both the application and its policy to `1 month`. When a session expires, ChatGPT pauses Watch and calls `events/unsubscribe` (`active = 0`).
+- **Paseo registry lag.** `plugins.paseo.sh` pins an explicit Git commit and `pluginPath`. Tagging a GitHub release does not update Paseo. Submit the release commit to `getpaseo/plugins` and verify `plugins.paseo.sh/index.json` resolves to the expected `package.json` version before claiming Paseo publication.
+- **Live peer decay.** `doctor.healthy: true` checks only the local hub, socket, queue, and tunnel. Always inspect `doctor`'s `peers.by_peer` and `warnings` to catch inactive Dot Watch subscriptions, rejected GrokBot webhooks, stalled Cue/Instinct email triggers, or stopped Muse pollers.
+
 ## Docs
 
 - `docs/` is for release readers. Plain, short English.
