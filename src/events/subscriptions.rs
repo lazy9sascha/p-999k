@@ -25,7 +25,6 @@ const BRIDGE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dot_event_subscriptions(
 // Dot-only additive storage. Codex and legacy schema requirements are unchanged.
 const DOT_CUTOFF_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dot_subscription_cutoffs(subscription_id TEXT PRIMARY KEY,after_seq INTEGER NOT NULL);";
 const EVENT: &str = "p-999k.message.created";
-const LEGACY_EVENT: &str = "pigeonmq.message.created";
 type Result<T> = std::result::Result<T, PreflightError>;
 fn error(reason: &'static str) -> PreflightError {
     PreflightError {
@@ -341,9 +340,7 @@ impl SubscriptionStore {
         if params.get("_meta").is_some_and(|v| !v.is_object()) {
             return Err(error("invalid_metadata"));
         }
-        if (params["name"] != EVENT && params["name"] != LEGACY_EVENT)
-            || params["arguments"] != json!({"recipient":policy.mailbox()})
-        {
+        if params["name"] != EVENT || params["arguments"] != json!({"recipient":policy.mailbox()}) {
             return Err(error("unsupported_subscription"));
         }
         let delivery = &params["delivery"];

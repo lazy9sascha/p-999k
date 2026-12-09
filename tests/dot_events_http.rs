@@ -158,7 +158,7 @@ fn dot_events_run_only_on_authenticated_dot_route_with_explicit_preparation() {
         "/dot/mcp",
         "fixture",
         "events/subscribe",
-        json!({"name":"pigeonmq.message.created","arguments":{"recipient":"codex-cloud"},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":"invalid"}}),
+        json!({"name":"p-999k.message.created","arguments":{"recipient":"codex-cloud"},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":"invalid"}}),
     );
     assert!(denied.get("error").is_some());
     for path in ["/codex/mcp", "/muse/mcp", "/grok/mcp", "/mcp"] {
