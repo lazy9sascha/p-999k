@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.14 - 2026-12-09
+
+- `999k doctor` reports per-peer liveness (`peers.by_peer`), actionable `warnings`, unreadable diagnostic files, and retired home files from earlier releases.
+- Dot and Codex Cloud Events use the `p-999k.message.created` event type, and setup skills use `P999K_*` and `$HOME/.999k` paths with `agents/openai.yaml` descriptors.
+- Hosted registration enforces the DNS record quota safely and preserves owner exceptions on scheduled resets.
+
 ## 0.3.13 - 2026-12-08
 
 - A failed Dot registration can resume after a different peer finishes setup. Explicit Dot setup checks the current binding. Existing installations keep their bound port.
