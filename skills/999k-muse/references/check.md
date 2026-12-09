@@ -1,16 +1,16 @@
 # Check the Muse connection
 
-Run this from Muse's VM. Read the URL and token from the secure store into `PIGEONMQ_URL` and `PIGEONMQ_TOKEN`. The production client has no retry. The tunnel can drop connections. Retry a failed call once.
+Run this from Muse's VM. Read the URL and token from the secure store into `P999K_URL` and `P999K_TOKEN`. The production client has no retry. The tunnel can drop connections. Retry a failed call once.
 
 ## 1. Define the helper
 
 ```sh
-# PIGEONMQ_URL and PIGEONMQ_TOKEN come from your secret store. Never echo them. Never use `set -x`.
+# P999K_URL and P999K_TOKEN come from your secret store. Never echo them. Never use `set -x`.
 mcp() {
   curl -sS -A 'curl/8' -w '\nHTTP %{http_code}\n' \
-    -H "Authorization: Bearer $PIGEONMQ_TOKEN" \
+    -H "Authorization: Bearer $P999K_TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -H 'MCP-Protocol-Version: 2025-03-26' --data "$1" "$PIGEONMQ_URL"
+    -H 'MCP-Protocol-Version: 2025-03-26' --data "$1" "$P999K_URL"
 }
 call() { mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
 ```

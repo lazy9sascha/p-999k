@@ -5,20 +5,20 @@ tool after sign-in. Check the Access binding and exact HTTPS path if the app
 cannot load tools.
 
 For the private tunnel, check the hub first. On the hub Mac, set
-`PIGEONMQ_URL=http://127.0.0.1:$DOT_PORT/dot/mcp` and load
-`PIGEONMQ_TOKEN` from the private Dot credential. Then run the checks below.
+`P999K_URL=http://127.0.0.1:$DOT_PORT/dot/mcp` and load
+`P999K_TOKEN` from the private Dot credential. Then run the checks below.
 In ChatGPT, use the private app to call `p-999k_recipients` if the mailbox
 can send, or a read-only mailbox tool if it cannot.
 
 ## 1. Define the helper
 
 ```sh
-# PIGEONMQ_URL and PIGEONMQ_TOKEN come from your secret store. Never echo them. Never use `set -x`.
+# P999K_URL and P999K_TOKEN come from your secret store. Never echo them. Never use `set -x`.
 mcp() {
   curl -sS -A 'curl/8' -w '\nHTTP %{http_code}\n' \
-    -H "Authorization: Bearer $PIGEONMQ_TOKEN" \
+    -H "Authorization: Bearer $P999K_TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    --data "$1" "$PIGEONMQ_URL"
+    --data "$1" "$P999K_URL"
 }
 call() { mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
 ```

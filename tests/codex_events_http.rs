@@ -190,7 +190,7 @@ fn prepared_codex_events_are_exposed_only_on_the_existing_authenticated_hub_rout
         "/codex/mcp",
         "fixture",
         "events/subscribe",
-        json!({"name":"pigeonmq.message.created","arguments":{"recipient":"dot"},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":"SYNTHETIC_EVENT_SIGNING_SECRET"}}),
+        json!({"name":"p-999k.message.created","arguments":{"recipient":"dot"},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":"SYNTHETIC_EVENT_SIGNING_SECRET"}}),
     );
     assert_eq!(invalid["error"]["message"], "unsupported_subscription");
     let incoming = Queue::open_existing(&db)

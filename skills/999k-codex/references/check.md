@@ -1,7 +1,7 @@
 # Check the Codex connection
 
 For cloud mode, run the commands on the hub Mac with
-`PIGEONMQ_URL=http://127.0.0.1:54843/codex/mcp` and the `codex-cloud` token.
+`P999K_URL=http://127.0.0.1:54843/codex/mcp` and the `codex-cloud` token.
 If loopback works and the Cloud conversation fails, check the selected
 transport and the conversation binding.
 
@@ -10,12 +10,12 @@ Local mode: run `999k-codex-receiver` without `--run`. `configuration_valid` pro
 ## 1. Define the helper
 
 ```sh
-# PIGEONMQ_URL and PIGEONMQ_TOKEN come from your secret store. Never echo them. Never use `set -x`.
+# P999K_URL and P999K_TOKEN come from your secret store. Never echo them. Never use `set -x`.
 mcp() {
   curl -sS -A 'curl/8' -w '\nHTTP %{http_code}\n' \
-    -H "Authorization: Bearer $PIGEONMQ_TOKEN" \
+    -H "Authorization: Bearer $P999K_TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    --data "$1" "$PIGEONMQ_URL"
+    --data "$1" "$P999K_URL"
 }
 call() { mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
 ```

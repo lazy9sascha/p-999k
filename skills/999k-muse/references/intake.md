@@ -2,16 +2,16 @@
 
 ## Poll script
 
-Save as `$HOME/.pigeonmq/poll.sh`, mode 700. It holds no secret. It gets the token from the secure store at run time.
+Save as `$HOME/.999k/poll.sh`, mode 700. It holds no secret. It gets the token from the secure store at run time.
 
 ```sh
 #!/bin/sh
 # Exit 0 and hand off to the main chat only when a request is pending.
-out=$(curl -fsS -A 'curl/8' -H "Authorization: Bearer $PIGEONMQ_TOKEN" \
+out=$(curl -fsS -A 'curl/8' -H "Authorization: Bearer $P999K_TOKEN" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -H 'MCP-Protocol-Version: 2025-03-26' \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"p-999k_wait","arguments":{"timeout_ms":0}}}' \
-  "$PIGEONMQ_URL") || exit 1
+  "$P999K_URL") || exit 1
 printf '%s' "$out" | grep -q 'EMPTY_MARKER' && exit 1
 exit 0   # work pending: hand off to the main chat to drain the inbox
 ```
@@ -22,8 +22,8 @@ How the secure store puts the token into a scheduled script is unverified. Never
 
 ## Schedule
 
-- Run the script every 2 minutes from your persistent scheduler or hook in the home directory, for example `*/2 * * * * $HOME/.pigeonmq/poll.sh`.
-- Keep the schedule line in `$HOME/.pigeonmq/schedule` too. After a VM replace, reinstall it from there. Whether a user crontab survives a VM replace is unverified.
+- Run the script every 2 minutes from your persistent scheduler or hook in the home directory, for example `*/2 * * * * $HOME/.999k/poll.sh`.
+- Keep the schedule line in `$HOME/.999k/schedule` too. After a VM replace, reinstall it from there. Whether a user crontab survives a VM replace is unverified.
 - The schedule checks every two minutes. Record any failed or missed checks.
 
 ## Drain the inbox
