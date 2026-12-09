@@ -351,6 +351,9 @@ fn private_peer_files_report_only_configuration_state() {
         .mode(0o700)
         .create(&managed)
         .unwrap();
+    let db = home.join(QUEUE);
+    Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let registry = home.join("pigeonmq-cloud-registration.json");
     let profiles = managed.join("relay-profiles.json");
     let records = json!({

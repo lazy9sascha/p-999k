@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-muse"
+  short_description: "Set up the Muse mailbox and its two-minute poller"
+  default_prompt: "Use $999k-muse to connect Muse to its mailbox and configure polling."

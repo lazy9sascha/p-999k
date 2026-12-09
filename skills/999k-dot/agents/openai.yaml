@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-dot"
+  short_description: "Connect ChatGPT to its Dot mailbox and check MCP Events"
+  default_prompt: "Use $999k-dot to connect Dot to its mailbox and check its Watch subscription."

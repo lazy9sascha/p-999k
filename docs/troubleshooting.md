@@ -4,11 +4,13 @@
 
 Run `999k doctor --home <home>` for a redacted report on the hub, private MCP socket, queue, tunnel, saved registration, and peer configuration.
 
-`peers.by_peer` reports per-peer wake and liveness state (`ready`, `pending_setup`, `attention`, or `degraded`), unclaimed backlog, and recent acknowledgement age for each peer configured in the home. Top-level `warnings` lists every peer that needs setup or attention along with a short remediation hint. Peer warnings do not change top-level `healthy`, which continues to reflect hub, socket, queue, and tunnel readiness.
+Read these fields together.
 
-If a managed peer's policy fails to load on macOS, `doctor` lists its path under `peers.disabled_routes`. The hub can report `ready` and serve the other peers while the overall report is unhealthy. Repair the listed policy, restart the managed hub, and check that the list is empty.
+- `healthy` reports whether the local hub and its required components are ready, including managed peer routes.
+- `peers.disabled_routes` lists managed routes whose policies failed to load on macOS. Any entry makes `healthy` false, even when the hub can serve other peers. Repair the listed policy and restart the managed hub.
+- `peers.by_peer` shows wake status, unclaimed backlog, and recent acknowledgment age where doctor can assess them. Top-level `warnings` gives recovery hints for peer liveness, unreadable diagnostic files, and retired files from earlier releases. These warnings alone do not change `healthy`. If the queue cannot be inspected, doctor omits peer liveness reports and adds a queue warning.
 
-Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid. Before rolling back a registration service, complete pending enrollments and back up its registry. Older registrars can discard retry records on their next write.
+Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
 For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
 
@@ -27,8 +29,6 @@ If a setup command fails, read its terminal error first. If `run` started, check
 
 If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
-
-On a managed hub, an invalid peer policy disables that peer at startup. Other peers can still serve requests. Repair the affected peer's policy and restart the managed hub to load it again.
 
 ## Older queue databases
 
@@ -165,7 +165,5 @@ Some failures come from limits in external platforms rather than the local hub.
 | Platform | Limit or failure mode | Mitigation |
 | --- | --- | --- |
 | Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
-| Cloudflare DNS (Free zone) | 200-record per-zone quota. | `999k-registration` checks the zone record count before creating new records (`DEFAULT_MAX_DNS_RECORDS`) and reuses matching records it already owns. |
 | External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Each stalled peer reports its wake mode, unclaimed count since its last ACK, and the exact recovery step. |
-| Paseo plugin registry | Official installs follow the Git commit pinned in `plugins.paseo.sh/index.json`, not the latest GitHub tag. | Check `plugins.paseo.sh/index.json` after a release and wait for the `getpaseo/plugins` update PR to merge before expecting Paseo users to receive the new version. |
-| Stale pre-cutover resources | Old connectors, paused scheduled tasks, retired bots, or leftover files in the 999K home (`dot-secure-tunnel`, `email-relay`, `email-relay-from`, `muse-pairing-origin`) can mask active routes or cause config drift. | Update existing connectors and bots in place during cutovers, keep only persistent Watch tasks active, and remove any retired files reported under `warnings` (`"peer": "legacy"`) by `999k doctor`. |
+| Retired files from earlier releases | Doctor lists unused files in the hub home under `"peer": "legacy"`. | Review the listed files and remove those you no longer use. |

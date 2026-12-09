@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-cloud-triage"
+  short_description: "Choose a 999K adapter for an unfamiliar agent"
+  default_prompt: "Use $999k-cloud-triage to assess this agent’s capabilities and select its adapter."
