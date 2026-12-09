@@ -394,7 +394,36 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
         }
         by_peer.insert(peer, report);
     }
+    if let Some(warning) = retired_legacy_warning(home) {
+        warnings.push(warning);
+    }
     (by_peer, warnings)
+}
+
+const RETIRED_LEGACY_FILES: &[&str] = &[
+    "dot-secure-tunnel",
+    "email-relay",
+    "email-relay-from",
+    "muse-pairing-origin",
+];
+
+fn retired_legacy_warning(home: &Path) -> Option<PeerWarning> {
+    let found: Vec<&str> = RETIRED_LEGACY_FILES
+        .iter()
+        .copied()
+        .filter(|name| present(&home.join(name)).unwrap_or(false))
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    Some(PeerWarning {
+        peer: "legacy".to_owned(),
+        state: PeerLiveness::Attention,
+        hint: format!(
+            "Retired pre-cutover files remain in the 999K home: {}. Remove unused legacy files to avoid config drift.",
+            found.join(", ")
+        ),
+    })
 }
 
 fn mailboxes(home: &Path) -> Result<Value, ()> {
@@ -562,6 +591,18 @@ mod tests {
             assert_eq!(connector_health(&mut tunnel, running), healthy);
             assert_eq!(tunnel, json!({"connector":{"state":state}}));
         }
+    }
+
+    #[test]
+    fn retired_legacy_warning_flags_only_pre_cutover_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(retired_legacy_warning(dir.path()).is_none());
+        std::fs::create_dir(dir.path().join("dot-secure-tunnel")).unwrap();
+        std::fs::write(dir.path().join("email-relay-from"), b"old").unwrap();
+        let warning = retired_legacy_warning(dir.path()).expect("expected legacy warning");
+        assert_eq!(warning.peer, "legacy");
+        assert_eq!(warning.state, PeerLiveness::Attention);
+        assert!(warning.hint.contains("dot-secure-tunnel, email-relay-from"));
     }
 
     fn stale_queue(seq: i64) -> PeerQueueSnapshot {
