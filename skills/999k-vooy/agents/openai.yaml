@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-vooy"
+  short_description: "Assess Vooy and its synthetic local mailbox route"
+  default_prompt: "Use $999k-vooy to assess local staging and report the unverified Vooy connection."

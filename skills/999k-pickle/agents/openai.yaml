@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-pickle"
+  short_description: "Report the missing Pickle mailbox route"
+  default_prompt: "Use $999k-pickle to check Pickle setup and report the missing route."

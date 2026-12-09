@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-codex"
+  short_description: "Connect a local or cloud Codex mailbox to 999K"
+  default_prompt: "Use $999k-codex to set up and verify the selected Codex mailbox."

@@ -1,8 +1,8 @@
 use super::{QUEUE, report, tunnel_health};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
 use radio999k::{
-    DotEventsSnapshot, PeerActivityReport, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig,
-    grok_wake, mailbox_generation, mcp_request, private_file, registration,
+    DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
+    mailbox_generation, mcp_request, private_file, registration,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -78,21 +78,10 @@ fn load_relay_profiles(home: &Path) -> Result<Option<RelayConfig>, ()> {
     let path = cloud_setup::require_home(&dir)
         .map_err(|_| ())?
         .join("relay-profiles.json");
-    if !present(&path)? {
+    let Some(value) = read_private_json_value(&path)? else {
         return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    private_file::open_private_file(&path)
-        .map_err(|_| ())?
-        .take(private_file::MAX_PRIVATE_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    if bytes.len() as u64 > private_file::MAX_PRIVATE_CONFIG_BYTES {
-        return Err(());
-    }
-    let profiles: RelayConfig =
-        serde_json::from_value(mcp_request::strict_json(&bytes).map_err(|_| ())?)
-            .map_err(|_| ())?;
+    };
+    let profiles: RelayConfig = serde_json::from_value(value).map_err(|_| ())?;
     if profiles.len() > 16
         || profiles.iter().any(|(mailbox, target)| {
             !grok_wake::valid_id(mailbox)
@@ -116,74 +105,110 @@ fn relay_profiles(home: &Path) -> Result<Value, ()> {
     }
 }
 
-fn read_private_json_value(path: &Path) -> Option<Value> {
-    if !present(path).ok()? {
-        return None;
+fn read_private_json_value(path: &Path) -> Result<Option<Value>, ()> {
+    if !present(path)? {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     private_file::open_private_file(path)
-        .ok()?
+        .map_err(|_| ())?
         .take(private_file::MAX_PRIVATE_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
-        .ok()?;
+        .map_err(|_| ())?;
     if bytes.len() as u64 > private_file::MAX_PRIVATE_CONFIG_BYTES {
-        return None;
+        return Err(());
     }
-    mcp_request::strict_json(&bytes).ok()
+    mcp_request::strict_json(&bytes).map(Some).map_err(|_| ())
 }
 
-fn load_grok_wake_status(home: &Path) -> Option<GrokWakeStatus> {
-    let value = read_private_json_value(&home.join(grok_wake::STATUS_FILE))?;
-    let state = value.get("state")?.as_str()?.to_owned();
+fn load_grok_wake_status(home: &Path) -> Result<Option<GrokWakeStatus>, ()> {
+    let Some(value) = read_private_json_value(&home.join(grok_wake::STATUS_FILE))? else {
+        return Ok(None);
+    };
+    let state = value
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or(())?
+        .to_owned();
     let rate_limited_until = value
-        .get("detail")
-        .and_then(|detail| detail.get("until"))
-        .and_then(Value::as_i64);
-    Some(GrokWakeStatus {
+        .pointer("/detail/until")
+        .map(|v| v.as_i64().ok_or(()))
+        .transpose()?;
+    Ok(Some(GrokWakeStatus {
         state,
         rate_limited_until,
-    })
+    }))
 }
 
-fn load_relay_state_after(home: &Path) -> BTreeMap<String, i64> {
-    let Ok(dir) = cloud_setup::require_home(&home.join(".pigeonmq-lifecycle")) else {
-        return BTreeMap::new();
+fn load_relay_state_after(home: &Path) -> Result<BTreeMap<String, i64>, ()> {
+    let dir = home.join(".pigeonmq-lifecycle");
+    if !present(&dir)? {
+        return Ok(BTreeMap::new());
+    }
+    let dir = cloud_setup::require_home(&dir).map_err(|_| ())?;
+    let Some(value) = read_private_json_value(&dir.join("relay-state.json"))? else {
+        return Ok(BTreeMap::new());
     };
-    let Some(value) = read_private_json_value(&dir.join("relay-state.json")) else {
-        return BTreeMap::new();
-    };
-    let Some(mailboxes) = value.get("mailboxes").and_then(Value::as_object) else {
-        return BTreeMap::new();
-    };
-    mailboxes
+    value
+        .get("mailboxes")
+        .and_then(Value::as_object)
+        .ok_or(())?
         .iter()
-        .filter_map(|(peer, entry)| {
-            let after = entry.get("after")?.as_i64()?;
-            Some((peer.clone(), after))
+        .map(|(peer, entry)| {
+            Ok((
+                peer.clone(),
+                entry.get("after").and_then(Value::as_i64).ok_or(())?,
+            ))
         })
         .collect()
 }
 
-fn has_dot_entry(home: &Path, filename: &str) -> bool {
-    read_private_json_value(&home.join(filename))
-        .and_then(|value| value.get("dot").filter(|entry| !entry.is_null()).cloned())
-        .is_some()
+fn file_warning(peer: &str, filename: &str) -> PeerWarning {
+    PeerWarning {
+        peer: peer.to_owned(),
+        state: PeerLiveness::Degraded,
+        hint: format!("Cannot read {filename}. Check its permissions, size, and JSON contents."),
+    }
 }
 
-fn discover_peers(home: &Path, relay_peers: &BTreeSet<String>) -> BTreeSet<String> {
+fn load_mailboxes(home: &Path) -> Result<Option<registration::Registrations>, ()> {
+    let path = home.join(crate::mailbox_startup::REGISTRATION);
+    if !present(&path)? {
+        return Ok(None);
+    }
+    registration::load_registrations(&path)
+        .map(Some)
+        .map_err(|_| ())
+}
+
+fn discover_peers(
+    home: &Path,
+    relay_peers: &BTreeSet<String>,
+    warnings: &mut Vec<PeerWarning>,
+) -> BTreeSet<String> {
     let mut peers = BTreeSet::new();
-    let reg_path = home.join(crate::mailbox_startup::REGISTRATION);
-    if present(&reg_path).unwrap_or(false)
-        && let Ok(registry) = registration::load_registrations(&reg_path)
-    {
-        for (id, entry) in &registry.0 {
-            if !entry.revoked && id == &entry.mailbox && KNOWN_PEERS.contains(&id.as_str()) {
-                peers.insert(id.clone());
+    match load_mailboxes(home) {
+        Ok(Some(registry)) => {
+            for (id, entry) in &registry.0 {
+                if !entry.revoked && id == &entry.mailbox && KNOWN_PEERS.contains(&id.as_str()) {
+                    peers.insert(id.clone());
+                }
             }
         }
+        Ok(None) => {}
+        Err(()) => warnings.push(file_warning(
+            "mailboxes",
+            crate::mailbox_startup::REGISTRATION,
+        )),
     }
-    if has_dot_entry(home, "cloudflare-access.json") || has_dot_entry(home, "orca-ingress.json") {
-        peers.insert("dot".to_owned());
+    for filename in ["cloudflare-access.json", "orca-ingress.json"] {
+        match read_private_json_value(&home.join(filename)) {
+            Ok(Some(value)) if value.get("dot").is_some_and(|entry| !entry.is_null()) => {
+                peers.insert("dot".to_owned());
+            }
+            Err(()) => warnings.push(file_warning("dot", filename)),
+            _ => {}
+        }
     }
     for peer in relay_peers {
         peers.insert(peer.clone());
@@ -354,35 +379,60 @@ fn evaluate_peer(
 }
 
 fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning>) {
-    let relay_peers: BTreeSet<String> = load_relay_profiles(home)
-        .ok()
-        .flatten()
-        .map(|profiles| profiles.into_keys().collect())
-        .unwrap_or_default();
-    let configured = discover_peers(home, &relay_peers);
-    if configured.is_empty() {
-        return (BTreeMap::new(), Vec::new());
-    }
-    let activity: PeerActivityReport = Queue::inspect_peer_activity(&home.join(QUEUE))
-        .ok()
-        .unwrap_or_default();
+    let mut warnings: Vec<_> = retired_legacy_warning(home).into_iter().collect();
+    let mut by_peer = BTreeMap::new();
+    let relay_peers = match load_relay_profiles(home) {
+        Ok(profiles) => profiles.unwrap_or_default().into_keys().collect(),
+        Err(()) => {
+            warnings.push(file_warning("relay", "relay-profiles.json"));
+            BTreeSet::new()
+        }
+    };
+    let configured = discover_peers(home, &relay_peers, &mut warnings);
     let grok_status = load_grok_wake_status(home);
+    if grok_status.is_err() {
+        warnings.push(file_warning("grok-bot", grok_wake::STATUS_FILE));
+    }
     let relay_after = load_relay_state_after(home);
+    if relay_after.is_err() {
+        warnings.push(file_warning(
+            "relay",
+            ".pigeonmq-lifecycle/relay-state.json",
+        ));
+    }
+    if configured.is_empty() {
+        return (by_peer, warnings);
+    }
+    let Ok(activity) = Queue::inspect_peer_activity(&home.join(QUEUE)) else {
+        warnings.push(PeerWarning {
+            peer: "queue".to_owned(),
+            state: PeerLiveness::Degraded,
+            hint: "Cannot inspect peer activity. Check that the queue database is readable and retry doctor.".to_owned(),
+        });
+        return (by_peer, warnings);
+    };
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let mut by_peer = BTreeMap::new();
-    let mut warnings = Vec::new();
     for peer in configured {
+        if (peer == "grok-bot" && grok_status.is_err())
+            || (!matches!(peer.as_str(), "grok-bot" | "muse" | "dot") && relay_after.is_err())
+        {
+            continue;
+        }
         let report = evaluate_peer(
             &peer,
             activity.by_recipient.get(&peer),
             activity.dot_events.as_ref(),
-            grok_status.as_ref(),
+            grok_status.as_ref().ok().and_then(Option::as_ref),
             relay_peers.contains(&peer),
-            relay_after.get(&peer).copied(),
+            relay_after
+                .as_ref()
+                .ok()
+                .and_then(|state| state.get(&peer))
+                .copied(),
             now_s,
         );
         if let Some(hint) = &report.hint {
@@ -393,9 +443,6 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
             });
         }
         by_peer.insert(peer, report);
-    }
-    if let Some(warning) = retired_legacy_warning(home) {
-        warnings.push(warning);
     }
     (by_peer, warnings)
 }
@@ -420,18 +467,16 @@ fn retired_legacy_warning(home: &Path) -> Option<PeerWarning> {
         peer: "legacy".to_owned(),
         state: PeerLiveness::Attention,
         hint: format!(
-            "Retired pre-cutover files remain in the 999K home: {}. Remove unused legacy files to avoid config drift.",
+            "Retired files from earlier releases remain in the 999K home: {}. Remove unused legacy files to avoid config drift.",
             found.join(", ")
         ),
     })
 }
 
 fn mailboxes(home: &Path) -> Result<Value, ()> {
-    let path = home.join(crate::mailbox_startup::REGISTRATION);
-    if !present(&path)? {
+    let Some(registry) = load_mailboxes(home)? else {
         return Ok(json!({"state":"absent"}));
-    }
-    let registry = registration::load_registrations(&path).map_err(|_| ())?;
+    };
     let active = registry
         .0
         .iter()
@@ -577,6 +622,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn connector_health_reports_only_owned_job_state() {
@@ -599,10 +645,55 @@ mod tests {
         assert!(retired_legacy_warning(dir.path()).is_none());
         std::fs::create_dir(dir.path().join("dot-secure-tunnel")).unwrap();
         std::fs::write(dir.path().join("email-relay-from"), b"old").unwrap();
-        let warning = retired_legacy_warning(dir.path()).expect("expected legacy warning");
+        let (peers, warnings) = evaluate_peers(dir.path());
+        assert!(peers.is_empty());
+        let [warning] = warnings.as_slice() else {
+            panic!("{warnings:?}")
+        };
         assert_eq!(warning.peer, "legacy");
         assert_eq!(warning.state, PeerLiveness::Attention);
         assert!(warning.hint.contains("dot-secure-tunnel, email-relay-from"));
+    }
+
+    #[test]
+    fn corrupt_queue_cannot_report_peer_liveness() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        private_file::replace_private(&home.join("orca-ingress.json"), br#"{"dot":{}}"#).unwrap();
+        private_file::replace_private(&home.join(QUEUE), b"invalid database").unwrap();
+        let (peers, warnings) = evaluate_peers(home);
+        assert!(peers.is_empty());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.peer == "queue" && w.state == PeerLiveness::Degraded)
+        );
+    }
+
+    #[test]
+    fn missing_and_corrupt_diagnostic_files_have_distinct_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lifecycle = home.join(".pigeonmq-lifecycle");
+        std::fs::create_dir(&lifecycle).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(evaluate_peers(home).1.is_empty());
+        let files = [
+            ("grok-bot", grok_wake::STATUS_FILE),
+            ("relay", ".pigeonmq-lifecycle/relay-state.json"),
+            ("mailboxes", crate::mailbox_startup::REGISTRATION),
+        ];
+        for (_, file) in files {
+            private_file::replace_private(&home.join(file), b"{").unwrap();
+        }
+        let (_, warnings) = evaluate_peers(home);
+        for (peer, file) in files {
+            assert!(warnings.iter().any(|w| w.peer == peer
+                && w.state == PeerLiveness::Degraded
+                && w.hint.contains(file)));
+        }
     }
 
     fn stale_queue(seq: i64) -> PeerQueueSnapshot {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "999k-grok"
+  short_description: "Set up the Grok Bot mailbox and webhook wake routine"
+  default_prompt: "Use $999k-grok to connect Grok Bot and verify its webhook wake routine."
