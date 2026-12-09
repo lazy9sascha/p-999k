@@ -22,7 +22,7 @@ fn secret() -> String {
     )
 }
 fn subscription(recipient: &str) -> Value {
-    json!({"name":"pigeonmq.message.created","arguments":{"recipient":recipient},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":secret()}})
+    json!({"name":"p-999k.message.created","arguments":{"recipient":recipient},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":secret()}})
 }
 fn echo(_: &EventsPolicy, request: SignedCallback<'_>) -> Result<CallbackResponse, CallbackError> {
     let body: Value = serde_json::from_slice(request.body).unwrap();

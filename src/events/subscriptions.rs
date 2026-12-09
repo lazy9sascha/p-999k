@@ -24,7 +24,7 @@ const BRIDGE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dot_event_subscriptions(
          CREATE TABLE IF NOT EXISTS dot_subscription_diagnostic(owner TEXT PRIMARY KEY,observed_at REAL NOT NULL,outcome TEXT NOT NULL,reason TEXT,ttl_mode TEXT NOT NULL,granted_expires REAL);";
 // Dot-only additive storage. Codex and legacy schema requirements are unchanged.
 const DOT_CUTOFF_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dot_subscription_cutoffs(subscription_id TEXT PRIMARY KEY,after_seq INTEGER NOT NULL);";
-const EVENT: &str = "pigeonmq.message.created";
+const EVENT: &str = "p-999k.message.created";
 type Result<T> = std::result::Result<T, PreflightError>;
 fn error(reason: &'static str) -> PreflightError {
     PreflightError {

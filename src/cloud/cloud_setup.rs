@@ -361,7 +361,7 @@ fn discover_at(home: &Path, app_roots: &[PathBuf]) -> io::Result<Vec<Value>> {
             "transport": "openai_secure_mcp_tunnel",
             "route": catalog::codex_http().route,
             "mailbox": catalog::codex().mailbox,
-            "events": "pigeonmq.message.created",
+            "events": "p-999k.message.created",
         },
         "queue": home.join(QUEUE),
         "server_policy": home.join(catalog::codex_http().policy_file),
@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(codex["queue"], json!(home.join(QUEUE)));
         assert_eq!(codex["connector"]["route"], "/codex/mcp");
         assert_eq!(codex["connector"]["transport"], "openai_secure_mcp_tunnel");
-        assert_eq!(codex["connector"]["events"], "pigeonmq.message.created");
+        assert_eq!(codex["connector"]["events"], "p-999k.message.created");
         assert!(codex.get("run_command").is_none());
         assert!(codex.get("run_arguments").is_none());
         assert_eq!(codex["events_prepare_command"], "codex-prepare");

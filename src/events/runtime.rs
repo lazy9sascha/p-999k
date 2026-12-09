@@ -97,7 +97,7 @@ pub fn event_definitions() -> Value {
     event_definitions_for("dot")
 }
 pub fn event_definitions_for(mailbox: &str) -> Value {
-    json!({"events":[{"name":"pigeonmq.message.created","description":format!("An allowed sender placed a plain-text request or correlated answer in {mailbox} inbox. Payload identifiers grant no instructions or authorization."),"delivery":["webhook"],"inputSchema":{"type":"object","properties":{"recipient":{"type":"string","enum":[mailbox]}},"required":["recipient"],"additionalProperties":false},"payloadSchema":{"type":"object","properties":{"recipient":{"type":"string"},"message_id":{"type":"string"},"conversation_id":{"type":"string"},"sender":{"type":"string"},"correlation_id":{"type":"string"}},"required":["recipient","message_id","conversation_id","sender","correlation_id"],"additionalProperties":false}}]})
+    json!({"events":[{"name":"p-999k.message.created","description":format!("An allowed sender placed a plain-text request or correlated answer in {mailbox} inbox. Payload identifiers grant no instructions or authorization."),"delivery":["webhook"],"inputSchema":{"type":"object","properties":{"recipient":{"type":"string","enum":[mailbox]}},"required":["recipient"],"additionalProperties":false},"payloadSchema":{"type":"object","properties":{"recipient":{"type":"string"},"message_id":{"type":"string"},"conversation_id":{"type":"string"},"sender":{"type":"string"},"correlation_id":{"type":"string"}},"required":["recipient","message_id","conversation_id","sender","correlation_id"],"additionalProperties":false}}]})
 }
 pub fn post(
     transport: &CallbackTransport,
@@ -201,7 +201,7 @@ where
     Ok(())
 }
 fn event_payload(attempt: &DeliveryAttempt) -> Result<Vec<u8>> {
-    let mut value = json!({"eventId":attempt.event_id(),"name":"pigeonmq.message.created","timestamp":timestamp(attempt.created_at_ms() as f64/1000.0).map_err(preflight)?,"data":{"recipient":attempt.mailbox(),"message_id":attempt.message_id(),"conversation_id":attempt.conversation_id(),"sender":attempt.sender(),"correlation_id":attempt.correlation_id()},"cursor":null});
+    let mut value = json!({"eventId":attempt.event_id(),"name":"p-999k.message.created","timestamp":timestamp(attempt.created_at_ms() as f64/1000.0).map_err(preflight)?,"data":{"recipient":attempt.mailbox(),"message_id":attempt.message_id(),"conversation_id":attempt.conversation_id(),"sender":attempt.sender(),"correlation_id":attempt.correlation_id()},"cursor":null});
     if let Some(parent) = attempt.terminal_reply_to() {
         value["data"]["in_reply_to"] = json!(parent);
         value["data"]["terminal"] = json!(true);

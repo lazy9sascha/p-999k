@@ -1,17 +1,17 @@
 # Check the Grok connection
 
-Run this from your own box. Read the URL and token from your secret store into `PIGEONMQ_URL` and `PIGEONMQ_TOKEN`.
+Run this from your own box. Read the URL and token from your secret store into `P999K_URL` and `P999K_TOKEN`.
 
 ## 1. Define the helper
 
 ```sh
-# PIGEONMQ_URL and PIGEONMQ_TOKEN come from your secret store. Never echo them. Never use `set -x`.
+# P999K_URL and P999K_TOKEN come from your secret store. Never echo them. Never use `set -x`.
 mcp() {
   curl -sS -A 'curl/8' -w '\nHTTP %{http_code}\n' \
-    -H "Authorization: Bearer $PIGEONMQ_TOKEN" \
+    -H "Authorization: Bearer $P999K_TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H 'MCP-Protocol-Version: 2025-03-26' \
-    --data "$1" "$PIGEONMQ_URL"
+    --data "$1" "$P999K_URL"
 }
 call() { mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
 ```

@@ -53,7 +53,7 @@ fn rpc(host: &DotHost, token: &str, method: &str, params: Value) -> (u16, Value)
     }
 }
 fn grant(recipient: &str) -> Value {
-    json!({"name":"pigeonmq.message.created","arguments":{"recipient":recipient},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":format!("whsec_{}",base64::engine::general_purpose::STANDARD.encode([7;32]))}})
+    json!({"name":"p-999k.message.created","arguments":{"recipient":recipient},"delivery":{"mode":"webhook","url":"https://callback.example.com/events","secret":format!("whsec_{}",base64::engine::general_purpose::STANDARD.encode([7;32]))}})
 }
 fn echo(_: &EventsPolicy, req: SignedCallback<'_>) -> Result<CallbackResponse, CallbackError> {
     assert!(
@@ -364,7 +364,7 @@ fn ordinary_and_terminal_wakes_keep_signed_metadata_and_the_existing_subscriptio
                     .contains_key("webhook-signature")
             );
             let body: Value = serde_json::from_slice(req.body).unwrap();
-            assert_eq!(body["name"], "pigeonmq.message.created");
+            assert_eq!(body["name"], "p-999k.message.created");
             delivered.push(body["data"].clone());
             Ok(CallbackResponse {
                 status: 200,

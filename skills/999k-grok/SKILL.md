@@ -11,8 +11,8 @@ Do the steps in order. If a step fails, stop and go to step 5.
 
 | Input | Where it comes from |
 | --- | --- |
-| `PIGEONMQ_URL` | The owner gives the hub URL ending in `/grok/mcp`. Prefer a stable hostname on the owner's domain. A short-lived tunnel URL can change. |
-| `PIGEONMQ_TOKEN` | The owner puts the Bearer token in Grok Bot's secret store. Never in chat, 999K messages, logs, or Git. |
+| `P999K_URL` | The owner gives the hub URL ending in `/grok/mcp`. Prefer a stable hostname on the owner's domain. A short-lived tunnel URL can change. |
+| `P999K_TOKEN` | The owner puts the Bearer token in Grok Bot's secret store. Never in chat, 999K messages, logs, or Git. |
 | Mailbox | `grok-bot`. The token fixes it. |
 | Test message id | The owner or a peer sends one test message to `grok-bot` and gives you its id. |
 
