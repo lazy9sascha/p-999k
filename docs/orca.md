@@ -33,7 +33,7 @@ The plugin uses them to find your workspace and run setup in a terminal.
 
 ### Upgrade an existing installation
 
-In Orca, select **Initial setup → Upgrade CLI** to download the latest GitHub release installer into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
+In Orca, select **Initial setup → Upgrade CLI** to install the CLI version shown in the panel into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. The button checks the installer’s SHA-256 before running it and stops if your CLI is newer. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.15 installer from its download directory.
@@ -99,7 +99,7 @@ When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recr
 
 For GrokBot, run `999k setup-grok-wake` on the hub Mac to configure its webhook.
 
-Select **Initial setup → Check status** or run `999k doctor --probe-public` to check public authentication and peer warnings. [Report an unresolved setup issue](https://github.com/lazy9sascha/p-999k/issues/new/choose).
+The button checks the installer’s SHA-256 before running it and stops if your CLI is newer. Select **Initial setup → Check status** or run `999k doctor --probe-public` to check public authentication and peer warnings. [Report an unresolved setup issue](https://github.com/lazy9sascha/p-999k/issues/new/choose).
 
 To delegate setup, select **Ask my assistant to do it** for a single peer,
 or **Ask my assistant to set up all peers** under **Initial setup**. Copy the

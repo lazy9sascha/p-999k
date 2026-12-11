@@ -102,6 +102,11 @@ from the repository root with Python 3 and `jq`.
 )
 ```
 
+The Orca upgrade button targets a published CLI release. When updating its
+target, set `upgradeVersion` and `installerSha256` together in
+`plugins/p-999k/setup.ts`. Check the versioned release asset's SHA-256
+before submitting the plugin for review.
+
 For a catalog release, commit the new plugin version in `plugins/p-999k`.
 Run `orca plugin release-entry plugins/p-999k` and add its output to the
 plugin's releases in `orca-catalog.json`. Validate the catalog with
