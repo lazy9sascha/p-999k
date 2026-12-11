@@ -7,8 +7,6 @@ use hosted_email::NoticeDeliveryError;
 use serde::Serialize;
 use std::fs::File;
 
-const DEFAULT_IDLE_RECLAIM_SECONDS: i64 = 14 * 24 * 60 * 60;
-
 #[derive(Deserialize, Serialize)]
 struct BoundResources {
     account_id: String,
@@ -169,6 +167,9 @@ impl Operator {
         let id = record.id;
         let phase = record.phase;
         let ever_connected = record.ever_connected;
+        if phase == LifecyclePhase::Expiring && self.hosted_exempt_installation == Some(id) {
+            return Err(pending());
+        }
         let resources = self.bound_resources(record.resources.as_deref())?;
         let hostname = self.hostname(id);
         let target = self.saved(id, &hostname, &resources);
@@ -178,13 +179,16 @@ impl Operator {
                 self.cloudflare.expire_unopened(&target).await
             }
             LifecyclePhase::Expiring => {
+                let exempt = self.hosted_exempt_installation.ok_or_else(pending)?;
+                let idle_seconds = self.idle_reclaim_seconds.ok_or_else(pending)?;
+                if !self
+                    .record(|registry| registry.has_ready_installation(exempt))
+                    .map_err(|_| pending())?
+                {
+                    return Err(pending());
+                }
                 self.cloudflare
-                    .expire_idle(
-                        &target,
-                        now,
-                        self.idle_reclaim_seconds
-                            .unwrap_or(DEFAULT_IDLE_RECLAIM_SECONDS),
-                    )
+                    .expire_idle(&target, now, idle_seconds)
                     .await
             }
             _ => return Err(unavailable()),
@@ -212,7 +216,9 @@ impl Operator {
             LifecyclePhase::Revoking | LifecyclePhase::Expiring => {
                 self.resume_removal(record, now).await
             }
-            LifecyclePhase::Ready if !record.ever_connected => {
+            LifecyclePhase::Ready
+                if !record.ever_connected && self.hosted_exempt_installation != Some(id) =>
+            {
                 let resources = self.bound_resources(record.resources.as_deref())?;
                 let hostname = self.hostname(id);
                 let saved = self.saved(id, &hostname, &resources);

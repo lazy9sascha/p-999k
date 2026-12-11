@@ -255,6 +255,11 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
     assert_eq!(phase(&operator, reconnecting), LifecyclePhase::Ready);
 
     drop(operator);
+    let mut paused = open();
+    paused.idle_reclaim_seconds = None;
+    paused.cleanup_once(now + 30).await;
+    assert_eq!(phase(&paused, idle), LifecyclePhase::Expiring);
+    drop(paused);
     let operator = open();
     operator.cleanup_once(now + 60).await;
     assert_eq!(phase(&operator, owner), LifecyclePhase::Ready);
