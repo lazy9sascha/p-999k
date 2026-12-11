@@ -2,7 +2,7 @@
 use crate::{cloud_credentials, hosted_enrollment, stdio_mcp};
 use serde_json::{Map, Value, json};
 use std::{
-    io::{self, IsTerminal, Read},
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -303,6 +303,20 @@ pub(crate) fn hosted_dot_resolver(db: &Path, policy: &Path) -> Option<PathBuf> {
         })
 }
 
+pub(super) fn valid_dot_email(s: &str) -> bool {
+    !s.chars().any(|c| c.is_whitespace() || c.is_control())
+        && s.split_once('@')
+            .is_some_and(|(l, r)| !l.is_empty() && !r.is_empty() && !r.contains('@'))
+}
+
+pub(super) fn has_saved_dot_email(home: &Path) -> bool {
+    super::read_private_json::<Map<String, Value>>(&home.join("cloudflare-access.json"))
+        .ok()
+        .flatten()
+        .and_then(|m| m.get("email").and_then(Value::as_str).map(valid_dot_email))
+        .unwrap_or(false)
+}
+
 pub(crate) fn configure_hosted_dot(
     home: &Path,
     origin: &str,
@@ -322,22 +336,9 @@ pub(crate) fn configure_hosted_dot(
         .map_err(|_| "Check the owner-private cloudflare-access.json file")?
         .unwrap_or_default();
     let saved_email = settings.get("email").and_then(Value::as_str);
-    let mut entered = String::new();
-    let prompted = email.is_none() && saved_email.is_none() && io::stdin().is_terminal();
-    if prompted {
-        eprintln!("Enter the Mac owner's email for Dot OAuth:");
-        io::stdin()
-            .read_line(&mut entered)
-            .map_err(|_| "Could not read owner email")?;
-    }
     let email = email
         .or(saved_email)
-        .or_else(|| prompted.then(|| entered.trim()))
-        .filter(|s| {
-            !s.chars().any(|c| c.is_whitespace() || c.is_control())
-                && s.split_once('@')
-                    .is_some_and(|(l, r)| !l.is_empty() && !r.is_empty() && !r.contains('@'))
-        })
+        .filter(|s| valid_dot_email(s))
         .ok_or("Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner.")?
         .to_owned();
     if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())

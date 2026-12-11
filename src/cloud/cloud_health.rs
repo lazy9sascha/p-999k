@@ -306,18 +306,18 @@ async fn public_auth_stage(url: Url) -> Result<(), &'static str> {
     let response = request(&client, url.clone())
         .await
         .map_err(public_request_error)?;
-    confirm_public_auth(url.path(), response).await
+    confirm_public_auth(&url, response).await
 }
 
-async fn confirm_public_auth(path: &str, response: Response) -> Result<(), &'static str> {
-    if matches!(path, "/dot/mcp" | "/codex/mcp")
+async fn confirm_public_auth(url: &Url, response: Response) -> Result<(), &'static str> {
+    if matches!(url.path(), "/dot/mcp" | "/codex/mcp")
         && response.status() == 401
         && response
             .headers()
             .get_all("www-authenticate")
             .iter()
             .filter_map(|h| h.to_str().ok())
-            .any(access_challenge)
+            .any(|header| access_challenge(url, header))
     {
         return Ok(());
     }
@@ -331,10 +331,22 @@ async fn confirm_public_auth(path: &str, response: Response) -> Result<(), &'sta
     }
 }
 
-fn access_challenge(header: &str) -> bool {
-    let lower = header.trim().to_ascii_lowercase();
-    lower.strip_prefix("bearer ").is_some_and(|params| {
-        params.contains("resource_metadata=") || params.contains("cloudflare-access")
+fn access_challenge(url: &Url, header: &str) -> bool {
+    let Some((scheme, parameters)) = header.trim().split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/cloudflare-access-protected-resource",
+    ]
+    .into_iter()
+    .filter_map(|prefix| url.join(&format!("{prefix}{}", url.path())).ok())
+    .any(|metadata_url| {
+        let expected = format!("resource_metadata=\"{metadata_url}\"");
+        parameters.split(',').any(|param| param.trim() == expected)
     })
 }
 
@@ -626,21 +638,60 @@ mod tests {
     #[tokio::test]
     async fn access_challenge_confirms_only_oauth_routes() {
         use http::Response;
-        for (path, status, header, accepted) in [
-            ("/dot/mcp", 401, "Bearer resource_metadata=fixture", true),
-            ("/codex/mcp", 401, "Bearer realm=cloudflare-access", true),
-            ("/muse/mcp", 401, "Bearer resource_metadata=fixture", false),
-            ("/dot/mcp", 403, "Bearer resource_metadata=fixture", false),
-            ("/dot/mcp", 401, "Basic realm=cloudflare-access", false),
+        for (raw_url, status, header, accepted) in [
+            (
+                "https://u-fixture.example.invalid/dot/mcp",
+                401,
+                r#"Bearer resource_metadata="https://u-fixture.example.invalid/.well-known/oauth-protected-resource/dot/mcp""#,
+                true,
+            ),
+            (
+                "https://u-fixture.example.invalid/codex/mcp",
+                401,
+                r#"Bearer realm="Cloudflare Access", resource_metadata="https://u-fixture.example.invalid/.well-known/cloudflare-access-protected-resource/codex/mcp""#,
+                true,
+            ),
+            (
+                "https://u-fixture.example.invalid/dot/mcp",
+                401,
+                r#"Bearer resource_metadata="https://other.example.invalid/.well-known/oauth-protected-resource/dot/mcp""#,
+                false,
+            ),
+            (
+                "https://u-fixture.example.invalid/dot/mcp",
+                401,
+                r#"Bearer resource_metadata="https://u-fixture.example.invalid/.well-known/oauth-protected-resource/muse/mcp""#,
+                false,
+            ),
+            (
+                "https://u-fixture.example.invalid/muse/mcp",
+                401,
+                r#"Bearer resource_metadata="https://u-fixture.example.invalid/.well-known/oauth-protected-resource/muse/mcp""#,
+                false,
+            ),
+            (
+                "https://u-fixture.example.invalid/dot/mcp",
+                403,
+                r#"Bearer resource_metadata="https://u-fixture.example.invalid/.well-known/oauth-protected-resource/dot/mcp""#,
+                false,
+            ),
+            (
+                "https://u-fixture.example.invalid/dot/mcp",
+                401,
+                r#"Basic resource_metadata="https://u-fixture.example.invalid/.well-known/oauth-protected-resource/dot/mcp""#,
+                false,
+            ),
         ] {
+            let url = Url::parse(raw_url).unwrap();
             let response = Response::builder()
                 .status(status)
                 .header("www-authenticate", header)
                 .body("")
                 .unwrap();
             assert_eq!(
-                confirm_public_auth(path, response.into()).await.is_ok(),
-                accepted
+                confirm_public_auth(&url, response.into()).await.is_ok(),
+                accepted,
+                "{raw_url} {status} {header}"
             );
         }
     }

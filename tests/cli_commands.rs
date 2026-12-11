@@ -450,3 +450,96 @@ fn hosted_reservation_requires_cloudflared_before_enrollment() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Install cloudflared first"));
     assert!(!home.join("hosted-enrollment.json").exists());
 }
+
+#[test]
+fn orca_panel_commands_parse_with_cli() {
+    let manifest_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let setup_ts = std::fs::read_to_string(manifest_root.join("plugins/p-999k/setup.ts")).unwrap();
+    assert!(setup_ts.contains("const hostedPeers = ['dot', ...pairingPeers]"));
+    assert!(setup_ts.contains("action === 'status'"));
+
+    let binary = env!("CARGO_BIN_EXE_999k");
+    let check_help = |args: &[&str], flags: &[&str]| {
+        let out = Command::new(binary).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for flag in flags {
+            assert!(stdout.contains(flag), "missing {flag} in {args:?}");
+        }
+    };
+    check_help(
+        &["init", "--help"],
+        &[
+            "--orca",
+            "--orca-peer",
+            "--orca-reserve-address",
+            "--reserve-address",
+        ],
+    );
+    check_help(&["pair", "offer", "--help"], &["<PEER>"]);
+    check_help(&["doctor", "--help"], &["--probe-public"]);
+
+    let fixture = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "--orca", "--home"][..],
+        &["init", "--reserve-address", "--home"][..],
+        &[
+            "init",
+            "--orca",
+            "--orca-peer",
+            "dot",
+            "--orca-reserve-address",
+            "--home",
+        ][..],
+        &[
+            "init",
+            "--orca",
+            "--orca-peer",
+            "cue",
+            "--orca-reserve-address",
+            "--home",
+        ][..],
+        &[
+            "init",
+            "--orca",
+            "--orca-peer",
+            "instinct",
+            "--orca-reserve-address",
+            "--home",
+        ][..],
+        &[
+            "init",
+            "--orca",
+            "--orca-peer",
+            "muse",
+            "--orca-reserve-address",
+            "--home",
+        ][..],
+        &[
+            "init",
+            "--orca",
+            "--orca-peer",
+            "grok-bot",
+            "--orca-reserve-address",
+            "--home",
+        ][..],
+        &["pair", "offer", "cue", "--home"][..],
+        &["doctor", "--probe-public", "--home"][..],
+    ] {
+        let out = Command::new(binary)
+            .args(args)
+            .arg(fixture.path().join("hub"))
+            .env("HOME", fixture.path())
+            .env("PATH", fixture.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        // Clap argument/parse errors exit 2; any panel-emitted command must parse cleanly (not exit 2).
+        assert_ne!(
+            out.status.code(),
+            Some(2),
+            "CLI rejected panel command shape {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

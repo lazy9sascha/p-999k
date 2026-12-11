@@ -499,6 +499,7 @@ pub(crate) fn onboard(
         && options.proof_original.is_none()
         && options.email_recipient.is_none()
         && !options.manual_wake
+        && !cfg!(test)
         && io::stdin().is_terminal()
         && !crate::lifecycle::has_email_recipient(home, peer)?
     {
@@ -507,7 +508,9 @@ pub(crate) fn onboard(
         } else {
             "mail.instinct.com"
         };
-        eprintln!("Enter the {peer} arrival email at {domain}, or press Enter for manual wake:");
+        eprintln!(
+            "Optional: enter your {peer} arrival email at {domain} for automatic wake notifications (press Enter to skip and use manual pull; you can add it later with --orca-email-recipient):"
+        );
         if io::stdin().read_line(&mut entered)? == 0 {
             return Err("Arrival email prompt closed.".into());
         }
@@ -523,6 +526,40 @@ pub(crate) fn onboard(
                 return Err(format!("Use the {peer} arrival address at {domain}.").into());
             }
             options.email_recipient = Some(address);
+        }
+    }
+    let mut dot_entered = String::new();
+    if options.selected == Some("dot")
+        && options.may_provision
+        && !options.retry
+        && options.proof_original.is_none()
+        && options.remote.dot_email.is_none()
+        && !cfg!(test)
+        && io::stdin().is_terminal()
+        && !remote::has_saved_dot_email(home)
+    {
+        let needs_hosted = options.remote.provider.is_some()
+            || crate::hosted_enrollment::staged_unix(home)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, scope, _)| scope.mcp_paths.iter().any(|p| p == "/dot/mcp"));
+        if needs_hosted {
+            eprintln!(
+                "Enter the Mac owner's Cloudflare Access sign-in email for Dot OAuth (used only to verify your ChatGPT OAuth assertion on this Mac):"
+            );
+            if io::stdin().read_line(&mut dot_entered)? == 0 {
+                return Err("Dot OAuth email prompt closed.".into());
+            }
+            let address = dot_entered.trim();
+            if !address.is_empty() {
+                if !remote::valid_dot_email(address) {
+                    return Err(
+                        "Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner."
+                            .into(),
+                    );
+                }
+                options.remote.dot_email = Some(address);
+            }
         }
     }
     options.validate_wake(home)?;
