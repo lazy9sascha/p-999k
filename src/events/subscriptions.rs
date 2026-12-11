@@ -32,6 +32,11 @@ fn error(reason: &'static str) -> PreflightError {
         code: -32602,
     }
 }
+pub(crate) fn expected_subscription_id(stored_owner: &str, url: &str, mailbox: &str) -> String {
+    let identity = json!([stored_owner, url, EVENT, {"recipient": mailbox}]);
+    format!("sub_{}", sha(identity.to_string().as_bytes()))
+}
+
 fn live(cancelled: &mut impl FnMut() -> bool) -> Result<()> {
     if cancelled() {
         Err(PreflightError {
@@ -377,9 +382,11 @@ impl SubscriptionStore {
             }
         })?;
         let stored_owner = Self::stored_owner(&self.connect()?, &policy)?;
-        let identity = serde_json::to_vec(&json!([stored_owner, url, EVENT, params["arguments"]]))
-            .map_err(|_| error("invalid_input"))?;
-        Ok((format!("sub_{}", sha(&identity)), stored_owner, policy))
+        Ok((
+            expected_subscription_id(&stored_owner, url, policy.mailbox()),
+            stored_owner,
+            policy,
+        ))
     }
     fn diagnostic(
         &self,

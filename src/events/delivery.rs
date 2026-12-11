@@ -267,6 +267,23 @@ impl EventDelivery {
             .query_map(params![stored_owner,now,self.allow_nonexpiring],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<std::result::Result<_,_>>()?;
         let mut candidates = Vec::new();
         for (sid, url) in subscriptions {
+            if sid
+                != super::subscriptions::expected_subscription_id(
+                    &stored_owner,
+                    &url,
+                    policy.mailbox(),
+                )
+            {
+                tx.execute(
+                    "UPDATE dot_event_subscriptions SET active=0 WHERE id=?1 AND owner=?2",
+                    params![sid, stored_owner],
+                )?;
+                tracing::warn!(
+                    component = "events_delivery",
+                    outcome = "retired_event_subscription"
+                );
+                continue;
+            }
             if !policy.callback_allowed(&url) {
                 continue;
             }

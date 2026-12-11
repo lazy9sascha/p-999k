@@ -31,7 +31,8 @@ fn human_demo() {
         "Linked reply: ",
         "Atomic ACK confirmed",
         "Restart verified",
-        "docs/quickstart.md",
+        "999k init --orca",
+        "999k quickstart",
     ] {
         assert!(output.contains(marker));
     }

@@ -428,7 +428,7 @@ fn enroll(
             }
         }
         if selected_mcp_path == Some("/dot/mcp") && oauth.is_none() {
-            return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
+            return Err("The registration provider did not return a Dot OAuth binding. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into());
         }
         finalize(&public_url, &reg.installation_id, &token)?;
         let next_dot_oauth = oauth.or_else(|| {
@@ -468,7 +468,7 @@ fn enroll(
     match procedure {
         Err(reason) if reason == "registration_expired" => {
             if crate::hosted_connector::load_connection(home)?.is_some() {
-                return Err("The saved hosted connection expired. Contact your operator to restore the address.".into());
+                return Err("The saved hosted connection expired. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into());
             }
             fs::remove_file(&path).map_err(|_| "cannot clear expired enrollment state")?;
             fs::File::open(home)
@@ -477,13 +477,13 @@ fn enroll(
             Err("Registration expired. Run the same command to request a new address.".into())
         }
         Err(reason) if reason == "registration_revoked" => Err(
-            "Registration was revoked. Do not reuse this enrollment. Contact the operator.".into(),
+            "Registration was revoked. Do not reuse this enrollment. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into(),
         ),
         Err(reason) if reason == "active_hosted_address" => Err(
             "This email already has a hosted address. Use the existing installation or your own HTTPS domain.".into(),
         ),
         Err(reason) if reason == "route_withdrawn" => Err(
-            "The operator withdrew this peer’s hosted route. Select another peer or ask the operator to restore this route.".into(),
+            "The operator withdrew this peer’s hosted route. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into(),
         ),
         Err(reason) if reason == "hosted_capacity" => Err(
             "Hosted addresses are full. Try again later or use your own HTTPS domain.".into(),
@@ -615,9 +615,11 @@ fn lifecycle_notice(phase: &str) -> &'static str {
         "expiring" => "The unused hosted connection is being removed.",
         "revoking" => "The operator has started removing public access.",
         "expired" => {
-            "The unused hosted connection expired. Contact your operator to restore the address."
+            "The unused hosted connection expired. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose."
         }
-        "revoked" => "Public access was revoked. Contact your operator to restore the address.",
+        "revoked" => {
+            "Public access was revoked. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose."
+        }
         _ => "Hosted registration status is unavailable.",
     }
 }
@@ -743,6 +745,9 @@ fn reserve(
     }
     let home =
         cloud_setup::require_home(home).map_err(|_| "hosted hub home must be owner-private")?;
+    crate::hosted_connector::preflight(None).map_err(
+        |_| "Install cloudflared first (for example, brew install cloudflared), then retry.",
+    )?;
     let selectable = intent == OriginIntent::SelectableUnix;
     let schedule = intent == OriginIntent::UnixV1 || selected_mcp_path.is_some();
     let public_url = enroll(
@@ -766,7 +771,7 @@ fn reserve(
         println!("Hosted address reserved.");
     }
     if selected_mcp_path == Some("/dot/mcp") && !configure_saved_dot(&home, dot_email)? {
-        return Err("The registration provider did not return a Dot OAuth binding. Contact your hosted registration operator, then repeat setup.".into());
+        return Err("The registration provider did not return a Dot OAuth binding. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into());
     }
     let scheduled = if schedule {
         match crate::lifecycle::schedule_hosted_unix(&home, selected_mcp_path) {
@@ -791,6 +796,9 @@ fn reserve(
     if selected_mcp_path.is_some() && !scheduled {
         return Err("The selected route is staged. Start its managed profile and repeat selected-peer setup.".into());
     }
+    println!(
+        "Check 999k hosted-status for the reservation. For a custom domain, see docs/orca.md#switch-to-your-own-domain."
+    );
     Ok(public_url)
 }
 
@@ -1672,7 +1680,7 @@ pub(crate) mod tests {
             |_, _, _| panic!("unexpected finalize"),
         )
         .unwrap_err();
-        assert!(error.contains("Contact your operator to restore the address"));
+        assert!(error.contains("docs/orca.md#switch-to-your-own-domain"));
         assert!(
             load(&path)
                 .unwrap()

@@ -142,7 +142,7 @@ pub(crate) fn run(json_output: bool) -> std::result::Result<(), Box<dyn std::err
         );
     } else {
         println!(
-            "Sent to demo-peer: {id}\nLinked reply: {reply}\nAtomic ACK confirmed.\nRestart verified: reply persisted and question was not redelivered.\nNext: docs/quickstart.md"
+            "Sent to demo-peer: {id}\nLinked reply: {reply}\nAtomic ACK confirmed.\nRestart verified: reply persisted and question was not redelivered.\nNext: run 999k init --orca or 999k quickstart"
         );
     }
     Ok(())

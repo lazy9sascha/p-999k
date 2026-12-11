@@ -476,4 +476,11 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
         .map(|w| w["peer"].as_str().unwrap())
         .collect();
     assert_eq!(warning_peers, vec!["dot", "grok-bot", "instinct"]);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE dot_event_subscriptions(id TEXT, owner TEXT, url TEXT, active INTEGER, expires REAL);
+        CREATE TABLE dot_event_outbox(subscription_id TEXT, state TEXT);
+        CREATE TABLE dot_subscription_diagnostic(owner TEXT, reason TEXT, outcome TEXT, observed_at REAL);
+        INSERT INTO dot_subscription_diagnostic VALUES ('generation/pigeonmq-cloud-dot','unsupported_subscription','rejected',1);").unwrap();
+    let (_, state) = doctor(&home, &[]);
+    assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "degraded");
 }

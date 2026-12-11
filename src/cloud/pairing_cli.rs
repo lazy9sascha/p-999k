@@ -108,6 +108,19 @@ struct Receipt {
     access_token: String,
 }
 
+fn pairing_failure(status: u16, peer: &str) -> String {
+    let hint = match status {
+        401 => format!("Pairing code expired or already used. Re-run 999k pair offer {peer}."),
+        403 => {
+            "Request blocked before the hub. Check the custom User-Agent or Access policy.".into()
+        }
+        404 => "The peer pairing route is not published on this endpoint.".into(),
+        502 | 503 | 530 => "Hub or tunnel unreachable. Run 999k doctor --probe-public.".into(),
+        _ => return format!("Pairing failed with HTTP {status} from the selected HTTPS endpoint"),
+    };
+    format!("Pairing failed with HTTP {status}. {hint}")
+}
+
 fn redeem(endpoint: &str, peer: &str, mcp: &str, code: &str) -> io::Result<String> {
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -122,9 +135,10 @@ fn redeem(endpoint: &str, peer: &str, mcp: &str, code: &str) -> io::Result<Strin
         .send()
         .map_err(|_| io::Error::other("Pairing request failed"))?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(io::Error::other(
-            "Pairing was refused by the selected HTTPS endpoint",
-        ));
+        return Err(io::Error::other(pairing_failure(
+            response.status().as_u16(),
+            peer,
+        )));
     }
     let mut body = Vec::new();
     response
@@ -303,6 +317,19 @@ pub(crate) fn run(action: &Action) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pairing_errors_explain_status_and_recovery() {
+        for (code, hint) in [
+            (401, "999k pair offer cue"),
+            (403, "User-Agent"),
+            (404, "route"),
+            (530, "doctor --probe-public"),
+        ] {
+            let message = super::pairing_failure(code, "cue");
+            assert!(message.contains(&code.to_string()) && message.contains(hint));
+        }
+    }
+
     use super::*;
 
     #[test]

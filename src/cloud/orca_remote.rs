@@ -144,6 +144,10 @@ fn configured_endpoint(home: &Path, peer: &str, route: &str) -> Result<Option<Ur
         .transpose()
 }
 
+const ATTACH_PEER: &str = "Select this peer in Orca setup to attach it to the reserved address.";
+
+const CONFIGURE_ROUTE: &str = "For operator-hosted setup, repeat the selected-peer command with --orca-reserve-address. For your own HTTPS ingress, add the peer’s exact MCP endpoint to your private orca-ingress.json.";
+
 fn peer_endpoint(
     home: &Path,
     peer: &str,
@@ -170,7 +174,7 @@ fn peer_endpoint(
             return endpoint(&format!("{}{route}", origin.trim_end_matches('/')), route)
                 .ok_or_else(|| "The approved hosted address is invalid".into());
         }
-        return Err("Select this peer in Orca setup to attach it to the reserved address.".into());
+        return Err(ATTACH_PEER.into());
     }
     let origin = if let Some(provider) = provider {
         hosted_enrollment::reserve_selected_peer(home, provider, route)?
@@ -179,7 +183,7 @@ fn peer_endpoint(
     {
         approved_origin
     } else {
-        return Err("For operator-hosted setup, repeat the selected-peer command with --orca-reserve-address. For your own HTTPS ingress, add the peer’s exact MCP endpoint to your private orca-ingress.json.".into());
+        return Err(CONFIGURE_ROUTE.into());
     };
     endpoint(&format!("{}{route}", origin.trim_end_matches('/')), route)
         .ok_or_else(|| "The approved hosted address is invalid".into())
@@ -299,6 +303,20 @@ pub(crate) fn hosted_dot_resolver(db: &Path, policy: &Path) -> Option<PathBuf> {
         })
 }
 
+pub(super) fn valid_dot_email(s: &str) -> bool {
+    !s.chars().any(|c| c.is_whitespace() || c.is_control())
+        && s.split_once('@')
+            .is_some_and(|(l, r)| !l.is_empty() && !r.is_empty() && !r.contains('@'))
+}
+
+pub(super) fn has_saved_dot_email(home: &Path) -> bool {
+    super::read_private_json::<Map<String, Value>>(&home.join("cloudflare-access.json"))
+        .ok()
+        .flatten()
+        .and_then(|m| m.get("email").and_then(Value::as_str).map(valid_dot_email))
+        .unwrap_or(false)
+}
+
 pub(crate) fn configure_hosted_dot(
     home: &Path,
     origin: &str,
@@ -320,11 +338,7 @@ pub(crate) fn configure_hosted_dot(
     let saved_email = settings.get("email").and_then(Value::as_str);
     let email = email
         .or(saved_email)
-        .filter(|s| {
-            !s.chars().any(|c| c.is_whitespace() || c.is_control())
-                && s.split_once('@')
-                    .is_some_and(|(l, r)| !l.is_empty() && !r.is_empty() && !r.contains('@'))
-        })
+        .filter(|s| valid_dot_email(s))
         .ok_or("Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner.")?
         .to_owned();
     if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())
@@ -451,9 +465,9 @@ fn prepare_dot(
     )))
 }
 
-pub(super) fn prepare(home: &Path, peer: &str, options: Options<'_>) {
+pub(super) fn prepare(home: &Path, peer: &str, options: Options<'_>) -> Result<(), String> {
     let Some(profile) = radio999k::mailbox_catalog::http_by_id(peer) else {
-        return;
+        return Ok(());
     };
     let route = profile.route;
     let waiting = |reason: &str| {
@@ -465,51 +479,44 @@ pub(super) fn prepare(home: &Path, peer: &str, options: Options<'_>) {
             Ok(None) => waiting(
                 "For direct OAuth, configure the protected Dot endpoint in owner-private orca-ingress.json. If you already use a private Secure MCP Tunnel, keep its existing connection.",
             ),
-            Err(reason) => waiting(&reason),
+            Err(reason) => return Err(reason),
         }
-        return;
+        return Ok(());
     }
-    let saved_provider = match hosted_enrollment::saved_route_provider(home, route) {
-        Ok(provider) => provider,
-        Err(reason) => {
-            waiting(&reason);
-            return;
-        }
-    };
+    let saved_provider = hosted_enrollment::saved_route_provider(home, route)?;
     let provider = options.provider.as_ref().or(saved_provider.as_ref());
     let url = match peer_endpoint(home, peer, route, provider) {
         Ok(url) => url,
-        Err(reason) => {
+        Err(reason) if matches!(reason.as_str(), ATTACH_PEER | CONFIGURE_ROUTE) => {
             waiting(&reason);
-            return;
+            return Ok(());
         }
+        Err(reason) => return Err(reason),
     };
     if provider.is_none()
-        && hosted_enrollment::staged_unix(home).is_ok_and(|staged| {
-            staged.is_some_and(|(_, scope, origin)| {
-                scope.mcp_paths.iter().any(|path| path == route)
-                    && endpoint(&format!("{}{route}", origin.trim_end_matches('/')), route).as_ref()
-                        == Some(&url)
-            })
+        && hosted_enrollment::staged_unix(home)?.is_some_and(|(_, scope, origin)| {
+            scope.mcp_paths.iter().any(|path| path == route)
+                && endpoint(&format!("{}{route}", origin.trim_end_matches('/')), route).as_ref()
+                    == Some(&url)
         })
         && let Err(err) = crate::lifecycle::schedule_hosted_unix(home, Some(route))
     {
-        waiting(&format!("The hosted credential is still staged: {err}"));
-        return;
+        return Err(format!("The hosted credential is still staged: {err}"));
     }
     let Some(bearer) = credential(home, peer, options.bearer_file) else {
         waiting(
             "The peer's private credential is unavailable. Pass --orca-remote-bearer-file with its owner-private bearer file.",
         );
-        return;
+        return Ok(());
     };
     if !probe(&url, peer, &bearer) {
         waiting(
             "The selected route did not prove authenticated MCP access. Review the ingress and matching peer credential, then repeat setup.",
         );
-        return;
+        return Ok(());
     }
     println!("Remote transport for {peer}: authenticated MCP route ready.");
+    Ok(())
 }
 
 #[cfg(test)]

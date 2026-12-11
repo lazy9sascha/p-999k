@@ -251,6 +251,14 @@ fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
             .is_err()
         );
     }
+    let mut retired = grant("dot");
+    retired["name"] = json!("pigeonmq.message.created");
+    let fault = r
+        .event_with(TOKEN, "events/subscribe", &retired, &context(), |_, _| {
+            panic!("retired event challenged")
+        })
+        .unwrap_err();
+    assert_eq!(fault.code, -32602);
     let mut foreign = grant("dot");
     foreign["delivery"]["url"] = json!("https://other.example.com/events");
     assert!(
@@ -304,6 +312,24 @@ fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
         Value::Null
     );
 }
+#[test]
+fn tick_retires_a_subscription_for_an_obsolete_event_before_delivery() {
+    let f = Fixture::new();
+    let r = f.prepared();
+    r.event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+        .unwrap();
+    f.conn()
+        .execute("UPDATE dot_event_subscriptions SET id='sub_OLD'", [])
+        .unwrap();
+    f.send("muse", "dot");
+    r.tick_with(&context(), |_, _| {
+        panic!("retired subscription received a callback")
+    })
+    .unwrap();
+    let state: (bool, i64) = f.conn().query_row("SELECT active, (SELECT count(*) FROM dot_event_outbox) FROM dot_event_subscriptions WHERE id='sub_OLD'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!(state, (false, 0));
+}
+
 #[test]
 fn ordinary_and_terminal_wakes_keep_signed_metadata_and_the_existing_subscription() {
     let f = Fixture::new();

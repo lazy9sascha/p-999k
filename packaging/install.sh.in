@@ -231,6 +231,9 @@ main() {
 
     if [ -n "$upgrade" ]; then
         for name in $backups; do printf 'Backup: %s.bak.%s\n' "$bin_dir/$name" "$$"; done
+        if [ "$(uname -s)" = Darwin ]; then
+            printf '%s\n' 'Restart managed services to load the new binary: launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"'
+        fi
         action=Upgraded
     else
         action=Installed
