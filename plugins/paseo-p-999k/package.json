@@ -12,7 +12,7 @@
     "typescript": "^5.9.3",
     "zod": "^4.6.7"
   },
-  "version": "0.3.15",
+  "version": "0.3.16",
   "description": "Connects opened Paseo agents to a local P-999K mailbox.",
   "repository": {
     "type": "git",
