@@ -16,7 +16,41 @@ const pairingPeers = ['muse', 'grok-bot', 'cue', 'instinct']
 const hostedPeers = ['dot', ...pairingPeers]
 
 export const previewNotice = 'P-999K is experimental. Hosted tunnel addresses stay active while connected, but unused addresses are reclaimed after 12 hours if never connected or 14 days continuously offline, and may be revoked when needed. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
-const upgradeCommand = `sh -euc 'tmp=$(mktemp -d "\${TMPDIR:-/tmp}/.999k-upgrade.XXXXXXXX"); cleanup() { rm -rf "$tmp"; }; trap cleanup 0; trap "exit 1" HUP INT TERM; curl -q --proto "=https" --proto-redir "=https" -fLsS -o "$tmp/install.sh" https://github.com/lazy9sascha/p-999k/releases/latest/download/install.sh; sh "$tmp/install.sh" --upgrade; uid=$(id -u); restarted=; for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then launchctl kickstart -k "gui/$uid/$label"; restarted=1; fi; done; if [ -n "$restarted" ]; then sleep 2; fi; "$HOME/.local/bin/999k" --version; "$HOME/.local/bin/999k" doctor --probe-public'`
+export const upgradeVersion = '0.3.15'
+const installerSha256 = '317900195e34b6da31d66ff6373847129b419b64414a548d0f4f4d76e873be2b'
+const upgradeCommand = `sh -euc '
+cli="$HOME/.local/bin/999k"
+if [ -x "$cli" ]; then
+  current=$("$cli" --version)
+  current=\${current#999k }
+  newest=$(printf "%s\\n" "$current" "${upgradeVersion}" | sort -V | tail -n 1)
+  if [ "$newest" != "${upgradeVersion}" ]; then
+    echo "Installed CLI $current is newer than ${upgradeVersion}. Update the Orca plugin first." >&2
+    exit 1
+  fi
+fi
+tmp=$(mktemp -d "\${TMPDIR:-/tmp}/.999k-upgrade.XXXXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup 0
+trap "exit 1" HUP INT TERM
+curl -q --proto "=https" --proto-redir "=https" -fLsS -o "$tmp/install.sh" https://github.com/lazy9sascha/p-999k/releases/download/v${upgradeVersion}/install.sh
+digest=$(shasum -a 256 < "$tmp/install.sh")
+if [ "\${digest%% *}" != "${installerSha256}" ]; then
+  echo "Upgrade stopped: installer SHA-256 mismatch." >&2
+  exit 1
+fi
+RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
+uid=$(id -u)
+restarted=
+for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do
+  if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$uid/$label"
+    restarted=1
+  fi
+done
+if [ -n "$restarted" ]; then sleep 2; fi
+"$cli" --version
+"$cli" doctor --probe-public'`
 export const ownDomainSetupGuide = [
   'Point your HTTPS proxy or tunnel at the existing hub on this Mac. Keep the current hub home and publish only the selected peer’s authenticated MCP and pairing routes. Dot uses a protected OAuth endpoint.',
   'In the owner-private orca-ingress.json in that hub home, set the peer ID to its exact HTTPS MCP URL. For example, use {"muse":"https://radio.example.com/muse/mcp"}. Keep entries for other peers.',

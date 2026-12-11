@@ -1,4 +1,8 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as worker from './worker'
 
 function hostFor(hostId: string | null) {
@@ -116,6 +120,31 @@ test('opens the upgrade terminal only for initial setup and rejects peer targets
   assert.equal(calls[0].title, 'P-999K upgrade')
   assert.match(calls[0].command, /install\.sh" --upgrade/)
   assert.match(calls[0].command, /launchctl kickstart -k "gui\/\$uid\/\$label"/)
-  assert.match(calls[0].command, /"\$HOME\/\.local\/bin\/999k" --version; "\$HOME\/\.local\/bin\/999k" doctor --probe-public/)
+  assert.match(calls[0].command, /"\$cli" --version\n"\$cli" doctor --probe-public/)
   await mounted.deactivate()
+})
+
+test('a changed release installer stops the upgrade before shell execution', async () => {
+  const host = hostFor('local')
+  const mounted = await mountWorker(worker, { host })
+  const home = mkdtempSync(join(tmpdir(), '999k-orca-upgrade-'))
+  try {
+    await mounted.request('setup.open', { target: 'initial', action: 'upgrade' })
+    const command = host.callsOf('terminal.create')[0].command
+    writeFileSync(join(home, 'curl'), [
+      '#!/bin/sh',
+      'while [ "$1" != "-o" ]; do shift; done',
+      'case "$3" in https://github.com/lazy9sascha/p-999k/releases/download/v*/install.sh) ;; *) exit 22 ;; esac',
+      `echo 'touch "$HOME/installer-ran"' > "$2"`
+    ].join('\n'), { mode: 0o700 })
+    const result = spawnSync('sh', ['-c', command], {
+      env: { HOME: home, TMPDIR: home, PATH: home + ':/usr/bin:/bin' }, encoding: 'utf8'
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /installer SHA-256 mismatch/)
+    assert.equal(existsSync(join(home, 'installer-ran')), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    await mounted.deactivate()
+  }
 })
