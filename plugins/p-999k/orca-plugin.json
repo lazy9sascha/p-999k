@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "p-999k",
   "name": "P-999K",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "description": "Not an API key. A local SQLite mailbox into Dot (ChatGPT), Muse, GrokBot, Cue, Instinct (Messages), and A2A 1.0 agents, with atomic reply and ACK.",
   "author": { "name": "999K" },
   "license": "MIT",
