@@ -31,12 +31,24 @@ pub(crate) enum ProviderLifecycleOutcome {
     Retained,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IdleStatus {
+    Active,
+    IdleExpired,
+    IdleRecent,
+    NeverConnected,
+    Unknown,
+}
+
 #[derive(Deserialize)]
 struct TunnelDetails {
     #[serde(flatten)]
     identity: Tunnel,
     status: Option<String>,
     conns_active_at: Option<String>,
+    conns_inactive_at: Option<String>,
+    #[serde(default)]
+    connections: Vec<serde_json::Value>,
     deleted_at: Option<String>,
 }
 
@@ -49,6 +61,32 @@ impl TunnelDetails {
             Some("inactive") => ConnectionHistory::NeverConnected,
             Some("healthy" | "degraded" | "down") => ConnectionHistory::PreviouslyConnected,
             _ => ConnectionHistory::Unknown,
+        }
+    }
+
+    fn idle_status(&self, now: i64, idle_seconds: i64) -> IdleStatus {
+        if self.conns_active_at.is_some()
+            || !self.connections.is_empty()
+            || matches!(self.status.as_deref(), Some("healthy" | "degraded"))
+        {
+            return IdleStatus::Active;
+        }
+        match self.status.as_deref() {
+            Some("inactive") => IdleStatus::NeverConnected,
+            Some("down") => {
+                let Some(raw) = self.conns_inactive_at.as_deref() else {
+                    return IdleStatus::Unknown;
+                };
+                let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) else {
+                    return IdleStatus::Unknown;
+                };
+                if now.saturating_sub(dt.timestamp()) >= idle_seconds {
+                    IdleStatus::IdleExpired
+                } else {
+                    IdleStatus::IdleRecent
+                }
+            }
+            _ => IdleStatus::Unknown,
         }
     }
 }
@@ -350,6 +388,21 @@ impl CloudflareProvisioner {
             .map_or(ConnectionHistory::Unknown, |tunnel| tunnel.history()))
     }
 
+    pub(crate) async fn tunnel_idle_status(
+        &self,
+        saved: &SavedCloudflareInstallation<'_>,
+        now: i64,
+        idle_seconds: i64,
+    ) -> Result<IdleStatus, ProvisionError> {
+        let targets = self.exact_targets(saved)?;
+        Ok(self
+            .read_tunnel(&targets)
+            .await?
+            .map_or(IdleStatus::Unknown, |tunnel| {
+                tunnel.idle_status(now, idle_seconds)
+            }))
+    }
+
     pub(crate) async fn inspect_owned(
         &self,
         saved: &SavedCloudflareInstallation<'_>,
@@ -406,36 +459,75 @@ impl CloudflareProvisioner {
         self.remove_dot_access(saved).await
     }
 
-    /// Call after the cutoff and sticky-history checks. Save the expiry attempt and
-    /// keep the exact IDs so an interrupted delete can finish removing its DNS.
-    pub(crate) async fn expire_unopened(
+    async fn cleanup_dns_and_access(
         &self,
         saved: &SavedCloudflareInstallation<'_>,
+        targets: &ExactTargets<'_>,
+    ) -> Result<ProviderLifecycleOutcome, ProvisionError> {
+        if self.dns_exists(targets).await? {
+            self.delete_exact(&targets.dns_path).await?;
+            if self.dns_exists(targets).await? {
+                return Ok(ProviderLifecycleOutcome::Pending);
+            }
+        }
+        self.remove_dot_access(saved).await
+    }
+
+    async fn expire_guarded(
+        &self,
+        saved: &SavedCloudflareInstallation<'_>,
+        check: impl FnOnce(&TunnelDetails, bool) -> Result<bool, ProvisionError>,
     ) -> Result<ProviderLifecycleOutcome, ProvisionError> {
         use ProviderLifecycleOutcome::*;
         let targets = self.exact_targets(saved)?;
         let route_present = self.dns_exists(&targets).await?;
         // Read the exact tunnel after checking DNS, immediately before plain deletion.
-        // Cloudflare checks for active connectors, but has no never-connected precondition.
+        // Plain DELETE refuses active connectors so live sessions are never severed.
         if let Some(tunnel) = self.read_tunnel(&targets).await? {
-            match tunnel.history() {
-                ConnectionHistory::NeverConnected => {}
-                ConnectionHistory::PreviouslyConnected if route_present => return Ok(Retained),
-                ConnectionHistory::PreviouslyConnected | ConnectionHistory::Unknown => {
-                    return Err(ProvisionError::Uncertain);
-                }
+            if !check(&tunnel, route_present)? {
+                return Ok(Retained);
             }
             self.delete_exact(&targets.tunnel_path).await?;
             if self.read_tunnel(&targets).await?.is_some() {
                 return Ok(Pending);
             }
         }
-        if self.dns_exists(&targets).await? {
-            self.delete_exact(&targets.dns_path).await?;
-            if self.dns_exists(&targets).await? {
-                return Ok(Pending);
+        self.cleanup_dns_and_access(saved, &targets).await
+    }
+
+    /// Call after the cutoff and sticky-history checks. Save the expiry attempt and
+    /// keep the exact IDs so an interrupted delete can finish removing its DNS.
+    pub(crate) async fn expire_unopened(
+        &self,
+        saved: &SavedCloudflareInstallation<'_>,
+    ) -> Result<ProviderLifecycleOutcome, ProvisionError> {
+        self.expire_guarded(saved, |tunnel, route_present| match tunnel.history() {
+            ConnectionHistory::NeverConnected => Ok(true),
+            ConnectionHistory::PreviouslyConnected if route_present => Ok(false),
+            ConnectionHistory::PreviouslyConnected | ConnectionHistory::Unknown => {
+                Err(ProvisionError::Uncertain)
             }
-        }
-        self.remove_dot_access(saved).await
+        })
+        .await
+    }
+
+    /// Call only after confirming the tunnel has remained `down` past the idle window.
+    pub(crate) async fn expire_idle(
+        &self,
+        saved: &SavedCloudflareInstallation<'_>,
+        now: i64,
+        idle_seconds: i64,
+    ) -> Result<ProviderLifecycleOutcome, ProvisionError> {
+        self.expire_guarded(saved, |tunnel, route_present| {
+            match tunnel.idle_status(now, idle_seconds) {
+                IdleStatus::IdleExpired => Ok(true),
+                IdleStatus::Active | IdleStatus::IdleRecent if route_present => Ok(false),
+                IdleStatus::Active
+                | IdleStatus::IdleRecent
+                | IdleStatus::NeverConnected
+                | IdleStatus::Unknown => Err(ProvisionError::Conflict),
+            }
+        })
+        .await
     }
 }

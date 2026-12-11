@@ -15,6 +15,8 @@ use std::{
 
 const KNOWN_PEERS: &[&str] = &["dot", "muse", "grok-bot", "cue", "instinct"];
 const STALE_UNCLAIMED_SECS: i64 = 300;
+const LATEST_RELEASE_URL: &str = "https://github.com/lazy9sascha/p-999k/releases/latest";
+const RELEASE_CHECK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -534,9 +536,109 @@ fn connector_health(tunnel: &mut Value, running: io::Result<Option<bool>>) -> bo
     state == "running"
 }
 
+fn parse_semver(value: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = value.split('.');
+    let segment = |part: Option<&str>| -> Option<u64> {
+        let part = part?;
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let major = segment(parts.next());
+    let minor = segment(parts.next());
+    let patch = segment(parts.next());
+    match (major, minor, patch, parts.next()) {
+        (Some(major), Some(minor), Some(patch), None) => Some((major, minor, patch)),
+        _ => None,
+    }
+}
+
+fn parse_latest_release_location(location: &str) -> Option<(String, (u64, u64, u64))> {
+    let raw = location
+        .strip_prefix("https://github.com/lazy9sascha/p-999k/releases/tag/v")
+        .or_else(|| location.strip_prefix("/lazy9sascha/p-999k/releases/tag/v"))?;
+    let parsed = parse_semver(raw)?;
+    Some((raw.to_owned(), parsed))
+}
+
+async fn fetch_latest_release(url: &str) -> Option<String> {
+    let client = super::client()
+        .https_only(url.starts_with("https://"))
+        .timeout(RELEASE_CHECK_BUDGET)
+        .user_agent(concat!("p-999k/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .ok()?;
+    let response = client.head(url).send().await.ok()?;
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
+    parse_latest_release_location(location).map(|(version, _)| version)
+}
+
+fn evaluate_cli_update(
+    current: &str,
+    probe_public: bool,
+    latest: Option<&str>,
+) -> (Value, Option<PeerWarning>) {
+    if !probe_public {
+        return (
+            json!({"version": current, "latest_check": "not_checked"}),
+            None,
+        );
+    }
+    let Some(latest_str) = latest else {
+        return (
+            json!({"version": current, "latest_check": "unavailable"}),
+            None,
+        );
+    };
+    let (Some(current_ver), Some(latest_ver)) = (parse_semver(current), parse_semver(latest_str))
+    else {
+        return (
+            json!({"version": current, "latest_check": "unavailable"}),
+            None,
+        );
+    };
+    if latest_ver > current_ver {
+        return (
+            json!({
+                "version": current,
+                "latest": latest_str,
+                "latest_check": "update_available",
+            }),
+            Some(PeerWarning {
+                peer: "cli".to_owned(),
+                state: PeerLiveness::Attention,
+                hint: format!(
+                    "999k {current} is behind latest release {latest_str}. Download the v{latest_str} install.sh, run `sh ./install.sh --upgrade`, restart loaded managed services (pigeonmq.hub, pigeonmq.hosted-connector, pigeonmq.email-relay), then verify `999k --version` and `999k doctor --probe-public`."
+                ),
+            }),
+        );
+    }
+    (
+        json!({
+            "version": current,
+            "latest": latest_str,
+            "latest_check": "up_to_date",
+        }),
+        None,
+    )
+}
+
 pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
     let mut result = json!({
-        "healthy":false, "hub":{"state":"unavailable"}, "socket":{"state":"unknown"},
+        "healthy":false,
+        "cli":{"version":env!("CARGO_PKG_VERSION"),"latest_check":"not_checked"},
+        "hub":{"state":"unavailable"}, "socket":{"state":"unknown"},
         "queue":{"state":"unavailable","never_claimed_backlog":null},
         "tunnel":{"state":"unknown","public_reachability":"not_checked"},
         "hosted_registration":{"state":"unknown"}, "peers":{"state":"unknown"},
@@ -548,10 +650,28 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
             .build()
     {
         result["peers"] = peer_diagnostics(&home);
-        let (by_peer, warnings) = evaluate_peers(&home);
+        let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
+        let ((health, _), fetched_latest) = runtime.block_on(async {
+            tokio::join!(report(&home, probe_public), async {
+                if probe_public {
+                    fetch_latest_release(LATEST_RELEASE_URL).await
+                } else {
+                    None
+                }
+            })
+        });
+        let (cli_info, cli_warning) = evaluate_cli_update(
+            env!("CARGO_PKG_VERSION"),
+            probe_public,
+            fetched_latest.as_deref(),
+        );
+        result["cli"] = cli_info;
+        if let Some(warning) = cli_warning {
+            warnings.push(warning);
+            warnings.sort_by(|a, b| a.peer.cmp(&b.peer));
+        }
         result["warnings"] = json!(warnings);
-        let (health, _) = runtime.block_on(report(&home, probe_public));
         result["queue"] = health["queue"].clone();
         let readable = health["queue"]["state"] == "readable"
             && Queue::check_readable(&home.join(QUEUE)).is_ok();
@@ -930,5 +1050,142 @@ mod tests {
         let r = evaluate_peer("muse", None, None, None, false, None, 1000);
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
+    }
+
+    #[test]
+    fn parses_strict_stable_semver_and_latest_redirect_locations() {
+        assert_eq!(parse_semver("0.3.14"), Some((0, 3, 14)));
+        assert_eq!(parse_semver("0.10.0"), Some((0, 10, 0)));
+        for rejected in [
+            "",
+            "0.3",
+            "0.3.14.1",
+            "0.3.14-rc.1",
+            "0.3.14+build.1",
+            "v0.3.14",
+            "01.2.3",
+            "0.02.3",
+            "0.2.03",
+        ] {
+            assert_eq!(parse_semver(rejected), None, "expected None for {rejected}");
+        }
+
+        assert_eq!(
+            parse_latest_release_location(
+                "https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.15"
+            ),
+            Some(("0.3.15".into(), (0, 3, 15)))
+        );
+        assert_eq!(
+            parse_latest_release_location("/lazy9sascha/p-999k/releases/tag/v0.10.0"),
+            Some(("0.10.0".into(), (0, 10, 0)))
+        );
+        for rejected in [
+            "https://evil.example/lazy9sascha/p-999k/releases/tag/v0.3.15",
+            "https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.15-rc.1",
+            "https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.15/",
+            "https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.15?foo=bar",
+            "https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.15#top",
+        ] {
+            assert_eq!(
+                parse_latest_release_location(rejected),
+                None,
+                "expected None for {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluates_cli_update_without_claiming_up_to_date_on_failure() {
+        assert_eq!(
+            evaluate_cli_update("0.3.14", false, Some("0.3.15")),
+            (
+                json!({"version": "0.3.14", "latest_check": "not_checked"}),
+                None
+            )
+        );
+        assert_eq!(
+            evaluate_cli_update("0.3.14", true, None),
+            (
+                json!({"version": "0.3.14", "latest_check": "unavailable"}),
+                None
+            )
+        );
+        assert_eq!(
+            evaluate_cli_update("0.3.14", true, Some("0.3.15-rc.1")),
+            (
+                json!({"version": "0.3.14", "latest_check": "unavailable"}),
+                None
+            )
+        );
+
+        for newer in ["0.3.15", "0.10.0"] {
+            let (info, warning) = evaluate_cli_update("0.3.14", true, Some(newer));
+            assert_eq!(
+                info,
+                json!({
+                    "version": "0.3.14",
+                    "latest": newer,
+                    "latest_check": "update_available"
+                })
+            );
+            let warning = warning.expect("expected update warning");
+            assert_eq!(warning.peer, "cli");
+            assert_eq!(warning.state, PeerLiveness::Attention);
+            assert!(warning.hint.contains("install.sh --upgrade"));
+            assert!(warning.hint.contains("pigeonmq.hub"));
+            assert!(warning.hint.contains("999k --version"));
+            assert!(warning.hint.contains("999k doctor --probe-public"));
+        }
+
+        for not_newer in ["0.3.14", "0.3.9"] {
+            let (info, warning) = evaluate_cli_update("0.3.14", true, Some(not_newer));
+            assert_eq!(
+                info,
+                json!({
+                    "version": "0.3.14",
+                    "latest": not_newer,
+                    "latest_check": "up_to_date"
+                })
+            );
+            assert_eq!(warning, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_release_reads_redirect_location_safely() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let serve_once = |response: &'static str| -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+            format!("http://{addr}/releases/latest")
+        };
+
+        let valid_url = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: https://github.com/lazy9sascha/p-999k/releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(
+            fetch_latest_release(&valid_url).await.as_deref(),
+            Some("9.9.9")
+        );
+
+        let prerelease_url = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: https://github.com/lazy9sascha/p-999k/releases/tag/v9.9.9-rc.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(fetch_latest_release(&prerelease_url).await, None);
+
+        let error_url =
+            serve_once("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(fetch_latest_release(&error_url).await, None);
     }
 }

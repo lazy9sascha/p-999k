@@ -98,8 +98,8 @@ struct Config {
     registration_origin: String,
     email_smtp: Option<SmtpSettings>,
     registration_notice_to: Option<String>,
-    first_hosted_reset_at: Option<String>,
-    hosted_reset_exempt_installation: Option<Uuid>,
+    idle_reclaim_days: Option<u32>,
+    hosted_exempt_installation: Option<Uuid>,
     max_hosted_addresses: Option<NonZeroU32>,
     #[serde(default, rename = "supabase_url")]
     _supabase_url: Option<serde::de::IgnoredAny>,
@@ -148,8 +148,8 @@ struct Operator {
     origin: Url,
     mailer: SmtpMailer,
     notice_to: Option<lettre::Address>,
-    first_hosted_reset_at: Option<i64>,
-    hosted_reset_exempt_installation: Option<Uuid>,
+    idle_reclaim_seconds: Option<i64>,
+    hosted_exempt_installation: Option<Uuid>,
     hosted_capacity: u32,
     email_key: [u8; 32],
     cloudflare: CloudflareProvisioner,
@@ -236,13 +236,22 @@ impl Operator {
             .map(str::parse)
             .transpose()
             .map_err(|_| io::Error::other("registration_notice_to must be an email address"))?;
-        let first_hosted_reset_at = config
-            .first_hosted_reset_at
-            .as_deref()
-            .map(chrono::DateTime::parse_from_rfc3339)
-            .transpose()
-            .map_err(|_| io::Error::other("first_hosted_reset_at must be an RFC 3339 timestamp"))?
-            .map(|date| date.timestamp());
+        let idle_reclaim_seconds = match config.idle_reclaim_days {
+            Some(days) => {
+                if !(1..=365).contains(&days) {
+                    return Err(io::Error::other(
+                        "idle_reclaim_days must be between 1 and 365",
+                    ));
+                }
+                if config.hosted_exempt_installation.is_none() {
+                    return Err(io::Error::other(
+                        "idle_reclaim_days requires hosted_exempt_installation",
+                    ));
+                }
+                Some(i64::from(days) * 86_400)
+            }
+            None => None,
+        };
         let email_key = read_private(&home.join("email-otp.key"))?
             .try_into()
             .map_err(|_| unavailable())?;
@@ -269,8 +278,8 @@ impl Operator {
         Ok(Self {
             mailer,
             notice_to,
-            first_hosted_reset_at,
-            hosted_reset_exempt_installation: config.hosted_reset_exempt_installation,
+            idle_reclaim_seconds,
+            hosted_exempt_installation: config.hosted_exempt_installation,
             hosted_capacity: config
                 .max_hosted_addresses
                 .map_or(DEFAULT_HOSTED_CAPACITY, NonZeroU32::get),

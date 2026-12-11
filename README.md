@@ -16,10 +16,13 @@ Your coding tool connects locally through `999k stdio-mcp` and leaves a request 
 - **Orca plugin:** Apple Silicon Mac with Orca 1.4.268 or later.
 - **Paseo plugin:** macOS with Paseo 0.14.0 or later ([`plugins/paseo-p-999k/`](plugins/paseo-p-999k/)).
 
-P-999K is experimental. The optional hosted service resets tunnel addresses on a
-five-day schedule. Your queue stays on your machine. For a stable address, use
-the same hub with your own HTTPS domain.
+P-999K is experimental. Opt-in hosted tunnel addresses stay active while connected,
+but unused addresses are reclaimed after 12 hours if never connected or 14 days
+continuously offline, and may be revoked when needed. Your queue stays on your
+machine. For a stable address, use the same hub with your own HTTPS domain.
 [Switch to your own domain](docs/orca.md#switch-to-your-own-domain)
+
+To hear about new releases, choose **Watch → Custom → Releases** on GitHub and follow the [upgrade steps](docs/quickstart.md#upgrade-an-existing-installation).
 
 ## Try A2A with an agent you run
 

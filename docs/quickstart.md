@@ -69,6 +69,8 @@ If you used another install directory, set `RADIO999K_BIN` to the absolute path 
 Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
+To receive release notices, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k). Starting in 0.3.15, `999k doctor --probe-public` also warns when a newer stable release is available.
+
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.14 installer from its download directory.
 
@@ -78,7 +80,7 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
-For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store. See the [installer notes](../packaging/README.md).
+For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$RADIO999K_BIN" --version` and `"$RADIO999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 
 ## Local MCP on macOS
 
