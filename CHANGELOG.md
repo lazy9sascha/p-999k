@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.16 - 2026-12-11
+
+The Orca Upgrade CLI action downloads the versioned 0.3.15 installer and verifies its SHA-256 before execution. It preserves newer local CLIs. To install CLI 0.3.16 directly, use the 0.3.16 release installer.
+
 ## 0.3.15 - 2026-12-11
 
 - Check for a stable CLI update with `999k doctor --probe-public`, or upgrade the installed CLI from the Orca panel.

@@ -17,13 +17,13 @@ For a new installation, run the 999K CLI installer in an empty directory.
 (
 	set -e
 	curl -q --proto '=https' --proto-redir '=https' -fLsS -o install.sh \
-		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.15/install.sh
+		https://github.com/lazy9sascha/p-999k/releases/download/v0.3.16/install.sh
 	sh ./install.sh
 	"$HOME/.local/bin/999k" --version
 )
 ```
 
-Check that the CLI prints `999k 0.3.15`. In Orca, open **Settings → Plugins**.
+Check that the CLI prints `999k 0.3.16`. In Orca, open **Settings → Plugins**.
 Turn on plugins if prompted. Search for **P-999K** by **lazy9sascha** in
 the Community catalog. Select **Review & install** or **Install**.
 Check the requested permissions, then select **Install & enable**.
@@ -36,7 +36,7 @@ The plugin uses them to find your workspace and run setup in a terminal.
 In Orca, select **Initial setup → Upgrade CLI** to install the CLI version shown in the panel into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. The button checks the installer’s SHA-256 before running it and stops if your CLI is newer. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
-For the default installation, run the 0.3.15 installer from its download directory.
+For the default installation, run the 0.3.16 installer from its download directory.
 
 ```sh
 sh ./install.sh --upgrade
