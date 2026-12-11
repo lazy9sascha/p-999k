@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.15 - 2026-12-11
+
+- Check for a stable CLI update with `999k doctor --probe-public`, or upgrade the installed CLI from the Orca panel.
+- Hosted operators can reclaim registrations after 14 continuously disconnected days while preserving the exempt installation. Interrupted cleanup rechecks the exemption before resuming.
+- Hosted setup and doctor now check Dot OAuth and report retired Watch subscriptions.
+
 ## 0.3.14 - 2026-12-09
 
 - `999k doctor` reports per-peer liveness (`peers.by_peer`), actionable `warnings`, unreadable diagnostic files, and retired home files from earlier releases.
