@@ -33,6 +33,8 @@ The plugin uses them to find your workspace and run setup in a terminal.
 
 ### Upgrade an existing installation
 
+In Orca, select **Initial setup → Upgrade CLI** to download the latest GitHub release installer into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
+
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.14 installer from its download directory.
 
@@ -42,10 +44,11 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
-Restart the managed services on macOS to load the upgraded binary.
+Restart loaded managed services on macOS to load the upgraded binary, then check `999k --version` and `999k doctor --probe-public`.
 
 ```sh
 launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+"$HOME/.local/bin/999k" --version && "$HOME/.local/bin/999k" doctor --probe-public
 ```
 
 When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recreate its Watch task once for `p-999k.message.created`.
@@ -105,11 +108,13 @@ approval it asks you to complete.
 
 ### Reserve a hosted address
 
-P-999K resets hosted tunnel addresses on a five-day schedule. Peers using those
-addresses lose access at each reset. The registrar operator can exempt a specific
-installation from scheduled resets. Your queue and pending requests stay
-on your Mac. Contact your operator to restore a hosted address. When the
-peer can reach your Mac again, [check the original request](troubleshooting.md#check-a-pending-orca-reply).
+P-999K keeps hosted tunnel addresses active while connected, but reclaims unused
+addresses after 12 hours if never connected or 14 days continuously offline, and
+may revoke addresses when needed. Peers using a reclaimed address lose access
+afterward. The registrar operator can exempt a specific installation from idle
+reclamation. Your queue and pending requests stay on your Mac. Contact your operator
+to restore a hosted address. When the peer can reach your Mac again,
+[check the original request](troubleshooting.md#check-a-pending-orca-reply).
 For a stable address, [use your own HTTPS domain](#use-your-own-https-domain).
 
 Each verified email address can hold one hosted address. Add peers to your

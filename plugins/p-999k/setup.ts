@@ -15,7 +15,8 @@ const setupTitle = 'P-999K setup'
 const pairingPeers = ['muse', 'grok-bot', 'cue', 'instinct']
 const hostedPeers = ['dot', ...pairingPeers]
 
-export const previewNotice = 'P-999K is experimental. P-999K resets its hosted tunnel addresses every 5 days. Peers using those addresses lose access at each reset. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
+export const previewNotice = 'P-999K is experimental. Hosted tunnel addresses stay active while connected, but unused addresses are reclaimed after 12 hours if never connected or 14 days continuously offline, and may be revoked when needed. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
+const upgradeCommand = `sh -euc 'tmp=$(mktemp -d "\${TMPDIR:-/tmp}/.999k-upgrade.XXXXXXXX"); cleanup() { rm -rf "$tmp"; }; trap cleanup 0; trap "exit 1" HUP INT TERM; curl -q --proto "=https" --proto-redir "=https" -fLsS -o "$tmp/install.sh" https://github.com/lazy9sascha/p-999k/releases/latest/download/install.sh; sh "$tmp/install.sh" --upgrade; uid=$(id -u); restarted=; for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then launchctl kickstart -k "gui/$uid/$label"; restarted=1; fi; done; if [ -n "$restarted" ]; then sleep 2; fi; "$HOME/.local/bin/999k" --version; "$HOME/.local/bin/999k" doctor --probe-public'`
 export const ownDomainSetupGuide = [
   'Point your HTTPS proxy or tunnel at the existing hub on this Mac. Keep the current hub home and publish only the selected peer’s authenticated MCP and pairing routes. Dot uses a protected OAuth endpoint.',
   'In the owner-private orca-ingress.json in that hub home, set the peer ID to its exact HTTPS MCP URL. For example, use {"muse":"https://radio.example.com/muse/mcp"}. Keep entries for other peers.',
@@ -54,6 +55,9 @@ export function setupFor(target: unknown, action: unknown = 'setup') {
   if (action === 'status' && option.value === initialTarget) {
     return { command: '"$HOME/.local/bin/999k" doctor --probe-public', title: 'P-999K status' }
   }
+  if (action === 'upgrade' && option.value === initialTarget) {
+    return { command: upgradeCommand, title: 'P-999K upgrade' }
+  }
   if (action === 'hosted' && option.value === initialTarget) {
     return { command: '"$HOME/.local/bin/999k" init --reserve-address', title: 'P-999K hosted address' }
   }
@@ -82,6 +86,6 @@ export function setupFor(target: unknown, action: unknown = 'setup') {
 
 declare module 'orca' {
   interface PluginRequests {
-    'setup.open': { input: { target: string; action?: 'pair' | 'hosted' | 'status' }; output: { opened: boolean } }
+    'setup.open': { input: { target: string; action?: 'pair' | 'hosted' | 'status' | 'upgrade' }; output: { opened: boolean } }
   }
 }

@@ -108,12 +108,13 @@ async fn malformed_access_responses_are_inconclusive_and_disabled_oauth_is_defin
 }
 
 #[tokio::test]
-async fn scheduled_reset_revokes_owned_connected_tunnels_and_resumes_after_restart() {
+async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reconnected_tunnels() {
     use crate::enrollment_store::LifecyclePhase;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
     let (home, operator) = crate::tests::fixture();
-    let first_reset = 1_800_000_000;
+    let now = 1_800_000_000;
+    let day = 24 * 60 * 60;
     let proof = URL_SAFE_NO_PAD.encode([7; 32]);
     let issue = |at| {
         let id = operator
@@ -134,45 +135,101 @@ async fn scheduled_reset_revokes_owned_connected_tunnels_and_resumes_after_resta
             .unwrap();
         id
     };
-    let old = issue(first_reset - 30);
-    let boundary = issue(first_reset);
-    let hostname = operator.hostname(old);
-    let replace = |value: &str| {
-        value
-            .replace(ACCOUNT, &operator.account_id)
-            .replace(ZONE, &operator.zone_id)
-            .replace(INSTALLATION, &old.to_string())
-            .replace(HOST, &hostname)
-    };
-    let (provider, server) = fixture(
-        vec![
-            tunnel_exact("GET", "healthy"),
-            dns_exact("GET"),
-            dns_exact("DELETE"),
-            dns_exact("GET").status(503),
-            tunnel_exact("GET", "healthy"),
-            dns_exact("GET").status(404),
-            connector_list("GET", json!([{}])),
-            connector_list("DELETE", json!(null)),
-            tunnel_exact("DELETE", "down"),
-            tunnel_exact("GET", "down").status(404),
-        ]
-        .into_iter()
-        .map(|step| Step {
+    let owner = issue(now - 30 * day);
+    let active = issue(now - 30 * day + 1);
+    let recent = issue(now - 30 * day + 2);
+    let idle = issue(now - 30 * day + 3);
+    let reconnecting = issue(now - 30 * day + 4);
+
+    let step_for = |target: Uuid, step: Step| {
+        let hostname = operator.hostname(target);
+        let replace = |value: &str| {
+            value
+                .replace(ACCOUNT, &operator.account_id)
+                .replace(ZONE, &operator.zone_id)
+                .replace(INSTALLATION, &target.to_string())
+                .replace(HOST, &hostname)
+        };
+        Step {
             path: replace(&step.path),
             result: serde_json::from_str(&replace(&step.result.to_string())).unwrap(),
             ..step
-        })
-        .collect(),
-    )
+        }
+    };
+    let tunnel_idle = |target: Uuid, inactive_secs_ago: i64| {
+        let mut step = tunnel_exact("GET", "down");
+        let ts = chrono::DateTime::from_timestamp(now - inactive_secs_ago, 0)
+            .unwrap()
+            .to_rfc3339();
+        step.result["conns_inactive_at"] = json!(ts);
+        step_for(target, step)
+    };
+    let active_get = || {
+        let mut active_step = tunnel_exact("GET", "healthy");
+        active_step.result["conns_active_at"] = json!("2027-01-15T08:00:00Z");
+        step_for(active, active_step)
+    };
+
+    let (provider, server) = fixture(vec![
+        // Pass 1: active retained, recent (<14d) retained, idle (>=14d) starts expiry and stops on DNS verify 503,
+        // reconnecting marks idle then reconnects on re-read without DELETE /connections.
+        active_get(),
+        tunnel_idle(recent, 13 * day),
+        tunnel_idle(idle, 15 * day),
+        step_for(idle, dns_exact("GET")),
+        tunnel_idle(idle, 15 * day),
+        step_for(idle, tunnel_exact("DELETE", "down")),
+        step_for(idle, tunnel_exact("GET", "down").status(404)),
+        step_for(idle, dns_exact("GET")),
+        step_for(idle, dns_exact("DELETE")),
+        step_for(idle, dns_exact("GET").status(503)),
+        tunnel_idle(reconnecting, 15 * day),
+        step_for(reconnecting, dns_exact("GET")),
+        step_for(reconnecting, {
+            let mut s = tunnel_exact("GET", "healthy");
+            s.result["conns_active_at"] = json!("2027-01-15T08:00:00Z");
+            s
+        }),
+        // Pass 2 after restart: resumes `idle` Expiring row to completion, keeps owner/active/recent/reconnecting.
+        step_for(idle, dns_exact("GET")),
+        step_for(idle, tunnel_exact("GET", "down").status(404)),
+        step_for(idle, dns_exact("GET")),
+        step_for(idle, dns_exact("DELETE")),
+        step_for(idle, dns_exact("GET").status(404)),
+        active_get(),
+        tunnel_idle(recent, 13 * day - 60),
+        tunnel_idle(reconnecting, 13 * day),
+    ])
     .await;
+
     let settings_path = home.path().join("settings.json");
-    let mut settings: serde_json::Value =
-        serde_json::from_slice(&crate::read_private(&settings_path).unwrap()).unwrap();
-    settings["first_hosted_reset_at"] = json!("2027-01-15T08:00:00Z");
+    let raw_settings = crate::read_private(&settings_path).unwrap();
+    let mut bad_settings: serde_json::Value = serde_json::from_slice(&raw_settings).unwrap();
+    bad_settings["idle_reclaim_days"] = json!(14);
     radio999k::private_file::replace_private(
         &settings_path,
-        &serde_json::to_vec(&settings).unwrap(),
+        &serde_json::to_vec(&bad_settings).unwrap(),
+    )
+    .unwrap();
+    assert!(crate::Operator::from_home(home.path()).is_err());
+
+    // Wrong / non-ready exempt installation fails closed before hitting Cloudflare.
+    bad_settings["hosted_exempt_installation"] = json!(Uuid::new_v4());
+    radio999k::private_file::replace_private(
+        &settings_path,
+        &serde_json::to_vec(&bad_settings).unwrap(),
+    )
+    .unwrap();
+    let mut wrong_exempt_op = crate::Operator::from_home(home.path()).unwrap();
+    wrong_exempt_op.cloudflare.api = provider.api.clone();
+    wrong_exempt_op.cleanup_once(now).await;
+    drop(wrong_exempt_op);
+
+    let mut valid_settings = bad_settings;
+    valid_settings["hosted_exempt_installation"] = json!(owner);
+    radio999k::private_file::replace_private(
+        &settings_path,
+        &serde_json::to_vec(&valid_settings).unwrap(),
     )
     .unwrap();
     radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
@@ -190,20 +247,26 @@ async fn scheduled_reset_revokes_owned_connected_tunnels_and_resumes_after_resta
     };
     drop(operator);
     let operator = open();
-    operator.cleanup_once(first_reset - 1).await;
-    assert_eq!(phase(&operator, old), LifecyclePhase::Ready);
-    operator.cleanup_once(first_reset).await;
-    assert_eq!(phase(&operator, old), LifecyclePhase::Revoking);
-    assert_eq!(phase(&operator, boundary), LifecyclePhase::Ready);
+    operator.cleanup_once(now).await;
+    assert_eq!(phase(&operator, owner), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, active), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, recent), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, idle), LifecyclePhase::Expiring);
+    assert_eq!(phase(&operator, reconnecting), LifecyclePhase::Ready);
 
     drop(operator);
+    let mut paused = open();
+    paused.idle_reclaim_seconds = None;
+    paused.cleanup_once(now + 30).await;
+    assert_eq!(phase(&paused, idle), LifecyclePhase::Expiring);
+    drop(paused);
     let operator = open();
-    operator.cleanup_once(first_reset + 60).await;
-    assert_eq!(phase(&operator, old), LifecyclePhase::Revoked);
-    operator
-        .cleanup_once(first_reset + 5 * 24 * 60 * 60 - 1)
-        .await;
-    assert_eq!(phase(&operator, boundary), LifecyclePhase::Ready);
+    operator.cleanup_once(now + 60).await;
+    assert_eq!(phase(&operator, owner), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, active), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, recent), LifecyclePhase::Ready);
+    assert_eq!(phase(&operator, idle), LifecyclePhase::Expired);
+    assert_eq!(phase(&operator, reconnecting), LifecyclePhase::Ready);
     server.await.unwrap();
 }
 

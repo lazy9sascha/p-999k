@@ -851,17 +851,27 @@ impl Registry {
         Ok(records)
     }
 
-    pub(crate) fn request_hosted_reset(
-        &mut self,
-        cutoff: i64,
-        exempt: Option<Uuid>,
-    ) -> Result<usize> {
-        Ok(self.connection.execute(
-            "UPDATE enrollments SET state = 'revoked', removal = 'revoking'
-             WHERE state = 'ready' AND resources IS NOT NULL AND issued_at < ?1
-               AND id IS NOT ?2",
-            params![cutoff, exempt.map(|id| id.to_string())],
-        )?)
+    pub(crate) fn has_ready_installation(&self, id: Uuid) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM enrollments WHERE id = ?1 AND state = 'ready' AND removal IS NULL)",
+            [id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )? == 1)
+    }
+
+    pub(crate) fn idle_reclaim_candidates(&self, exempt: Uuid) -> Result<Vec<LifecycleRecord>> {
+        let mut candidates = self.connection.prepare(
+            "SELECT id, state, removal, resources, ever_connected FROM enrollments
+             WHERE state = 'ready' AND removal IS NULL AND ever_connected = 1
+               AND resources IS NOT NULL AND id <> ?1
+             ORDER BY issued_at ASC, id ASC",
+        )?;
+        let mut rows = candidates.query([exempt.to_string()])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            records.push(lifecycle_row(row)?);
+        }
+        Ok(records)
     }
 
     pub(crate) fn request_revoke(&mut self, id: Uuid) -> Result<LifecycleRecord> {
@@ -902,6 +912,22 @@ impl Registry {
                  WHERE id = ?1 AND state = 'ready' AND resources IS NOT NULL
                    AND ever_connected = 0 AND issued_at <= ?2",
                 params![id, now.checked_sub(UNOPENED_SECONDS)],
+            )?;
+            require_change(changed)
+        })
+    }
+
+    /// Call after a current provider check reports the tunnel stayed offline past the idle window.
+    pub(crate) fn request_idle_expiry(&mut self, id: Uuid) -> Result<LifecycleRecord> {
+        self.change_lifecycle(id, |tx, id, record| {
+            if record.phase == LifecyclePhase::Expiring {
+                return Ok(());
+            }
+            let changed = tx.execute(
+                "UPDATE enrollments SET removal = 'expiring'
+                 WHERE id = ?1 AND state = 'ready' AND removal IS NULL
+                   AND resources IS NOT NULL AND ever_connected = 1",
+                [id],
             )?;
             require_change(changed)
         })
@@ -1226,33 +1252,64 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_reset_preserves_only_the_exempt_installation() {
+    fn idle_reclaim_selects_only_non_exempt_connected_installations_and_retains_on_recovery() {
         let home = private_home();
         let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
-        let mut ready = |email| {
-            let (id, admitted) = verify_address(&mut registry, email, 0, 2);
+        let mut ready = |email, connected| {
+            let (id, admitted) = verify_address(&mut registry, email, 0, 4);
             admitted.unwrap();
             registry.save_resources(id, b"fixture resource", 0).unwrap();
             registry.mark_ready(id, 0, false).unwrap();
+            if connected {
+                registry
+                    .retain_connected(id, LifecyclePhase::Ready)
+                    .unwrap();
+            }
             id
         };
-        let owner = ready("owner@example.test");
-        let other = ready("other@example.test");
+        let owner = ready("owner@example.test", true);
+        let guest = ready("guest@example.test", true);
+        let unopened = ready("unopened@example.test", false);
 
-        assert_eq!(registry.request_hosted_reset(1, Some(owner)).unwrap(), 1);
+        assert!(registry.has_ready_installation(owner).unwrap());
+        assert!(!registry.has_ready_installation(Uuid::new_v4()).unwrap());
+
+        let candidates: Vec<_> = registry
+            .idle_reclaim_candidates(owner)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(candidates, vec![guest]);
+        assert!(!candidates.contains(&unopened));
+
         assert_eq!(
-            registry.lifecycle(owner).unwrap().phase,
+            registry.request_idle_expiry(guest).unwrap().phase,
+            LifecyclePhase::Expiring
+        );
+        assert!(
+            registry.request_idle_expiry(unopened).is_err(),
+            "unopened row must not enter idle expiry"
+        );
+        assert_eq!(
+            registry
+                .retain_connected(guest, LifecyclePhase::Expiring)
+                .unwrap()
+                .phase,
             LifecyclePhase::Ready
         );
         assert_eq!(
-            registry.lifecycle(other).unwrap().phase,
-            LifecyclePhase::Revoking
+            registry.request_idle_expiry(guest).unwrap().phase,
+            LifecyclePhase::Expiring
         );
-        assert_eq!(registry.request_hosted_reset(2, Some(owner)).unwrap(), 0);
         assert_eq!(
-            registry.request_revoke(owner).unwrap().phase,
-            LifecyclePhase::Revoking
+            registry
+                .complete_removal(guest, LifecyclePhase::Expiring)
+                .unwrap()
+                .phase,
+            LifecyclePhase::Expired
         );
+        assert!(!registry.has_ready_installation(guest).unwrap());
     }
 
     #[test]
@@ -1287,7 +1344,10 @@ mod tests {
             Some(RegistryError::HostedCapacity)
         );
 
-        assert_eq!(registry.request_hosted_reset(1, None).unwrap(), 1);
+        assert_eq!(
+            registry.request_revoke(first).unwrap().phase,
+            LifecyclePhase::Revoking
+        );
         assert_eq!(
             verify_address(&mut registry, email, BROWSER_SECONDS + 1, 1)
                 .1

@@ -45,8 +45,10 @@ MCP traffic. The queue and mailbox credentials stay on your Mac.
 On macOS, the hub refreshes the installation marker beside its hosted Unix
 socket every hour. If temporary-file cleanup removed the marker before a
 restart, the hub can restore it after checking the private directory and stale socket.
-The registrar can revoke its hosted tunnel addresses on a five-day schedule
-and email the operator the time of each installation's first address issue.
+The registrar can reclaim unused hosted tunnel addresses after 12 hours if
+never connected or 14 days continuously offline (preserving active or exempted
+installations) and revoke addresses when needed, while optionally emailing the
+operator the time of each installation's first address issue.
 It uses a keyed email digest to limit each verified address to one hosted
 reservation and checks available capacity before it approves the reservation.
 You can route peers through [your own HTTPS domain](orca.md#use-your-own-https-domain)

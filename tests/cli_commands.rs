@@ -457,6 +457,7 @@ fn orca_panel_commands_parse_with_cli() {
     let setup_ts = std::fs::read_to_string(manifest_root.join("plugins/p-999k/setup.ts")).unwrap();
     assert!(setup_ts.contains("const hostedPeers = ['dot', ...pairingPeers]"));
     assert!(setup_ts.contains("action === 'status'"));
+    assert!(setup_ts.contains("action === 'upgrade'"));
 
     let binary = env!("CARGO_BIN_EXE_999k");
     let check_help = |args: &[&str], flags: &[&str]| {

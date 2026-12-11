@@ -1,17 +1,11 @@
 use super::*;
 use enrollment_store::{LifecyclePhase, LifecycleRecord};
 use hosted_cloudflare::lifecycle::{
-    ConnectionHistory, ProviderLifecycleOutcome, SavedCloudflareInstallation,
+    ConnectionHistory, IdleStatus, ProviderLifecycleOutcome, SavedCloudflareInstallation,
 };
 use hosted_email::NoticeDeliveryError;
 use serde::Serialize;
 use std::fs::File;
-
-const HOSTED_RESET_SECONDS: i64 = 5 * 24 * 60 * 60;
-
-fn hosted_reset_cutoff(first_reset_at: i64, now: i64) -> Option<i64> {
-    (now >= first_reset_at).then(|| now - (now - first_reset_at) % HOSTED_RESET_SECONDS)
-}
 
 #[derive(Deserialize, Serialize)]
 struct BoundResources {
@@ -154,7 +148,10 @@ impl Operator {
             .map_err(|_| unavailable())?;
         match record.phase {
             LifecyclePhase::Revoked | LifecyclePhase::Expired => Ok(()),
-            LifecyclePhase::Revoking => self.resume_removal(record).await,
+            LifecyclePhase::Revoking => {
+                let now = epoch_seconds().map_err(|_| unavailable())?;
+                self.resume_removal(record, now).await
+            }
             _ => Err(unavailable()),
         }
     }
@@ -166,15 +163,34 @@ impl Operator {
             .map_err(|_| unavailable())
     }
 
-    async fn resume_removal(&self, record: LifecycleRecord) -> io::Result<()> {
+    async fn resume_removal(&self, record: LifecycleRecord, now: i64) -> io::Result<()> {
         let id = record.id;
         let phase = record.phase;
+        let ever_connected = record.ever_connected;
+        if phase == LifecyclePhase::Expiring && self.hosted_exempt_installation == Some(id) {
+            return Err(pending());
+        }
         let resources = self.bound_resources(record.resources.as_deref())?;
         let hostname = self.hostname(id);
         let target = self.saved(id, &hostname, &resources);
         let result = match phase {
             LifecyclePhase::Revoking => self.cloudflare.revoke(&target).await,
-            LifecyclePhase::Expiring => self.cloudflare.expire_unopened(&target).await,
+            LifecyclePhase::Expiring if !ever_connected => {
+                self.cloudflare.expire_unopened(&target).await
+            }
+            LifecyclePhase::Expiring => {
+                let exempt = self.hosted_exempt_installation.ok_or_else(pending)?;
+                let idle_seconds = self.idle_reclaim_seconds.ok_or_else(pending)?;
+                if !self
+                    .record(|registry| registry.has_ready_installation(exempt))
+                    .map_err(|_| pending())?
+                {
+                    return Err(pending());
+                }
+                self.cloudflare
+                    .expire_idle(&target, now, idle_seconds)
+                    .await
+            }
             _ => return Err(unavailable()),
         }
         .map_err(|_| pending())?;
@@ -191,16 +207,18 @@ impl Operator {
         }
     }
 
-    async fn expire_if_unopened(&self, id: Uuid) -> io::Result<()> {
+    async fn expire_if_unopened(&self, id: Uuid, now: i64) -> io::Result<()> {
         let _guard = self.provider_guard()?;
         let record = self
             .record(|registry| registry.lifecycle(id))
             .map_err(|_| unavailable())?;
         match record.phase {
             LifecyclePhase::Revoking | LifecyclePhase::Expiring => {
-                self.resume_removal(record).await
+                self.resume_removal(record, now).await
             }
-            LifecyclePhase::Ready if !record.ever_connected => {
+            LifecyclePhase::Ready
+                if !record.ever_connected && self.hosted_exempt_installation != Some(id) =>
+            {
                 let resources = self.bound_resources(record.resources.as_deref())?;
                 let hostname = self.hostname(id);
                 let saved = self.saved(id, &hostname, &resources);
@@ -211,11 +229,10 @@ impl Operator {
                     .map_err(|_| pending())?
                 {
                     ConnectionHistory::NeverConnected => {
-                        let now = epoch_seconds().map_err(|_| unavailable())?;
                         let record = self
                             .record(|registry| registry.request_expiry(id, now))
                             .map_err(|_| pending())?;
-                        self.resume_removal(record).await
+                        self.resume_removal(record, now).await
                     }
                     ConnectionHistory::PreviouslyConnected => self
                         .record(|registry| registry.retain_connected(id, LifecyclePhase::Ready))
@@ -228,27 +245,40 @@ impl Operator {
         }
     }
 
-    fn request_hosted_reset(&self, cutoff: i64) -> io::Result<()> {
+    async fn expire_if_idle(&self, id: Uuid, now: i64, idle_seconds: i64) -> io::Result<()> {
         let _guard = self.provider_guard()?;
-        let count = self
-            .record(|registry| {
-                registry.request_hosted_reset(cutoff, self.hosted_reset_exempt_installation)
-            })
+        let record = self
+            .record(|registry| registry.lifecycle(id))
             .map_err(|_| unavailable())?;
-        if count > 0 {
-            tracing::info!(count, "scheduled hosted address reset requested");
+        match record.phase {
+            LifecyclePhase::Revoking | LifecyclePhase::Expiring => {
+                self.resume_removal(record, now).await
+            }
+            LifecyclePhase::Ready if record.ever_connected => {
+                let resources = self.bound_resources(record.resources.as_deref())?;
+                let hostname = self.hostname(id);
+                let saved = self.saved(id, &hostname, &resources);
+                match self
+                    .cloudflare
+                    .tunnel_idle_status(&saved, now, idle_seconds)
+                    .await
+                    .map_err(|_| pending())?
+                {
+                    IdleStatus::IdleExpired => {
+                        let record = self
+                            .record(|registry| registry.request_idle_expiry(id))
+                            .map_err(|_| pending())?;
+                        self.resume_removal(record, now).await
+                    }
+                    IdleStatus::Active | IdleStatus::IdleRecent => Ok(()),
+                    IdleStatus::NeverConnected | IdleStatus::Unknown => Err(pending()),
+                }
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     async fn cleanup_tunnels(&self, now: i64) {
-        if let Some(cutoff) = self
-            .first_hosted_reset_at
-            .and_then(|first| hosted_reset_cutoff(first, now))
-            && self.request_hosted_reset(cutoff).is_err()
-        {
-            tracing::warn!("scheduled hosted address reset pending");
-        }
         let Ok(candidates) = self.record(|registry| {
             registry.expire_email_attempts(now)?;
             registry.expire_unstarted_approvals(now)?;
@@ -258,8 +288,35 @@ impl Operator {
             return;
         };
         for record in candidates {
-            if self.expire_if_unopened(record.id).await.is_err() {
+            if self.expire_if_unopened(record.id, now).await.is_err() {
                 tracing::warn!("registration lifecycle operation pending");
+            }
+        }
+
+        if let (Some(idle_seconds), Some(exempt_id)) =
+            (self.idle_reclaim_seconds, self.hosted_exempt_installation)
+        {
+            let Ok(candidates) = self.record(|registry| {
+                if !registry.has_ready_installation(exempt_id)? {
+                    return Ok(None);
+                }
+                registry.idle_reclaim_candidates(exempt_id).map(Some)
+            }) else {
+                tracing::warn!("idle reclaim candidates unavailable");
+                return;
+            };
+            let Some(candidates) = candidates else {
+                tracing::warn!("idle reclaim skipped because exempt installation is not ready");
+                return;
+            };
+            for record in candidates {
+                if self
+                    .expire_if_idle(record.id, now, idle_seconds)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("idle reclaim operation pending");
+                }
             }
         }
     }
@@ -311,27 +368,5 @@ impl Operator {
             let Ok(now) = epoch_seconds() else { continue };
             self.cleanup_once(now).await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::hosted_reset_cutoff;
-
-    #[test]
-    fn reset_uses_the_latest_elapsed_five_day_boundary_after_downtime() {
-        let day = 24 * 60 * 60;
-        let first = 100 * day;
-        assert_eq!(hosted_reset_cutoff(first, first - 1), None);
-        assert_eq!(hosted_reset_cutoff(first, first), Some(first));
-        assert_eq!(hosted_reset_cutoff(first, first + 5 * day - 1), Some(first));
-        assert_eq!(
-            hosted_reset_cutoff(first, first + 5 * day),
-            Some(first + 5 * day)
-        );
-        assert_eq!(
-            hosted_reset_cutoff(first, first + 16 * day),
-            Some(first + 15 * day)
-        );
     }
 }

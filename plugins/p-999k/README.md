@@ -31,9 +31,10 @@ Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the CLI at `
 
 For pairing, enter the one-time setup code in the peer’s private setup. If the app requires a stored mailbox credential, redeem the one-time setup code and save the resulting Bearer token in its secure credential field.
 
-P-999K is experimental. Opt-in hosted tunnel addresses reset every 5 days.
-Use your own HTTPS domain for a stable address. Your hub and queue stay on your
-Mac when you switch.
+P-999K is experimental. Hosted tunnel addresses stay active while connected,
+but unused addresses are reclaimed after 12 hours if never connected or 14 days
+continuously offline, and may be revoked when needed. Use your own HTTPS domain
+for a stable address. Your hub and queue stay on your Mac when you switch.
 
 ## Manage the plugin
 

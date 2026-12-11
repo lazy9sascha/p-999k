@@ -34,9 +34,22 @@ test('reserves a hosted address from initial setup', async () => {
     return { opened: true }
   } } })
   const view = await mount(panel, { host })
-  assert.ok(view.find({ text: /resets its hosted tunnel addresses every 5 days/ }))
+  assert.ok(view.find({ text: /14 days continuously offline/ }))
   await view.press({ text: 'Reserve hosted address' })
   assert.ok(view.find({ text: 'Terminal opened. Continue in “P-999K hosted address”.' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('opens the CLI upgrade flow from initial setup after showing target and restart impact', async () => {
+  const host = mockHost({ requests: { 'setup.open': (input) => {
+    assert.deepEqual(input, { target: 'initial', action: 'upgrade' })
+    return { opened: true }
+  } } })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ text: /briefly restarts any loaded managed services/ }))
+  await view.press({ text: 'Upgrade CLI' })
+  assert.ok(view.find({ text: 'Terminal opened. Continue in “P-999K upgrade”.' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
