@@ -74,23 +74,29 @@ test('issues a code only for an allowed pairing target on a local workspace', as
 test('reserves an address and attaches each pairing peer through its own terminal', async () => {
   const host = hostFor('local')
   const mounted = await mountWorker(worker, { host })
-  await assert.rejects(mounted.request('setup.open', { target: 'dot', action: 'hosted' }))
+  await assert.rejects(mounted.request('setup.open', { target: 'dot', action: 'status' }))
   assert.deepEqual(host.callsOf('terminal.create'), [])
+  await mounted.request('setup.open', { target: 'initial', action: 'status' })
   await mounted.request('setup.open', { target: 'initial', action: 'hosted' })
-  const pairingPeers = [
+  const hostedPeers = [
+    { id: 'dot', name: 'Dot' },
     { id: 'muse', name: 'Muse' },
     { id: 'grok-bot', name: 'GrokBot' },
     { id: 'cue', name: 'Cue' },
     { id: 'instinct', name: 'Instinct' }
   ]
-  for (const { id } of pairingPeers) {
+  for (const { id } of hostedPeers) {
     await mounted.request('setup.open', { target: id, action: 'hosted' })
   }
   assert.deepEqual(host.callsOf('terminal.create'), [{
     workspaceId: 'fixture',
+    title: 'P-999K status',
+    command: '"$HOME/.local/bin/999k" doctor --probe-public'
+  }, {
+    workspaceId: 'fixture',
     title: 'P-999K hosted address',
     command: '"$HOME/.local/bin/999k" init --reserve-address'
-  }, ...pairingPeers.map(({ id, name }) => ({
+  }, ...hostedPeers.map(({ id, name }) => ({
     workspaceId: 'fixture',
     title: `P-999K hosted setup · ${name}`,
     command: `"$HOME/.local/bin/999k" init --orca --orca-peer ${id} --orca-reserve-address`

@@ -1,0 +1,29 @@
+name: Setup problem
+description: Report a problem connecting a peer or upgrading your hub.
+body:
+  - type: input
+    id: peer
+    attributes:
+      label: Which peer did you select?
+    validations:
+      required: true
+  - type: textarea
+    id: step
+    attributes:
+      label: Which setup step did you reach, and what happened?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of 999k --version
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted output of 999k doctor --probe-public
+      description: Remove tokens, webhook URLs, emails, live hostnames, and private paths before pasting JSON.
+      render: json

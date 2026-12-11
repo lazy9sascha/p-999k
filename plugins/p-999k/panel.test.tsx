@@ -17,6 +17,17 @@ test('waits for a click and reports a terminal opening', async () => {
   await view.unmount()
 })
 
+test('opens the public doctor from initial setup', async () => {
+  const host = mockHost({ requests: { 'setup.open': (input) => {
+    assert.deepEqual(input, { target: 'initial', action: 'status' })
+    return { opened: true }
+  } } })
+  const view = await mount(panel, { host })
+  await view.press({ text: 'Check status' })
+  assert.ok(view.find({ text: 'Terminal opened. Continue in “P-999K status”.' }))
+  await view.unmount()
+})
+
 test('reserves a hosted address from initial setup', async () => {
   const host = mockHost({ requests: { 'setup.open': (input) => {
     assert.deepEqual(input, { target: 'initial', action: 'hosted' })
@@ -38,7 +49,7 @@ test('offers a single address-first Computer Use request for all five peers', as
   assert.match(request.props.code, /--orca-email-recipient <email>.*--orca-manual-wake only if the owner explicitly declines/)
   assert.match(request.props.code, /init --reserve-address.*init --orca --orca-peer <id>/)
   assert.match(request.props.code, /dot, instinct, cue, muse, grok-bot/)
-  assert.match(request.props.code, /add --orca-reserve-address for muse, grok-bot, cue, instinct/)
+  assert.match(request.props.code, /add --orca-reserve-address for dot, muse, grok-bot, cue, instinct/)
   assert.match(request.props.code, /Transfer the saved address and code directly into the form/)
   assert.deepEqual(view.errors, [])
   await view.unmount()
@@ -110,6 +121,8 @@ test('asks for a code only after the owner chooses a supported peer and presses 
   assert.equal(view.find({ text: 'Get a setup code' }), null)
   await view.select({ label: 'Setup target' }, 'dot')
   assert.equal(view.find({ text: 'Get a setup code' }), null)
+  await view.press({ text: 'I’ll do it myself' })
+  assert.ok(view.find({ text: 'Set up hosted address' }))
   await view.select({ label: 'Setup target' }, 'muse')
   await view.press({ text: 'I’ll do it myself' })
   assert.deepEqual(calls, [])
@@ -158,6 +171,7 @@ test('offers a copyable Computer Use request without opening a terminal', async 
   await view.press({ text: 'Ask my assistant to do it' })
   const dot = view.find({ label: 'Computer Use request' })
   assert.ok(dot)
+  assert.match(dot.props.code, /--orca-peer dot --orca-reserve-address/)
   assert.match(dot.props.code, /Secure MCP Tunnel/)
   assert.ok(!dot.props.code.includes('pair offer'))
   await view.press({ text: 'I’ll do it myself' })

@@ -10,6 +10,7 @@ domain. Both use the queue on your Mac.
 
 Use an Apple Silicon Mac with Orca 1.4.268 or later. For an existing CLI, follow the
 [upgrade steps](#upgrade-an-existing-installation).
+For hosted addresses, install `cloudflared` first with `brew install cloudflared`.
 For a new installation, run the 999K CLI installer in an empty directory.
 
 ```sh
@@ -41,6 +42,14 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
+Restart the managed services on macOS to load the upgraded binary.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+```
+
+When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recreate its Watch task once for `p-999k.message.created`.
+
 ## Connect a peer
 
 1. Open a local workspace. In the right sidebar, choose
@@ -58,7 +67,7 @@ The installer backs up each binary it replaces and restores the backups if the u
 3. In **Setup target**, select your peer and choose **I’ll do it myself**.
    For a hosted address, choose **Set up hosted address** or
    [attach the peer from the terminal](#attach-a-peer-from-the-orca-terminal).
-   For your own domain or Dot, choose **Open setup terminal**.
+   For your own domain or an existing Dot tunnel, choose **Open setup terminal**.
    If Orca asks you to create or approve the relay, follow the prompt.
    Run any resume command in the same workspace.
 4. Finish setup in the app you already use.
@@ -74,10 +83,20 @@ The installer backs up each binary it replaces and restores the backups if the u
      URL as a private MCP app in ChatGPT. Before you approve OAuth, read the
      notice in the setup terminal or [check what OAuth uses and what the hub
      stores](configuration.md#oauth-sign-in-and-message-data).
+     After OAuth approval, **enable Dot Watch**:
+
+     1. Check that both the Access app and its Allow policy use a [one-month session](troubleshooting.md#external-platform-limits).
+     2. In ChatGPT, create a Watch task for `p-999k.message.created` with recipient `dot`.
+     3. Send a new project request and confirm Dot answers it while the conversation is idle.
+
      If you use a private tunnel, select its app in the intended Dot conversation.
 
 5. Ask the app to list its mailbox tools. Then
    [verify the first reply](#verify-the-first-reply).
+
+For GrokBot, run `999k setup-grok-wake` on the hub Mac to configure its webhook.
+
+Select **Initial setup → Check status** or run `999k doctor --probe-public` to check public authentication and peer warnings. [Report an unresolved setup issue](https://github.com/lazy9sascha/p-999k/issues/new/choose).
 
 To delegate setup, select **Ask my assistant to do it** for a single peer,
 or **Ask my assistant to set up all peers** under **Initial setup**. Copy the
@@ -140,14 +159,13 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 For hosted Dot, use the email you sign in to Cloudflare Access with on this Mac.
 
 ```sh
-999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email owner@example.com
+999k init --orca --orca-peer dot --orca-reserve-address
 ```
 
-You can omit the flag if the hub already has your email in its private Access
-configuration. When the terminal reports **OAuth discovery ready**, add the
+Setup uses the email saved in the private Access configuration or prompts for it in the terminal. For unattended setup, pass `--orca-dot-email <EMAIL>`. When the terminal reports **OAuth discovery ready**, add the
 protected Dot URL to ChatGPT.
 
-For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
+For managed Cue and Instinct setup, enter the arrival email when prompted or press Enter for manual pull. For unattended setup, pass `--orca-email-recipient <EMAIL>` if the profile has no saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
 
 For automatic intake, verify that Cue’s active `bot.cue.im` recipient has a trigger rule for every `P-999K arrival` email. In Instinct, disable repeat-email suppression for these notifications.
 

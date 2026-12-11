@@ -18,7 +18,7 @@ function selectTarget(value: string): void {
   set(status, '')
 }
 
-async function openSetup(action?: 'pair' | 'hosted'): Promise<void> {
+async function openSetup(action?: 'pair' | 'hosted' | 'status'): Promise<void> {
   if (read(opening)) return
   const selection = read(target)
   const setup = setupFor(selection, action)
@@ -84,6 +84,7 @@ export default function Panel() {
           )}
           {isInitial && (
             <Stack gap="sm">
+              <Button disabled={read(opening)} onPress={() => openSetup('status')}>Check status</Button>
               <Button onPress={() => set(showOwnDomain, !ownDomainOpen)}>
                 {ownDomainOpen ? 'Hide own-domain guide' : 'Use my own domain'}
               </Button>
@@ -135,6 +136,7 @@ export default function Panel() {
           )}
         </Stack>
       )}
+      <Text>Report setup issues at https://github.com/lazy9sascha/p-999k/issues</Text>
     </Stack>
   )
 }

@@ -303,7 +303,24 @@ async fn public_auth_stage(url: Url) -> Result<(), &'static str> {
         builder = builder.resolve(name, SocketAddr::new(addresses[0], 443));
     }
     let client = builder.build().map_err(|_| "public_probe_unavailable")?;
-    let response = request(&client, url).await.map_err(public_request_error)?;
+    let response = request(&client, url.clone())
+        .await
+        .map_err(public_request_error)?;
+    confirm_public_auth(url.path(), response).await
+}
+
+async fn confirm_public_auth(path: &str, response: Response) -> Result<(), &'static str> {
+    if matches!(path, "/dot/mcp" | "/codex/mcp")
+        && response.status() == 401
+        && response
+            .headers()
+            .get_all("www-authenticate")
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .any(access_challenge)
+    {
+        return Ok(());
+    }
     if expected_error(response, 401, "unauthorized")
         .await
         .map_err(public_request_error)?
@@ -312,6 +329,13 @@ async fn public_auth_stage(url: Url) -> Result<(), &'static str> {
     } else {
         Err("public_auth_stage_not_confirmed")
     }
+}
+
+fn access_challenge(header: &str) -> bool {
+    let lower = header.trim().to_ascii_lowercase();
+    lower.strip_prefix("bearer ").is_some_and(|params| {
+        params.contains("resource_metadata=") || params.contains("cloudflare-access")
+    })
 }
 
 fn public_request_error(error: reqwest::Error) -> &'static str {
@@ -597,6 +621,28 @@ mod tests {
         assert!(!watchdog.missed(miss));
         assert!(!watchdog.missed(miss));
         assert!(watchdog.missed(miss));
+    }
+
+    #[tokio::test]
+    async fn access_challenge_confirms_only_oauth_routes() {
+        use http::Response;
+        for (path, status, header, accepted) in [
+            ("/dot/mcp", 401, "Bearer resource_metadata=fixture", true),
+            ("/codex/mcp", 401, "Bearer realm=cloudflare-access", true),
+            ("/muse/mcp", 401, "Bearer resource_metadata=fixture", false),
+            ("/dot/mcp", 403, "Bearer resource_metadata=fixture", false),
+            ("/dot/mcp", 401, "Basic realm=cloudflare-access", false),
+        ] {
+            let response = Response::builder()
+                .status(status)
+                .header("www-authenticate", header)
+                .body("")
+                .unwrap();
+            assert_eq!(
+                confirm_public_auth(path, response.into()).await.is_ok(),
+                accepted
+            );
+        }
     }
 
     #[tokio::test]

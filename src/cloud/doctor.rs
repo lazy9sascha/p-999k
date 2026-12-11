@@ -243,9 +243,16 @@ fn evaluate_peer(
                     "inactive_subscriptions": e.inactive_subscriptions,
                     "outbox_stopped": e.outbox_stopped,
                     "outbox_pending": e.outbox_pending,
+                    "mismatched_active_subscriptions": e.mismatched_active_subscriptions,
+                    "last_subscribe_rejected_reason": e.last_subscribe_rejected_reason,
                 })
             });
-            let (state, hint) = if events.outbox_stopped > 0 {
+            let (state, hint) = if events.mismatched_active_subscriptions > 0
+                || events.last_subscribe_rejected_reason.as_deref()
+                    == Some("unsupported_subscription")
+            {
+                (PeerLiveness::Degraded, Some("Dot Watch is bound to a retired event name. Refresh the Dot app in ChatGPT and recreate its Watch task for p-999k.message.created.".into()))
+            } else if events.outbox_stopped > 0 {
                 (
                     PeerLiveness::Degraded,
                     Some(
@@ -253,6 +260,8 @@ fn evaluate_peer(
                             .to_owned(),
                     ),
                 )
+            } else if events.active_subscriptions > 0 && stale_unclaimed {
+                (PeerLiveness::Attention, Some("Dot has unclaimed messages waiting longer than 5 minutes. Check ChatGPT Watch status and Dot delivery.".into()))
             } else if events.active_subscriptions > 0 {
                 (PeerLiveness::Ready, None)
             } else if events.inactive_subscriptions > 0 {
@@ -721,6 +730,7 @@ mod tests {
             inactive_subscriptions: 0,
             outbox_stopped: 1,
             outbox_pending: 0,
+            ..Default::default()
         };
         let r = evaluate_peer("dot", None, Some(&stopped), None, false, None, 1000);
         assert_eq!(r.wake_mode, WakeMode::Events);
@@ -732,16 +742,40 @@ mod tests {
             inactive_subscriptions: 0,
             outbox_stopped: 0,
             outbox_pending: 0,
+            ..Default::default()
         };
         let r = evaluate_peer("dot", None, Some(&active), None, false, None, 1000);
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
+
+        for retired in [
+            DotEventsSnapshot {
+                mismatched_active_subscriptions: 1,
+                ..active.clone()
+            },
+            DotEventsSnapshot {
+                last_subscribe_rejected_reason: Some("unsupported_subscription".into()),
+                ..active.clone()
+            },
+        ] {
+            let report = evaluate_peer("dot", None, Some(&retired), None, false, None, 1000);
+            assert_eq!(report.state, PeerLiveness::Degraded);
+            assert!(report.hint.unwrap().contains("recreate its Watch"));
+        }
+        let stale = PeerQueueSnapshot {
+            unclaimed_count: 1,
+            oldest_unclaimed_age_ms: Some(301000),
+            ..Default::default()
+        };
+        let report = evaluate_peer("dot", Some(&stale), Some(&active), None, false, None, 1000);
+        assert_eq!(report.state, PeerLiveness::Attention);
 
         let inactive = DotEventsSnapshot {
             active_subscriptions: 0,
             inactive_subscriptions: 2,
             outbox_stopped: 0,
             outbox_pending: 0,
+            ..Default::default()
         };
         let r = evaluate_peer("dot", None, Some(&inactive), None, false, None, 1000);
         assert_eq!(r.state, PeerLiveness::Attention);

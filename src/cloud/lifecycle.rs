@@ -276,7 +276,7 @@ fn registration(binding: &Binding, home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(REGISTRATION))
 }
 
-fn validate_email(name: &str, value: &str) -> io::Result<()> {
+pub(crate) fn validate_email(name: &str, value: &str) -> io::Result<()> {
     let address = value.split_once('@');
     if !matches!(name, "cue" | "instinct")
         || value.len() > 254

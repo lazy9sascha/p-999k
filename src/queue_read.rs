@@ -26,6 +26,8 @@ pub struct PeerQueueSnapshot {
 pub struct DotEventsSnapshot {
     pub active_subscriptions: i64,
     pub inactive_subscriptions: i64,
+    pub mismatched_active_subscriptions: i64,
+    pub last_subscribe_rejected_reason: Option<String>,
     pub outbox_stopped: i64,
     pub outbox_pending: i64,
 }
@@ -436,27 +438,44 @@ impl Queue {
         )?;
         let dot_events = if dot_tables == 2 {
             let now_s = (now as f64) / 1000.0;
-            let (active_subscriptions, inactive_subscriptions): (i64, i64) = connection.query_row(
-                "SELECT
-                     COALESCE(SUM(CASE WHEN active = 1 AND (expires = 0.0 OR expires > ?1) THEN 1 ELSE 0 END), 0),
-                     COALESCE(SUM(CASE WHEN active = 0 OR (expires > 0.0 AND expires <= ?1) THEN 1 ELSE 0 END), 0)
-                 FROM dot_event_subscriptions
-                 WHERE owner = 'dot'",
-                params![now_s],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let (outbox_stopped, outbox_pending): (i64, i64) = connection.query_row(
-                "SELECT
-                     COALESCE(SUM(CASE WHEN state = 'stopped' THEN 1 ELSE 0 END), 0),
-                     COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0)
-                 FROM dot_event_outbox
-                 WHERE subscription_id IN (SELECT id FROM dot_event_subscriptions WHERE owner = 'dot')",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            const OWNER: &str = "(owner = 'dot' OR owner = 'pigeonmq-cloud-dot' OR owner LIKE '%/dot' OR owner LIKE '%/pigeonmq-cloud-dot')";
+            const ACTIVE: &str = "active = 1 AND (expires = 0 OR expires > ?1)";
+            let mut subs = connection.prepare(&format!(
+                "SELECT id, owner, url, ({ACTIVE}) FROM dot_event_subscriptions WHERE {OWNER}"
+            ))?;
+            let mut rows = subs.query([now_s])?;
+            let mut active_subscriptions = 0;
+            let mut inactive_subscriptions = 0;
+            let mut mismatched_active_subscriptions = 0;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(3)? {
+                    active_subscriptions += 1;
+                    let expected = crate::events::subscriptions::expected_subscription_id(
+                        &row.get::<_, String>(1)?,
+                        &row.get::<_, String>(2)?,
+                        "dot",
+                    );
+                    mismatched_active_subscriptions +=
+                        i64::from(row.get::<_, String>(0)? != expected);
+                } else {
+                    inactive_subscriptions += 1;
+                }
+            }
+            let (outbox_stopped, outbox_pending) = connection.query_row(
+                &format!("SELECT count(*) FILTER (WHERE state='stopped'), count(*) FILTER (WHERE state='pending')
+                FROM dot_event_outbox WHERE subscription_id IN (SELECT id FROM dot_event_subscriptions WHERE {OWNER} AND {ACTIVE})"),
+                [now_s], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let has_diagnostics: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dot_subscription_diagnostic')", [], |row| row.get(0))?;
+            let last_subscribe_rejected_reason = if has_diagnostics {
+                connection.query_row(&format!("SELECT reason FROM dot_subscription_diagnostic WHERE {OWNER} AND outcome='rejected' ORDER BY observed_at DESC LIMIT 1"), [], |row| row.get(0)).optional()?.flatten()
+            } else {
+                None
+            };
             Some(DotEventsSnapshot {
                 active_subscriptions,
                 inactive_subscriptions,
+                mismatched_active_subscriptions,
+                last_subscribe_rejected_reason,
                 outbox_stopped,
                 outbox_pending,
             })
@@ -733,12 +752,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dot_event_subscriptions VALUES ('s2','dot','https://b','sec',NULL,NULL,?1,1)",
+            "INSERT INTO dot_event_subscriptions VALUES ('s2','pigeonmq-cloud-dot','https://b','sec',NULL,NULL,?1,1)",
             params![now_s + 3600.0],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dot_event_subscriptions VALUES ('s3','dot','https://c','sec',NULL,NULL,?1,0)",
+            "INSERT INTO dot_event_subscriptions VALUES ('s3','generation/pigeonmq-cloud-dot','https://c','sec',NULL,NULL,?1,0)",
             params![now_s + 3600.0],
         )
         .unwrap();
@@ -748,7 +767,7 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s1','m1','e1','stopped')",
+            "INSERT INTO dot_event_outbox(subscription_id,message_id,event_id,state) VALUES ('s3','m1','e1','stopped')",
             [],
         )
         .unwrap();
@@ -775,7 +794,9 @@ mod tests {
             Some(DotEventsSnapshot {
                 active_subscriptions: 2,
                 inactive_subscriptions: 2,
-                outbox_stopped: 1,
+                mismatched_active_subscriptions: 2,
+                last_subscribe_rejected_reason: None,
+                outbox_stopped: 0,
                 outbox_pending: 2,
             })
         );

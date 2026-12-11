@@ -153,10 +153,12 @@ the app’s tool list before creating another connector.
    `scope`, `query`, and `order` when testing inbox search. If the serving hub
    lists an older schema, check the binary and home before you refresh the app.
 2. In the intended ChatGPT account or workspace, open the saved app and
-   choose **Refresh** if offered. Keep the same app and Events subscription.
+   choose **Refresh** if offered. If an upgrade changes the event name, refresh the Dot app and recreate its Watch task for the current name (`p-999k.message.created` since 0.3.14).
 3. In the original conversation, call the tool with a synthetic test message.
    If the conversation still uses an older schema, retry with the same app in
    a new conversation.
+
+[Report an unresolved hub failure](https://github.com/lazy9sascha/p-999k/issues/new/choose) with redacted doctor output.
 
 ## External platform limits
 

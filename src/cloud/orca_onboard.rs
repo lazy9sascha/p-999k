@@ -491,6 +491,40 @@ pub(crate) fn onboard(
     bearer_file: Option<&Path>,
     options: OnboardOptions<'_>,
 ) -> Result<()> {
+    let mut options = options;
+    let mut entered = String::new();
+    if let Some(peer @ ("cue" | "instinct")) = options.selected
+        && options.may_provision
+        && !options.retry
+        && options.proof_original.is_none()
+        && options.email_recipient.is_none()
+        && !options.manual_wake
+        && io::stdin().is_terminal()
+        && !crate::lifecycle::has_email_recipient(home, peer)?
+    {
+        let domain = if peer == "cue" {
+            "bot.cue.im"
+        } else {
+            "mail.instinct.com"
+        };
+        eprintln!("Enter the {peer} arrival email at {domain}, or press Enter for manual wake:");
+        if io::stdin().read_line(&mut entered)? == 0 {
+            return Err("Arrival email prompt closed.".into());
+        }
+        let address = entered.trim();
+        if matches!(address, "" | "manual" | "--orca-manual-wake") {
+            options.manual_wake = true;
+        } else {
+            crate::lifecycle::validate_email(peer, address)?;
+            if !address
+                .split_once('@')
+                .is_some_and(|(_, host)| host.eq_ignore_ascii_case(domain))
+            {
+                return Err(format!("Use the {peer} arrival address at {domain}.").into());
+            }
+            options.email_recipient = Some(address);
+        }
+    }
     options.validate_wake(home)?;
     let OnboardOptions {
         selected,
@@ -587,7 +621,7 @@ pub(crate) fn onboard(
     if peer.0 == "dot" && !retry {
         remote::prepare_hosted_dot(&home, &remote)?;
     }
-    remote::prepare(&home, peer.0, remote);
+    remote::prepare(&home, peer.0, remote)?;
     print_email_status(&home, peer.0);
     println!(
         "Linked reply from {}: unverified. Complete a request and matching reply in the originating project chat.",

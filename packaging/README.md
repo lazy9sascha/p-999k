@@ -54,6 +54,12 @@ Keep the existing owner and permissions. A symlink to a different executable
 may fail managed service ownership checks. Use your existing service's restart
 procedure and verify the original home with `999k health --home <existing-home>`.
 
+Restart the managed services on macOS to load the upgraded binary.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+```
+
 Use `RADIO999K_BIN` to refer to the new executable when following the quickstart.
 The Homebrew formula is named `radio999k` and installs commands named `999k`
 and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.

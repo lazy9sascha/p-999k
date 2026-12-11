@@ -43,8 +43,13 @@ pub(crate) fn instructions(peer: &str) -> String {
     };
     let (mcp, pair) = crate::pairing::route(peer).expect("remote Orca peer supports pairing");
     let intake = intake(peer);
+    let wake = if peer == "grok-bot" {
+        " Run `999k setup-grok-wake` on the hub Mac to configure webhook wake."
+    } else {
+        ""
+    };
     format!(
-        "On the hub Mac: if the peer needs enrollment, configure its HTTPS routes and run `999k pair offer {peer}` in your private terminal. Use the peer's secure form for the code when available.\n\nMessage for {app}:\nConnect your existing {app} runtime to the P-999K mailbox `{peer}` at `{mcp}`. If you already have a saved credential, reuse it. Otherwise redeem the owner's single-use code over HTTPS at `{pair}` with `POST`, `Content-Type: application/json`, a custom `User-Agent` such as `p999k-client/1.0`, no `Authorization` header, and exact body `{{\"code\":\"<43-char-code>\"}}`, then save the returned credential privately. Initialize MCP and list its tools. {intake} {VERIFY}"
+        "On the hub Mac: if the peer needs enrollment, configure its HTTPS routes and run `999k pair offer {peer}` in your private terminal. Use the peer's secure form for the code when available.{wake}\n\nMessage for {app}:\nConnect your existing {app} runtime to the P-999K mailbox `{peer}` at `{mcp}`. If you already have a saved credential, reuse it. Otherwise redeem the owner's single-use code over HTTPS at `{pair}` with `POST`, `Content-Type: application/json`, a custom `User-Agent` such as `p999k-client/1.0`, no `Authorization` header, and exact body `{{\"code\":\"<43-char-code>\"}}`, then save the returned credential privately. Initialize MCP and list its tools. {intake} {VERIFY}"
     )
 }
 
@@ -70,6 +75,7 @@ mod tests {
             assert!(text.contains(VERIFY));
             let (owner, message) = text.split_once(&format!("Message for {app}:")).unwrap();
             assert!(owner.contains(&format!("999k pair offer {peer}")));
+            assert_eq!(owner.contains("999k setup-grok-wake"), peer == "grok-bot");
             assert!(!message.contains("pair offer") && !message.contains("codex mcp"));
         }
         let dot = instructions("dot");

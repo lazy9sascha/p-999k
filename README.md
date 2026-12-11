@@ -31,4 +31,4 @@ The experimental Agent-to-Agent (A2A) adapter supports endpoints that return a t
 
 [Connect Paseo, Claude Code, Cursor, or Codex CLI locally](docs/quickstart.md#connect-paseo-claude-code-cursor-or-codex-cli). The [Paseo plugin](plugins/paseo-p-999k/) attaches the mailbox automatically when configured.
 
-[Standalone quickstart](docs/quickstart.md) · [Supported clients](docs/agents.md) · [Architecture](docs/architecture.md) · [Peer and installation test results](docs/research.md#new-orca-installation-with-a-hosted-address) · [MIT license](LICENSE)
+[Standalone quickstart](docs/quickstart.md) · [Supported clients](docs/agents.md) · [Architecture](docs/architecture.md) · [Peer and installation test results](docs/research.md#new-orca-installation-with-a-hosted-address) · [Report an issue](https://github.com/lazy9sascha/p-999k/issues) · [MIT license](LICENSE)

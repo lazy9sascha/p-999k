@@ -429,3 +429,24 @@ fn pair_offer_prints_origin_and_code_in_piped_orca_session() {
         .unwrap();
     assert_eq!(URL_SAFE_NO_PAD.decode(code).unwrap().len(), 32);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hosted_reservation_requires_cloudflared_before_enrollment() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join("hub");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_999k"))
+        .args(["init", "--reserve-address", "--home"])
+        .arg(&home)
+        .env("HOME", fixture.path())
+        .env("PATH", fixture.path())
+        .env(
+            "RADIO999K_REGISTRATION_URL",
+            "https://registration.example.invalid",
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Install cloudflared first"));
+    assert!(!home.join("hosted-enrollment.json").exists());
+}
