@@ -43,6 +43,14 @@ class ReviewTest(unittest.TestCase):
             with self.subTest(example=example):
                 self.assertTrue(blockers(example, HEAD, RUNTIME))
 
+    def test_indented_or_malformed_recheck_cannot_hide_a_failure(self):
+        for prefix in ("", " ", "   ", "    ", "\t"):
+            with self.subTest(prefix=prefix):
+                failed = "E | recheck | FAIL | package check failed |"
+                for start in ("| ", ""):
+                    self.assertTrue(blockers(report() + "\n" + prefix + start + failed, HEAD, RUNTIME))
+        self.assertTrue(blockers(report().replace("| A |", "    | A |"), HEAD, RUNTIME))
+
     def test_only_reader_docs_may_use_short_review(self):
         self.assertEqual(blockers(report("AF"), HEAD, ["README.md", "docs/orca.md"]), [])
         for changed in ([], ["docs/index.html"], ["docs/a.md", "Cargo.toml"], ["plugins/a/README.md"]):

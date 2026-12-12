@@ -27,13 +27,14 @@ def blockers(body, head, paths):
     seen = {}
     errors = []
     for line in body.splitlines():
-        if not re.match(r"^\|\s*[A-F]\s*\|", line):
+        if not re.match(r"^\s*(?:\|\s*)?[A-F]\s*\|", line, re.I):
             continue
         cells = [s.strip() for s in line.strip().split("|")]
-        if len(cells) != 6 or cells[-1]:
+        if len(cells) != 6 or cells[0] or cells[-1] or not re.match(r"^ {0,3}\|", line):
             errors.append("Use four columns and a trailing pipe for each review.")
             continue
         _, role, reviewer, status, evidence, _ = cells
+        role = role.upper()
         if role in seen:
             errors.append(f"Duplicate review {role}.")
         name = reviewer.casefold().lstrip("@")
