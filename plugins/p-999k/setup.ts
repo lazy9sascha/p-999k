@@ -16,13 +16,17 @@ const pairingPeers = ['muse', 'grok-bot', 'cue', 'instinct']
 const hostedPeers = ['dot', ...pairingPeers]
 
 export const previewNotice = 'P-999K is experimental. Hosted tunnel addresses stay active while connected, but unused addresses are reclaimed after 12 hours if never connected or 14 days continuously offline, and may be revoked when needed. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
-export const upgradeVersion = '0.3.15'
-const installerSha256 = '317900195e34b6da31d66ff6373847129b419b64414a548d0f4f4d76e873be2b'
+export const upgradeVersion = '0.3.16'
+const installerSha256 = '6b2f28a52cda6c7c1cec77162d4c0f79c48650d27cc9edce32e26045d2b464ed'
 const upgradeCommand = `sh -euc '
 cli="$HOME/.local/bin/999k"
 if [ -x "$cli" ]; then
   current=$("$cli" --version)
   current=\${current#999k }
+  if [ "$current" = "${upgradeVersion}" ] && [ -x "$HOME/.local/bin/999k-dot-resolve" ]; then
+    echo "999k $current is already installed."
+    exec "$cli" doctor --probe-public
+  fi
   newest=$(printf "%s\\n" "$current" "${upgradeVersion}" | sort -V | tail -n 1)
   if [ "$newest" != "${upgradeVersion}" ]; then
     echo "Installed CLI $current is newer than ${upgradeVersion}. Update the Orca plugin first." >&2
@@ -40,6 +44,10 @@ if [ "\${digest%% *}" != "${installerSha256}" ]; then
   exit 1
 fi
 RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
+if [ "$("$cli" --version)" != "999k ${upgradeVersion}" ]; then
+  echo "Unexpected CLI version. Services were not restarted." >&2
+  exit 1
+fi
 uid=$(id -u)
 restarted=
 for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do

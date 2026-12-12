@@ -102,13 +102,29 @@ from the repository root with Python 3 and `jq`.
 )
 ```
 
-The Orca upgrade button targets a published CLI release. When updating its
-target, set `upgradeVersion` and `installerSha256` together in
-`plugins/p-999k/setup.ts`. Check the versioned release asset's SHA-256
-before submitting the plugin for review.
+### Match the Orca upgrade button to the release
 
-For a catalog release, commit the new plugin version in `plugins/p-999k`.
-Run `orca plugin release-entry plugins/p-999k` and add its output to the
-plugin's releases in `orca-catalog.json`. Validate the catalog with
-`orca plugin validate orca-catalog.json`. Tag the commit that contains the
-updated catalog once for both the CLI and the plugin, for example `v0.3.16`.
+1. Commit the version changes on the release branch. Run **Release artifacts**
+   manually on that commit. Save the three native archives, `SHA256SUMS` and
+   `install.sh` from that run in one staging directory.
+2. Run `python3 -B packaging/pin_orca_installer.py STAGING --write`. It checks
+   the archives and reproduces the installer before updating the version and
+   SHA-256 in `plugins/p-999k/setup.ts`. Commit the pin.
+3. Run `orca plugin release-entry plugins/p-999k`. Add its output to
+   `orca-catalog.json`, run `orca plugin validate orca-catalog.json` and commit
+   the catalog. Open the version PR.
+4. Check that only the pin and catalog changed since the native build.
+   Take the Orca archive and its checksum from the final PR build. Use the
+   original staged native files. A rebuild can change archive checksums.
+5. Run `python3 -B packaging/pin_orca_installer.py STAGING` again on the exact
+   files for publication. After checks pass and the PR merges, tag the merge
+   once for the CLI and both plugins, for example `v0.3.16`.
+
+### Check Paseo publication
+
+Submit the release commit and `plugins/paseo-p-999k` to
+[getpaseo/plugins](https://github.com/getpaseo/plugins). Update the linked
+issue if a review is open. The reviewer's intake snapshot can lag the issue.
+Run `python3 scripts/check-paseo-release.py v0.3.16` to check both the listing
+and the install record. Add `--issue NUMBER --pr NUMBER` to inspect a review.
+Exit code 1 means the public pins differ. Exit code 2 means the check failed.

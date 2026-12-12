@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useRpc, useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { ExternalLink, SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { runDemo, settings } from "./contracts.ts";
 
 const fields = [
@@ -13,10 +13,14 @@ const fields = [
 
 function Screen() {
   const state = useSettings(settings);
-  if (state.status !== "ready") {
-    return <SettingsRow label={state.status === "loading" ? "Loading settings…" : "Settings unavailable"} />;
-  }
-  return <Form key={state.revision} state={state} />;
+  return <SettingsSection title="Mailbox">
+    {state.status === "ready"
+      ? <Form key={state.revision} state={state} />
+      : <SettingsRow label={state.status === "loading" ? "Loading settings…" : "Settings unavailable"} />}
+    <SettingsRow label="Report a problem" hint="GitHub issues are public. Remove private details before posting.">
+      <ExternalLink href="https://github.com/lazy9sascha/p-999k/issues/new/choose">Open GitHub</ExternalLink>
+    </SettingsRow>
+  </SettingsSection>;
 }
 
 type Ready = Extract<ReturnType<typeof useSettings<typeof settings.schema>>, { status: "ready" }>;
@@ -37,7 +41,7 @@ function Form({ state }: { state: Ready }) {
       setRunning(false);
     }
   }
-  return <SettingsSection title="Mailbox">
+  return <>
     <SettingsSwitch label="Attach P-999K to opened Paseo agents" value={draft.enabled}
       onValueChange={enabled => setDraft(current => ({ ...current, enabled }))} />
     <SettingsRow label="Use ~/ or absolute paths. For the bearer file, use the token_file printed by 999k init." />
@@ -48,7 +52,7 @@ function Form({ state }: { state: Ready }) {
       error={state.saveError} onPress={() => void state.save(draft, state.revision)} />
     <SettingsAction label="Run local demo (999k demo)" actionLabel={running ? "Running…" : "Run"}
       hint={dirty ? "Save your changes before running the demo." : result} disabled={dirty || running} onPress={check} />
-  </SettingsSection>;
+  </>;
 }
 
 export default function contribute(client: PluginClientContext) {

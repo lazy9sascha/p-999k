@@ -3,6 +3,7 @@
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import platform
@@ -13,7 +14,7 @@ import tarfile
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = "0.3.16"
+VERSION = json.loads((REPO / "plugins/p-999k/orca-plugin.json").read_text())["version"]
 TARGETS = {
     ("Darwin", "arm64"): "aarch64-apple-darwin",
     ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
@@ -68,8 +69,8 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 case $1 in
-    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.16/install.sh) cp "$FIXTURE_RELEASE/install.sh" "$out"; exit 0 ;;
-    https://github.com/lazy9sascha/p-999k/releases/download/v0.3.16/999k-0.3.16-*.tar.gz) ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v@VERSION@/install.sh) cp "$FIXTURE_RELEASE/install.sh" "$out"; exit 0 ;;
+    https://github.com/lazy9sascha/p-999k/releases/download/v@VERSION@/999k-@VERSION@-*.tar.gz) ;;
     *) exit 99 ;;
 esac
 printf '%s\\n' "${1##*/}" >> "$FIXTURE_DOWNLOADS"
@@ -77,7 +78,7 @@ cp "$FIXTURE_RELEASE/${1##*/}" "$out"
 if [ -n "${FIXTURE_COMPETING_FILE:-}" ]; then
     printf '%s\n' 'other release' > "$FIXTURE_COMPETING_FILE"
 fi
-""")
+""".replace("@VERSION@", VERSION))
     downloads = root / "downloads"
     env = dict(os.environ, PATH=f"{scripts}:{os.environ['PATH']}", HOME=str(home), TMPDIR=str(temp),
                FIXTURE_RELEASE=str(release), FIXTURE_DOWNLOADS=str(downloads),
@@ -87,6 +88,30 @@ fi
     run(*generate, output, env=env)
     installer = output / "install.sh"
     assert installer.read_bytes() == (output / "npm/install.sh").read_bytes()
+    # Check the plugin against one exact native build, including a rejected substitution.
+    plugin = root / "plugins/p-999k"
+    shutil.copytree(REPO / "plugins/p-999k", plugin)
+    shutil.copyfile(REPO / "LICENSE", root / "LICENSE")
+    shutil.copytree(REPO / "packaging", root / "packaging")
+    staged = release / "install.sh"
+    shutil.copyfile(installer, staged)
+    pin = (sys.executable, "-B", root / "packaging/pin_orca_installer.py", release)
+    run(*pin, env=env, code=1)
+    package = (sys.executable, root / "packaging/package_orca.py", VERSION, release)
+    stale = Path(run(*package, env=env).stdout.strip())
+    run(*pin, "--write", env=env)
+    assert "archive differs" in run(*pin, env=env, code=1).stderr
+    stale.unlink()
+    current = Path(run(*package, env=env).stdout.strip())
+    run(*pin, env=env)
+    current.unlink()
+    checked = (plugin / "setup.ts").read_bytes()
+    assert hashlib.sha256(installer.read_bytes()).hexdigest().encode() in checked
+    staged.write_bytes(installer.read_bytes() + b"exit 1\n")
+    run(*pin, "--write", env=env, code=1)
+    assert checked == (plugin / "setup.ts").read_bytes()
+    staged.unlink()
+
     formula = (output / "radio999k.rb").read_text()
     for pins in assets.values():
         digest, filename = pins.split("  ")

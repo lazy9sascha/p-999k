@@ -138,7 +138,7 @@ export default function Panel() {
           )}
         </Stack>
       )}
-      <Text>Report setup issues at https://github.com/lazy9sascha/p-999k/issues</Text>
+      <Text>Report a problem at https://github.com/lazy9sascha/p-999k/issues/new/choose. Remove private details before posting.</Text>
     </Stack>
   )
 }
