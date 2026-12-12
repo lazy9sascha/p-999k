@@ -82,6 +82,19 @@ class PublishTest(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(SystemExit):
                 verify(rows)
 
+    def test_description_edit_supersedes_only_finished_evidence_runs(self):
+        name = "Review evidence"
+        workflow = self.publish["REQUIRED"][name]
+        old = dict(workflowName=workflow, status="COMPLETED", conclusion="FAILURE",
+                   startedAt="07:49:12", completedAt="07:49:16")
+        current = dict(old, conclusion="SUCCESS", startedAt="07:49:40", completedAt="07:49:45")
+        passed = self.publish["passed"]
+        self.assertTrue(passed([current, old], name, workflow))
+        for other in (dict(old, workflowName="Other"), dict(old, status="IN_PROGRESS"),
+                      dict(old, completedAt="07:49:42"), dict(old, startedAt="07:50:00")):
+            self.assertFalse(passed([current, other], name, workflow))
+        self.assertFalse(passed([current, old], "Release packages", workflow))
+
     def test_never_replace_or_downgrade(self):
         fn = self.publish["check_target"]
         with patch.dict(fn.__globals__, gh=lambda *args: '{"tagName":"v0.3.9"}',

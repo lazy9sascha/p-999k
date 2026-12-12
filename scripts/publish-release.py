@@ -54,10 +54,25 @@ def check_pr(number, version):
     check(pr["body"], pr["baseRefOid"], head)
     checks = pr["statusCheckRollup"]
     for name, workflow in REQUIRED.items():
-        results = [(c.get("workflowName"), c.get("conclusion"))
-                   for c in checks if c.get("name") == name]
-        require(results == [(workflow, "SUCCESS")], f"Expected one successful {workflow} / {name}.")
+        results = [c for c in checks if c.get("name") == name]
+        require(passed(results, name, workflow), f"Expected one current success for {workflow} / {name}.")
     return commit
+
+
+def passed(results, name, workflow):
+    if not results or any(c.get("workflowName") != workflow for c in results):
+        return False
+    if len(results) == 1:
+        return results[0].get("conclusion") == "SUCCESS"
+    # Editing the PR description creates another run on the same commit.
+    if name != "Review evidence" or any(c.get("status") != "COMPLETED" or
+                                       not c.get("startedAt") or not c.get("completedAt")
+                                       for c in results):
+        return False
+    *previous, current = sorted(results, key=lambda c: c["startedAt"])
+    return current["conclusion"] == "SUCCESS" and all(
+        old["completedAt"] < current["startedAt"] for old in previous
+    )
 
 
 def stable(tag):
