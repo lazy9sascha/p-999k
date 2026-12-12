@@ -23,7 +23,7 @@
     "paseo-plugin.json",
     "index.server.ts",
     "index.client.tsx",
-    "contracts.ts",
+    "shared/contracts.ts",
     "assets/",
     "OVERVIEW.md"
   ]

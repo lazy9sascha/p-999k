@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useRpc, useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
 import { ExternalLink, SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { runDemo, settings } from "./contracts.ts";
+import { runDemo, settings } from "./shared/contracts.ts";
 
 const fields = [
   ["binaryPath", "999k binary path", "~/.local/bin/999k"],
