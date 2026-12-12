@@ -54,5 +54,12 @@ jobs:
       - name: Test
         run: cargo test --locked -- --test-threads=1
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install and exercise the packaged plugin in Paseo
+        timeout-minutes: 7
+        run: python3 scripts/smoke-paseo.py ./target/release/999k
+
       - name: Verify single-use pairing and linked reply
         run: python3 tests/pairing_https.py ./target/release/999k

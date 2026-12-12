@@ -1,0 +1,39 @@
+name: Verify public release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag to recheck after registry review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  public:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare public downloads and registries
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$RELEASE_TAG"
+          if [[ ! -f "$RUNNER_TEMP/release/scripts/check-public-release.py" ]]; then
+            cp scripts/check-public-release.py "$RUNNER_TEMP/release/scripts/"
+          fi
+          args=("$RELEASE_TAG")
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            args+=(--latest)
+          fi
+          python3 -B "$RUNNER_TEMP/release/scripts/check-public-release.py" "${args[@]}"

@@ -16,6 +16,8 @@ Include the commit, macOS version, steps to reproduce, expected and actual resul
 
 ## Pull requests
 
+Use the [review procedure](REVIEW.md) and complete the review table in the PR description for the current head.
+
 ```sh
 cargo build --locked
 cargo test --locked -- --test-threads=1
