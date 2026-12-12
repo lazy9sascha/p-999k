@@ -116,9 +116,29 @@ from the repository root with Python 3 and `jq`.
 4. Check that only the pin and catalog changed since the native build.
    Take the Orca archive and its checksum from the final PR build. Use the
    original staged native files. A rebuild can change archive checksums.
-5. Run `python3 -B packaging/pin_orca_installer.py STAGING` again on the exact
-   files for publication. After checks pass and the PR merges, tag the merge
-   once for the CLI and both plugins, for example `v0.3.17`.
+5. Keep exactly seven files in staging. Complete [the review](../REVIEW.md)
+   and merge the `release/VERSION` PR after all required checks pass.
+
+### Verify and publish
+
+Use a clean checkout of the merge commit with full history on a trusted Mac.
+Install Orca Desktop, Python 3.12+, Node 24, npm and the authenticated GitHub
+CLI. Keep staging outside the checkout. Replace PR with the PR number.
+
+```sh
+python3.12 -B scripts/publish-release.py PR STAGING
+```
+
+This checks the merged tree, review, CI, installer pins, Orca archive and both
+hosts. It rejects existing tags and versions at or below the latest stable
+release. With publication approval, repeat the command with `--publish`.
+It verifies the draft's target and file digests before publishing the tag and
+release. On interruption, inspect the draft and rerun with the same files.
+
+**Verify public release** checks the latest GitHub release, public downloads,
+Orca Community and Paseo. A registry delay leaves that check red. After the
+listings update, run `gh workflow run publication.yml -f tag=v0.3.17` with the
+new tag. Manual runs check the named release against the current listings.
 
 ### Check Paseo publication
 

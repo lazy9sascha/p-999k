@@ -1,0 +1,63 @@
+# Reviewing 999K
+
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Start with the exact
+commit under review. Give the first reader the goal, base and diff before you
+share any previous verdicts. Assign each role to a different reviewer.
+
+| Role | What to verify |
+| --- | --- |
+| A · First reader | Trace the change from its public entry point. Identify assumptions, callers and failure paths. |
+| B · User | Install the candidate in a clean profile. Run the affected feature in its real host. Record the host and OS versions. |
+| C · Compatibility | Upgrade from a supported older version. Verify existing state, restart and rollback or safe refusal. |
+| D · Recovery | Reproduce the original failure. Try an interrupted operation or invalid input, retry and check unaffected peers. |
+| E · Distribution | Inspect the package, versions, permissions and hashes. For a release, use the exact assets in the staging directory. |
+| F · Reproduction | Start from the named commit and independently repeat the highest-risk check. Report the command and observed result. |
+
+For changes confined to root Markdown files and Markdown under `docs/`,
+keep A and F and remove the other rows. For every other change, complete
+all six rows. Adapt the checks to the change. For example, for a CI policy,
+test an old PR description, a failed review and a corrected resubmission.
+
+## Record the result
+
+- Use `git rev-parse HEAD` on the PR branch. Enter the full SHA after
+  `Reviewed commit:`. Use a short reviewer name without spaces. Give the
+  action, environment and observed result in the last column. Keep logs and
+  screenshots in the ignored `.local/` directory. Redact private data.
+- Use **PASS** for verified behavior, **FAIL** for an observed defect,
+  **BLOCKED** for a missing prerequisite, and **UNVERIFIED** for missing
+  evidence. Reassign a timed-out or silent worker. A required result stays
+  open until a reviewer supplies the evidence.
+- For a live peer claim, record pairing, wake, ACK, linked reply and display
+  in the originating chat for each affected peer. Check other peers while
+  one is unavailable. Use the hosted checks and approval rules in
+  [AGENTS.md](AGENTS.md).
+- After a push, repeat the affected checks and confirm each result against
+  the new head. Update the PR description. CI checks the table structure,
+  commit, names and verdicts. The final reviewer verifies the claims.
+
+Check a local PR description before submitting it with
+`python3 -B .github/scripts/review_gate.py --body .local/pr.md`.
+Use a full checkout with `origin/main` available.
+
+## Host and release checks
+
+Use a trusted checkout on a Mac with Orca Desktop, Python 3.12+, Node 24 and
+npm. Run the commands from the repository root.
+
+```sh
+cargo build --locked --release --bin 999k
+python3.12 scripts/smoke-paseo.py target/release/999k
+python3.12 scripts/smoke-orca.py
+```
+
+Paseo uses a temporary daemon and runs the plugin demo. Orca uses a fresh
+desktop profile, checks the requested permissions and renders the setup panel.
+For the release check, pass the final Orca archive to the Orca script.
+For a UI change, also exercise the changed control in the app.
+
+The PR must pass Review evidence, Version-only merge scope, Rust and Paseo CI,
+and Release packages. The [release procedure](packaging/README.md#verify-and-publish)
+rechecks the merged PR and runs both hosts against the staged release.
+After publication, track GitHub, Orca Community and Paseo separately.
+A pending registry review keeps that channel open.
