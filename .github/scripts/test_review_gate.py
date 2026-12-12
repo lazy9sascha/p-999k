@@ -34,6 +34,15 @@ class ReviewTest(unittest.TestCase):
         for status in ("FAIL", "BLOCKED", "UNVERIFIED", "TIMEOUT", "pass", ""):
             self.assertTrue(blockers(report().replace("PASS", status, 1), HEAD, RUNTIME))
 
+    def test_ignore_hidden_examples_and_reject_placeholders(self):
+        self.assertEqual(blockers("<!-- instructions -->\n" + report(), HEAD, RUNTIME), [])
+        for example in ("<!--\n" + report() + "\n-->", "```md\n" + report() + "\n```",
+                        report().replace("| F |", "<!--\n| F |") + "\n-->",
+                        report().replace("Ran scenario A and observed recovery", "TODO pending"),
+                        report().replace("reviewer-A", "TBD")):
+            with self.subTest(example=example):
+                self.assertTrue(blockers(example, HEAD, RUNTIME))
+
     def test_only_reader_docs_may_use_short_review(self):
         self.assertEqual(blockers(report("AF"), HEAD, ["README.md", "docs/orca.md"]), [])
         for changed in ([], ["docs/index.html"], ["docs/a.md", "Cargo.toml"], ["plugins/a/README.md"]):

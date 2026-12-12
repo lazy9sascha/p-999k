@@ -16,7 +16,10 @@ def docs_only(paths):
 
 
 def blockers(body, head, paths):
-    commits = re.findall(r"^Reviewed commit:[ \t]*(.*)$", body.replace("\r", ""), re.M)
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body.replace("\r", ""), flags=re.S)
+    body = re.sub(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t]*$|\Z)", "",
+                  body, flags=re.M | re.S)
+    commits = re.findall(r"^Reviewed commit:[ \t]*(.*)$", body, re.M)
     if commits != [head] or not re.fullmatch("[0-9a-f]{40}", head):
         return ["Set Reviewed commit to the current full PR head SHA."]
 
@@ -24,7 +27,7 @@ def blockers(body, head, paths):
     seen = {}
     errors = []
     for line in body.splitlines():
-        if not re.match(r"^\s*\|\s*[A-F]\s*\|", line):
+        if not re.match(r"^\|\s*[A-F]\s*\|", line):
             continue
         cells = [s.strip() for s in line.strip().split("|")]
         if len(cells) != 6 or cells[-1]:
@@ -39,9 +42,12 @@ def blockers(body, head, paths):
         seen[role] = name
         if status != "PASS":
             errors.append(f"{role} requires PASS.")
-        if not re.fullmatch(r"@?[\w.-]+", reviewer) or not any(c.isalnum() for c in reviewer):
+        if (not re.fullmatch(r"@?[\w.-]+", reviewer) or not any(c.isalnum() for c in reviewer)
+                or name in {"todo", "tbd", "pending", "reviewer", "unknown"}):
             errors.append(f"{role} needs a reviewer name.")
-        if len(re.findall(r"\w+", evidence)) < 2 or evidence.casefold() in {"n/a", "not applicable"}:
+        words = re.findall(r"\w+", evidence.casefold())
+        if (len(words) < 2 or words[0] in {"todo", "tbd", "pending", "unverified", "blocked"}
+                or words in (["n", "a"], ["not", "applicable"])):
             errors.append(f"{role} needs a check and its observed outcome.")
 
     for role in required:
