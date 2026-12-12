@@ -79,3 +79,13 @@ test("overview follows registry installation-copy rules", async () => {
   const overview = await readFile(new URL("../OVERVIEW.md", import.meta.url), "utf8");
   assert.doesNotMatch(overview, /paseo plugin add|npm install|npm i/i);
 });
+
+test("the package ships cross-entry contracts in Paseo's shared directory", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const path = "shared/contracts.ts";
+  assert.ok(manifest.files.includes(path));
+  for (const entry of ["index.server.ts", "index.client.tsx"]) {
+    const source = await readFile(new URL("../" + entry, import.meta.url), "utf8");
+    assert.ok(source.includes('from "./' + path + '"'), entry);
+  }
+});

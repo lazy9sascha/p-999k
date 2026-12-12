@@ -1,8 +1,9 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { upgradeVersion } from './setup'
 import * as worker from './worker'
 
 function hostFor(hostId: string | null) {
@@ -143,6 +144,38 @@ test('a changed release installer stops the upgrade before shell execution', asy
     assert.equal(result.status, 1)
     assert.match(result.stderr, /installer SHA-256 mismatch/)
     assert.equal(existsSync(join(home, 'installer-ran')), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    await mounted.deactivate()
+  }
+})
+
+test('current and newer CLIs skip download and restart', async () => {
+  const host = hostFor('local')
+  const mounted = await mountWorker(worker, { host })
+  const home = mkdtempSync(join(tmpdir(), '999k-orca-current-'))
+  try {
+    await mounted.request('setup.open', { target: 'initial', action: 'upgrade' })
+    const command = host.callsOf('terminal.create')[0].command
+    const bin = join(home, '.local/bin')
+    mkdirSync(bin, { recursive: true })
+    const resolver = join(bin, '999k-dot-resolve')
+    writeFileSync(resolver, '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+    const env = { HOME: home, TMPDIR: home, PATH: bin + ':/usr/bin:/bin' }
+    for (const tool of ['curl', 'launchctl']) {
+      writeFileSync(join(bin, tool), '#!/bin/sh\ntouch "$HOME/attempted"\nexit 1\n', { mode: 0o700 })
+    }
+    for (const version of [upgradeVersion, '99999.0.0']) {
+      writeFileSync(join(bin, '999k'), `#!/bin/sh\necho 999k ${version}\n`, { mode: 0o700 })
+      const result = spawnSync('sh', ['-c', command], { env, encoding: 'utf8' })
+      assert.equal(result.status, version === upgradeVersion ? 0 : 1)
+      assert.equal(existsSync(join(home, 'attempted')), false)
+    }
+    rmSync(resolver)
+    writeFileSync(join(bin, '999k'), `#!/bin/sh\necho 999k ${upgradeVersion}\n`)
+    const repair = spawnSync('sh', ['-c', command], { env, encoding: 'utf8' })
+    assert.equal(repair.status, 1)
+    assert.equal(existsSync(join(home, 'attempted')), true)
   } finally {
     rmSync(home, { recursive: true, force: true })
     await mounted.deactivate()

@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { runDemo, settings } from "./contracts.ts";
+import { runDemo, settings } from "./shared/contracts.ts";
 
 const execute = promisify(execFile);
 const checks = z.object({ atomic_ack: z.boolean(), restart_verified: z.boolean() });

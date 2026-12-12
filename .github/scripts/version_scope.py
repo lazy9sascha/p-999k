@@ -17,6 +17,7 @@ def contents(ref, path):
 
 CARGO = "Cargo.toml"
 ORCA = "plugins/p-999k/orca-plugin.json"
+SETUP = "plugins/p-999k/setup.ts"
 PASEO = "plugins/paseo-p-999k/package.json"
 VERSION_FILES = {
     CARGO, ORCA, PASEO, "Cargo.lock", "plugins/paseo-p-999k/package-lock.json",
@@ -44,6 +45,19 @@ def only_version_edits(before, after, changes):
     )
 
 
+def only_installer_pin(before, after, old, new):
+    def pin(version):
+        return re.compile(
+            rf"^export const upgradeVersion = '{re.escape(version)}'\n"
+            r"const installerSha256 = '([0-9a-f]{64})'$", re.MULTILINE
+        )
+
+    previous = pin(old).search(before)
+    current = pin(new).search(after)
+    return bool(previous and current and old != new and previous[1] != current[1]
+                and before.replace(previous[0], current[0], 1) == after)
+
+
 def new_changelog_entry(before, after, targets):
     intro, marker, history = before.partition("\n## ")
     if not marker or not after.startswith(intro + marker) or not after.endswith(marker + history):
@@ -68,6 +82,12 @@ def new_catalog_entry(before, after, head, target):
 def check(base, head, branch):
     base = git("merge-base", base, head).decode().strip()
     old, new = versions(base), versions(head)
+    setup = contents(head, SETUP)
+    # Historical releases predate the upgrade button.
+    if "export const upgradeVersion =" in setup or "export const upgradeVersion =" in contents(base, SETUP):
+        if len(set(new)) != 1 or f"export const upgradeVersion = '{new[1]}'" not in setup.splitlines():
+            print("CLI, Orca, Paseo and the upgrade target must have the same version.")
+            return False
     changes = {(a, b) for a, b in zip(old, new) if a != b}
     if not changes and not branch.startswith("release/"):
         print("Ordinary pull request.")
@@ -83,6 +103,10 @@ def check(base, head, branch):
         if status == b"M" and old_mode == new_mode == b"100644" and changes:
             if path in VERSION_FILES:
                 ok = only_version_edits(contents(base, path), contents(head, path), changes)
+            elif path == SETUP:
+                ok = only_installer_pin(
+                    contents(base, path), contents(head, path), old[1], new[1]
+                )
             elif path == "CHANGELOG.md":
                 ok = new_changelog_entry(contents(base, path), contents(head, path), targets)
             elif path == "orca-catalog.json":
