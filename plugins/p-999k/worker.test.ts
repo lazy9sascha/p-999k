@@ -1,6 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { upgradeVersion } from './setup'
@@ -144,6 +145,66 @@ test('a changed release installer stops the upgrade before shell execution', asy
     assert.equal(result.status, 1)
     assert.match(result.stderr, /installer SHA-256 mismatch/)
     assert.equal(existsSync(join(home, 'installer-ran')), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    await mounted.deactivate()
+  }
+})
+
+test('upgrade retries a partial install or just the unfinished restarts', async () => {
+  const host = hostFor('local')
+  const mounted = await mountWorker(worker, { host })
+  const home = mkdtempSync(join(tmpdir(), '999k-orca-retry-'))
+  try {
+    await mounted.request('setup.open', { target: 'initial', action: 'upgrade' })
+    const installer = [
+      'echo install >> "$HOME/log"',
+      'echo "$RADIO999K_VERSION" > "$HOME/version"',
+      'if [ "$FAIL" = interrupted ]; then exit 92; fi',
+      'echo "$RADIO999K_VERSION" > "$HOME/resolver-version"'
+    ].join('\n')
+    writeFileSync(join(home, 'fixture.sh'), installer)
+    const digest = createHash('sha256').update(installer).digest('hex')
+    const command = host.callsOf('terminal.create')[0].command.replace(/[a-f0-9]{64}/, digest)
+    const bin = join(home, '.local/bin')
+    mkdirSync(bin, { recursive: true })
+    function tool(name: string, contents: string) {
+      writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + contents + '\n', { mode: 0o700 })
+    }
+    tool('999k', 'echo 999k "$(cat "$HOME/version")"')
+    tool('999k-dot-resolve', 'cat "$HOME/resolver-version"')
+    tool('curl', 'while [ "$1" != "-o" ]; do shift; done\ncp "$HOME/fixture.sh" "$2"')
+    tool('sleep', 'exit 0')
+    tool('launchctl', [
+      'test "$(999k-dot-resolve)" = "$(cat "$HOME/version")"',
+      'if [ "$1" = print ]; then',
+      '  case "$FAIL" in inspect) exit 113 ;; absent) echo "Could not find service $2" >&2; exit 113 ;; esac',
+      '  exit 0',
+      'fi',
+      'label=${3##*/}',
+      'echo "$label" >> "$HOME/log"',
+      'if [ "$label" = "$FAIL" ]; then exit 91; fi',
+    ].join('\n'))
+    function run(fail: string) {
+      return spawnSync('sh', ['-c', command], {
+        env: { HOME: home, TMPDIR: home, PATH: bin + ':/usr/bin:/bin', FAIL: fail }, encoding: 'utf8'
+      }).status
+    }
+    const labels = ['pigeonmq.hub', 'pigeonmq.hosted-connector', 'pigeonmq.email-relay']
+    const codes: Record<string, number> = { inspect: 1, absent: 0, interrupted: 92 }
+    for (const fail of [...labels, ...Object.keys(codes)]) {
+      writeFileSync(join(home, 'version'), '0.3.14')
+      writeFileSync(join(home, 'resolver-version'), '0.3.14')
+      writeFileSync(join(home, 'log'), '')
+      assert.equal(run(fail), codes[fail] ?? 91)
+      assert.equal(run(''), 0)
+      assert.equal(readFileSync(join(home, 'resolver-version'), 'utf8').trim(), upgradeVersion)
+      assert.equal(run(''), 0)
+      const installs = fail === 'interrupted' ? ['install', 'install'] : ['install']
+      const attempts = fail === 'absent' ? [] : labels.flatMap(label => label === fail ? [label, label] : [label])
+      assert.deepEqual(readFileSync(join(home, 'log'), 'utf8').trim().split('\n'),
+        [...installs, ...attempts])
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
     await mounted.deactivate()

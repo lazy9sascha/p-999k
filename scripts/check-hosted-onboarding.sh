@@ -2,24 +2,9 @@
 # Run the local first-connection checks with synthetic enrollment and mailbox fixtures.
 set -eu
 
-output=$(mktemp)
-trap 'rm -f "$output"' EXIT
-
-run_case() {
-    binary=$1
-    test_name=$2
-    if ! cargo test --locked --bin "$binary" "$test_name" -- --exact --test-threads=1 >"$output" 2>&1; then
-        cat "$output"
-        return 1
-    fi
-    # Cargo also exits successfully when no test matches.
-    if ! grep -Fx "test $test_name ... ok" "$output"; then
-        cat "$output"
-        return 1
-    fi
-}
-
 if [ "${1:-}" = "--hermes-smoke" ] && [ "$#" -eq 2 ]; then
+    output=$(mktemp)
+    trap 'rm -f "$output"' EXIT
     # The output can include provider details. Report only the outcome.
     if ! hermes chat --provider "$2" --oneshot -q 'Reply only with P999K_HERMES_OK, without punctuation.' >"$output" 2>&1; then
         if grep -qi 'no active subscription or usable credits' "$output"; then
@@ -42,10 +27,4 @@ if [ "$#" -ne 0 ]; then
 fi
 
 cd "$(dirname "$0")/.."
-run_case 999k-registration hosted_cloudflare::tests::approved_reservation_attaches_peers_to_the_same_owned_tunnel
-run_case 999k hosted_enrollment::tests::selectable_enrollment_reuses_saved_origin_and_rejects_extra_routes
-run_case 999k lifecycle::fresh_tests::orca_bootstraps_after_address_only_reservation
-run_case 999k orca_onboard::remote::tests::probe_requires_anonymous_denial_and_authenticated_selected_tools
-orca plugin test plugins/p-999k
-
-printf '%s\n' 'Local onboarding checks passed. Live provider, peer pairing, and project reply checks are separate.'
+exec cargo xtask onboarding

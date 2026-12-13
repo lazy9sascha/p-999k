@@ -308,7 +308,14 @@ impl Receiver {
             return Ok(None);
         };
         let e = &delivery.message.envelope;
-        let rejection = (delivery.attempt != 1).then_some("redelivery_requires_reconciliation");
+        let fresh = delivery.attempt == 1
+            || self
+                .call::<crate::runtime_admission::Record>(Action::Load {
+                    message_id: delivery.message.id.clone(),
+                    receipt: delivery.receipt.clone(),
+                })
+                .is_ok_and(|record| record.can_begin(delivery.attempt));
+        let rejection = (!fresh).then_some("redelivery_requires_reconciliation");
         let sender = &e.sender;
         let prompt = if let Some(original) = &e.in_reply_to {
             format!(
@@ -1095,24 +1102,32 @@ mod tests {
                 idempotency_key: None,
             })
             .unwrap();
-        send(&db, false);
+        let allowed = send(&db, false);
         let mut r = open(&db, b).unwrap();
-        assert!(r.claim().is_err());
-        assert!(!r.has_pending());
-        assert_eq!(counts(&db), (2, 0));
-        let c = rusqlite::Connection::open(&db).unwrap();
-        let untouched: bool = c
+        assert_eq!(accept(&mut r), format!("pigeon-{allowed}"));
+        let untouched: bool = rusqlite::Connection::open(&db).unwrap()
             .query_row(
-                "SELECT count(*)=2 FROM messages WHERE attempts=0 AND receipt IS NULL",
+                "SELECT count(*)=1 FROM messages WHERE sender='stranger' AND attempts=0 AND receipt IS NULL",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         assert!(untouched);
-        // Remove only the injected invalid fixture to exercise the next permitted item.
-        c.execute("DELETE FROM messages WHERE sender='stranger'", [])
+    }
+    #[test]
+    fn lost_claim_without_a_native_journal_resumes_once() {
+        let (_d, db, b) = fixture();
+        let original = send(&db, false);
+        let r = open(&db, b.clone()).unwrap();
+        let _: Delivery = r.call(Action::Claim { lease_seconds: 1 }).unwrap();
+        drop(r);
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE messages SET lease_until_ms=0", [])
             .unwrap();
-        assert!(r.claim().unwrap().is_some());
+        let mut r = open(&db, b).unwrap();
+        assert_eq!(accept(&mut r), format!("pigeon-{original}"));
+        assert!(r.claim().is_err());
     }
     #[test]
     fn reconciliation_settles_only_proven_outcomes_and_never_resubmits() {
@@ -1288,7 +1303,7 @@ mod tests {
             send(&db, false);
             let mut r = open(&db, b.clone()).unwrap();
             std::fs::write(&b.registration, registration).unwrap();
-            assert!(r.claim().is_err());
+            assert!(r.claim().unwrap().is_none());
             assert!(r.authorize_before_native().is_err());
             assert!(r.complete().is_err());
             assert_eq!(counts(&db), (1, 0));

@@ -158,7 +158,8 @@ impl Operator {
 
     pub(super) fn reissue_installation(&self, id: Uuid) -> io::Result<()> {
         let _guard = self.provider_guard()?;
-        self.record(|registry| registry.request_reissue(id))
+        let now = epoch_seconds().map_err(|_| unavailable())?;
+        self.record(|registry| registry.request_reissue(id, now))
             .map(|_| ())
             .map_err(|_| unavailable())
     }

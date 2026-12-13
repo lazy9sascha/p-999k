@@ -582,6 +582,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         name,
                         &lifecycle::Options {
                             profiles_file: profiles_file.as_deref(),
+                            manual_wake: false,
                             email_recipient: email_recipient.as_deref(),
                             relay_command: relay_command.as_deref(),
                             port: *port,

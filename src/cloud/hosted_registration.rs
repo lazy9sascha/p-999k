@@ -9,6 +9,7 @@ pub struct Registration {
     pub public_url: String,
     pub login_url: String,
     pub expires_at: String,
+    pub(crate) notify_supported: Option<bool>,
 }
 
 impl std::fmt::Debug for Registration {
@@ -27,6 +28,7 @@ struct BeginResponse {
     public_url: String,
     login_url: String,
     expires_at: String,
+    notify_supported: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +230,7 @@ pub fn begin(
         public_url: parsed.public_url,
         login_url: parsed.login_url,
         expires_at: parsed.expires_at,
+        notify_supported: parsed.notify_supported,
     })
 }
 

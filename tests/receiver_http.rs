@@ -283,9 +283,12 @@ fn a2a_receiver_commits_one_reply_and_resumes_only_known_tasks() {
             ),
             ("SendMessage", 1, Some(json!({"task":working}))),
             ("GetTask", 2, None),
+            ("GetTask", 2, Some(completed.clone())),
+            ("SendStreamingMessage", 1, Some(json!({"task":working}))),
             ("GetTask", 2, Some(completed)),
             ("SendMessage", 1, None),
         ];
+        let mut open_stream = None;
         for (method, id, result) in steps {
             let (stream, _) = listener.accept().unwrap();
             stream
@@ -330,30 +333,44 @@ fn a2a_receiver_commits_one_reply_and_resumes_only_known_tasks() {
             }
             if let Some(result) = result {
                 let reply = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
-                write!(input.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                if method == "SendStreamingMessage" {
+                    write!(input.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {reply}\r\n\r\n").unwrap();
+                    // Keep the stream open until a restarted worker has retrieved the task.
+                    open_stream = Some(input);
+                } else {
+                    write!(input.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                }
             }
         }
+        assert!(open_stream.is_some());
     });
     let token_file = hub._home.path().join("a2a-token");
     radio999k::private_file::replace_private(&token_file, TOKEN.as_bytes()).unwrap();
     let agent_token_file = hub._home.path().join("a2a-agent-token");
     radio999k::private_file::replace_private(&agent_token_file, A2A_TOKEN.as_bytes()).unwrap();
     let binding = hub._home.path().join("a2a.json");
-    radio999k::private_file::replace_private(
-        &binding,
-        &serde_json::to_vec(&json!({
-            "hub_port":hub.port,"hub_token_file":token_file,"endpoint":endpoint,"agent_token_file":agent_token_file
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let run = || {
-        Command::new(env!("CARGO_BIN_EXE_999k"))
-            .args(["a2a-receiver", "--once", "--binding"])
-            .arg(&binding)
-            .output()
-            .unwrap()
+    let configure = |stream| {
+        radio999k::private_file::replace_private(
+            &binding,
+            &serde_json::to_vec(&json!({
+                "hub_port":hub.port,"hub_token_file":token_file,"endpoint":endpoint,
+                "agent_token_file":agent_token_file,"stream":stream,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     };
+    configure(false);
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_999k"));
+        command
+            .env_clear()
+            .env("HOME", hub._home.path())
+            .args(["a2a-receiver", "--once", "--binding"])
+            .arg(&binding);
+        command
+    };
+    let run = || command().output().unwrap();
     let release_lease = |id: &str| {
         Connection::open(&hub.db)
             .unwrap()
@@ -364,13 +381,54 @@ fn a2a_receiver_commits_one_reply_and_resumes_only_known_tasks() {
     assert!(run().status.success());
     assert_eq!(hub.stored(&first.id), (1, true, 1));
 
+    // Discard the first claim response before the worker can issue Begin.
+    let db = Connection::open(&hub.db).unwrap();
+    let profile_id = db
+        .query_row(
+            "SELECT profile_id FROM runtime_admissions WHERE message_id=?1",
+            [&first.id],
+            |r| r.get(0),
+        )
+        .unwrap();
     let delayed = hub.send_to("a2a");
+    let claim = Request {
+        recipient: "a2a".into(),
+        session_id: "a2a".into(),
+        profile_id,
+        action: Action::Claim { lease_seconds: 30 },
+    };
+    assert_eq!(hub.post(TOKEN, &claim).0, 200);
+    release_lease(&delayed.id);
     assert!(!run().status.success());
-    assert_eq!(hub.stored(&delayed.id), (1, false, 0));
+    assert_eq!(hub.stored(&delayed.id), (2, false, 0));
     release_lease(&delayed.id);
     assert!(run().status.success());
-    assert_eq!(hub.stored(&delayed.id), (2, true, 1));
+    assert_eq!(hub.stored(&delayed.id), (3, true, 1));
 
+    configure(true);
+    let streamed = hub.send_to("a2a");
+    let mut worker = command().spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut recorded = false;
+    while std::time::Instant::now() < deadline {
+        recorded = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE message_id=?1 AND admission_id='fixture-task')",
+            [&streamed.id], |r| r.get(0),
+        ).unwrap();
+        if recorded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = worker.kill();
+    worker.wait().unwrap();
+    assert!(recorded, "the first task must be durable before EOF");
+    assert_eq!(hub.stored(&streamed.id), (1, false, 0));
+    release_lease(&streamed.id);
+    assert!(run().status.success());
+    assert_eq!(hub.stored(&streamed.id), (2, true, 1));
+
+    configure(false);
     let uncertain = hub.send_to("a2a");
     assert!(!run().status.success());
     release_lease(&uncertain.id);

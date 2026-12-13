@@ -270,6 +270,7 @@ pub(crate) fn load(home: &Path) -> io::Result<Mailboxes> {
             || name == LOCK
             || entry.path() == generation_lock
             || entry.path() == hub_lock
+            || crate::stdio_mcp::is_socket_entry(&root, &entry.path())?
         {
             continue;
         }

@@ -50,6 +50,79 @@ def write_command(path, body):
     path.chmod(0o755)
 
 
+def recovery_loop(installer, scripts, home, env, old_bytes, reference):
+    # Stop the rendered installer before, between and after the two renames.
+    write_command(scripts / "mv", """
+case $2 in
+    */.pigeonmq-install.lock/999k)
+        if [ "${FIXTURE_FAULT:-}" = before ]; then kill -KILL "$PPID"; exit 1; fi
+        if [ "${FIXTURE_FAULT:-}" = pause ]; then echo ready; read -r proceed; fi ;;
+esac
+/bin/mv "$@"
+case ${FIXTURE_FAULT:-}:$2 in
+    between:*/.pigeonmq-install.lock/999k|after:*/.pigeonmq-install.lock/999k-dot-resolve)
+        kill -KILL "$PPID" ;;
+esac
+""")
+    expected = {name: (reference / name).read_bytes() for name in old_bytes}
+    for index, fault in enumerate(("before", "between", "after", "pause")):
+        dest = home / f"recovery {fault}"
+        dest.mkdir()
+        for name, data in old_bytes.items():
+            (dest / name).write_bytes(data)
+            (dest / name).chmod(0o755)
+        args = ("sh", installer, "--upgrade", "--bin-dir", dest)
+        guard = dest / ".pigeonmq-install.lock"
+        if fault == "pause":
+            with subprocess.Popen(args, env=dict(env, FIXTURE_FAULT=fault), text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as active:
+                assert active.stdout.readline().strip() == "ready"
+                failed = run(*args, env=env, code=1)
+                assert "another installer" in failed.stderr and guard.is_dir()
+                assert all((dest / name).read_bytes() == data for name, data in old_bytes.items())
+                # The mv child can still publish its file after the parent dies.
+                active.kill()
+                assert active.wait(timeout=10) == -9
+                run(*args, env=env, code=1)
+                active.communicate("continue\n", timeout=10)
+                assert (dest / "999k").read_bytes() == expected["999k"]
+        else:
+            run(*args, env=dict(env, FIXTURE_FAULT=fault), code=-9)
+            assert guard.is_dir()
+            for i, name in enumerate(old_bytes):
+                assert (dest / name).read_bytes() == (expected if i < index else old_bytes)[name]
+        if fault == "between":
+            # A retry without a kernel lock must leave even a marked stage alone.
+            write_command(scripts / "perl", "exit 1\n")
+            run(*args, env=env, code=1)
+            assert (guard / "999k-dot-resolve").read_bytes() == expected["999k-dot-resolve"]
+            (scripts / "perl").unlink()
+        unrelated = dest / "other"
+        unrelated.write_text("keep")
+        for _ in range(2):
+            run(*args, env=env)
+            assert unrelated.read_text() == "keep" and not guard.exists()
+            for name, data in expected.items():
+                assert (dest / name).read_bytes() == data and os.access(dest / name, os.X_OK)
+                assert {p.read_bytes() for p in dest.glob(f"{name}.bak.*")} == {old_bytes[name]}
+    (scripts / "mv").unlink()
+
+    # An older installer can still own an unmarked directory.
+    guard.mkdir()
+    staged = guard / "999k"
+    staged.write_text("active")
+    for _ in range(2):
+        failed = run(*args, env=env, code=1)
+        assert str(guard) in failed.stderr and "move" in failed.stderr
+        assert staged.read_text() == "active"
+    guard.rename(dest / "aside")
+    write_command(scripts / "perl", "exit 1\n")
+    run(*args, env=env)
+    assert not guard.exists()
+    (scripts / "perl").unlink()
+    print("Installer recovery loop passed")
+
+
 def smoke(root):
     target = TARGETS[(platform.system(), platform.machine())]
     release, scripts, home, temp = [root / directory for directory in ("release", "scripts", "home", "temp")]
@@ -191,11 +264,16 @@ case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esa
         run("sh", installer, *options, env=env, code=1)
     upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, RADIO999K_VERSION=f"v{VERSION}"))
     assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
+    if platform.system() == "Darwin":
+        for label in ("pigeonmq.hub", "pigeonmq.hosted-connector", "pigeonmq.email-relay"):
+            assert f'launchctl kickstart -k "gui/$(id -u)/{label}"' in upgraded.stdout
     for binary, data in old_bytes.items():
         backup, = old.glob(f"{binary}.bak.*")
         assert backup.read_bytes() == data and str(backup) in upgraded.stdout
         assert (old / binary).read_bytes() == (custom / binary).read_bytes()
         assert os.access(old / binary, os.X_OK)
+
+    recovery_loop(installer, scripts, home, env, old_bytes, custom)
 
     raced = home / "competing install"
     foreign = raced / "999k-dot-resolve"

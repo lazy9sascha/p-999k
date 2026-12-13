@@ -16,9 +16,7 @@ It generates three install paths for the same release:
   When the matching native archive is beside the downloaded script, the installer uses that file and verifies the same pinned checksum.
   Use `--bin-dir /absolute/path` to choose another writable directory.
   It does not replace existing files that differ from the release binaries.
-  If another install holds the directory lock, try again after it stops.
-  After a forced stop, verify no installer is running before removing a stale
-  `.pigeonmq-install.lock` directory.
+  If another install holds the directory lock, wait for it to finish and retry.
 - `npm/`: the unpublished npm package. It contains the exact generated script.
   The launcher verifies both files before each run. It keeps them in
   `$HOME/.local/share/999k/npm/<version>-<target>/bin`, not in the npm cache.
@@ -43,6 +41,17 @@ To select another tagged release, set `RADIO999K_VERSION` (or its older name
 downloads that release’s installer and uses its checksum pins. If both
 variables are set, `RADIO999K_VERSION` takes precedence.
 
+If an upgrade stops between file replacements, the two executables can be
+from different releases. Retry the same upgrade before restarting services.
+With a directory lock from Perl or `flock`, the installer can reuse its marked
+staging directory after the previous installer and its children exit.
+
+Older installers and systems without a directory lock can leave an unmarked
+`.pigeonmq-install.lock`. If the lock error persists, confirm that all installers
+and their child processes have stopped. Before starting another install, move
+the lock directory shown in the error to an unused name. Retry the upgrade.
+Keep the `.bak.*` files until you verify both executables.
+
 The new installer writes `999k` and `999k-dot-resolve`. It leaves older
 `pigeonmq` executables, your hub home, queue, bearer files, and service settings
 in place.
@@ -54,11 +63,18 @@ Keep the existing owner and permissions. A symlink to a different executable
 may fail managed service ownership checks. Use your existing service's restart
 procedure and verify the original home with `999k health --home <existing-home>`.
 
-Restart the managed services on macOS to load the upgraded binary.
+On macOS, restart each loaded service to use the upgraded binary.
+Skip the connector or email relay if it is not installed.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.email-relay"
 ```
+
+When you use **Upgrade CLI** in Orca, it restarts the loaded services.
+If installation or a restart fails, click **Upgrade CLI** again. Orca retries an
+interrupted install before it finishes the remaining restarts.
 
 Use `RADIO999K_BIN` to refer to the new executable when following the quickstart.
 The Homebrew formula is named `radio999k` and installs commands named `999k`
@@ -116,8 +132,10 @@ from the repository root with Python 3 and `jq`.
 4. Check that only the pin and catalog changed since the native build.
    Take the Orca archive and its checksum from the final PR build. Use the
    original staged native files. A rebuild can change archive checksums.
-5. Keep exactly seven files in staging. Complete [the review](../REVIEW.md)
-   and merge the `release/VERSION` PR after all required checks pass.
+5. Keep exactly seven files in staging. Complete [the review](../REVIEW.md).
+   After the required checks pass, use **Create a merge commit** for the
+   `release/VERSION` PR. A squash or rebase can remove the commit that
+   `orca-catalog.json` pins.
 
 ### Verify and publish
 
@@ -130,8 +148,11 @@ python3.12 -B scripts/publish-release.py PR STAGING
 ```
 
 This checks the merged tree, review, CI, installer pins, Orca archive and both
-hosts. It rejects existing tags and versions at or below the latest stable
-release. With publication approval, repeat the command with `--publish`.
+hosts. The catalog commit must be an ancestor of the merge and contain the
+same Orca plugin tree. The script runs `orca plugin inspect` on that pinned
+tree and checks its content hash against the catalog. The check rejects existing tags and versions at or
+below the latest stable release. With publication approval, repeat the
+command with `--publish`.
 It verifies the draft's target and file digests before publishing the tag and
 release. On interruption, inspect the draft and rerun with the same files.
 

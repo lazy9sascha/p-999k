@@ -468,6 +468,18 @@ impl OnboardOptions<'_> {
         if self.manual_wake && !matches!(self.selected, Some("cue" | "instinct")) {
             return Err("--orca-manual-wake is available for Cue and Instinct only.".into());
         }
+        if self.manual_wake
+            && (self.email_recipient.is_some()
+                || self.proof_original.is_some()
+                || self.retry
+                || (!self.may_provision
+                    && crate::lifecycle::has_email_recipient(home, self.selected.unwrap())?))
+        {
+            return Err(
+                "Use --orca-manual-wake alone with the managed local sender to disable email."
+                    .into(),
+            );
+        }
         if self.email_recipient.is_some() && (!self.may_provision || self.retry) {
             return Err("Configure email arrivals with the default managed local sender.".into());
         }
@@ -567,7 +579,7 @@ pub(crate) fn onboard(
         selected,
         retry,
         may_provision,
-        manual_wake: _,
+        manual_wake,
         remote,
         proof_original,
         email_recipient,
@@ -593,26 +605,18 @@ pub(crate) fn onboard(
         }
     };
     let home = cloud_setup::require_home(home)?;
-    let mut configured_email = false;
+    let configure = |name: &str| {
+        crate::lifecycle::add_orca_peer(&home, name, manual_wake, email_recipient, relay_command)
+    };
+    let mut provisioned = false;
     let peer = match authorized_peer(
         selected,
         may_provision && !retry && selected != Some(crate::a2a_receiver::MAILBOX),
         || stdio_mcp::orca_recipients(&home, sender, bearer_file),
         |name| {
-            match email_recipient {
-                Some(recipient) => {
-                    let result = crate::lifecycle::add_orca_peer_with_email(
-                        &home,
-                        name,
-                        recipient,
-                        relay_command,
-                    );
-                    configured_email = result.is_ok();
-                    result
-                }
-                None => crate::lifecycle::add_orca_peer(&home, name),
-            }
-            .map(|_| ())
+            configure(name)?;
+            provisioned = true;
+            Ok(())
         },
     )? {
         PeerAction::SetUp(peer) => peer,
@@ -650,10 +654,8 @@ pub(crate) fn onboard(
             }
         }
     }
-    if let Some(recipient) = email_recipient
-        && !configured_email
-    {
-        crate::lifecycle::add_orca_peer_with_email(&home, peer.0, recipient, relay_command)?;
+    if !provisioned && may_provision && (manual_wake || email_recipient.is_some()) {
+        configure(peer.0)?;
     }
     if peer.0 == "dot" && !retry {
         remote::prepare_hosted_dot(&home, &remote)?;

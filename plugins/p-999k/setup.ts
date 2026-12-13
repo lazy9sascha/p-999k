@@ -20,42 +20,64 @@ export const upgradeVersion = '0.3.17'
 const installerSha256 = 'a316de4b7ac6c8ad425639b710e6570c3077c1f6ff5b2729c257079f8b4bc520'
 const upgradeCommand = `sh -euc '
 cli="$HOME/.local/bin/999k"
+pending="$HOME/.local/share/999k/orca-restart-pending"
+labels="pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay"
+current=
 if [ -x "$cli" ]; then
   current=$("$cli" --version)
   current=\${current#999k }
-  if [ "$current" = "${upgradeVersion}" ] && [ -x "$HOME/.local/bin/999k-dot-resolve" ]; then
+fi
+if [ "$current" = "${upgradeVersion}" ] && [ -x "$HOME/.local/bin/999k-dot-resolve" ] && [ ! -d "$pending/installing" ]; then
+  if [ ! -d "$pending" ]; then
     echo "999k $current is already installed."
     exec "$cli" doctor --probe-public
   fi
+  echo "Resuming unfinished service restarts."
+else
   newest=$(printf "%s\\n" "$current" "${upgradeVersion}" | sort -V | tail -n 1)
   if [ "$newest" != "${upgradeVersion}" ]; then
     echo "Installed CLI $current is newer than ${upgradeVersion}. Update the Orca plugin first." >&2
     exit 1
   fi
+  tmp=$(mktemp -d "\${TMPDIR:-/tmp}/.999k-upgrade.XXXXXXXX")
+  cleanup() { rm -rf "$tmp"; }
+  trap cleanup 0
+  trap "exit 1" HUP INT TERM
+  curl -q --proto "=https" --proto-redir "=https" -fLsS -o "$tmp/install.sh" https://github.com/lazy9sascha/p-999k/releases/download/v${upgradeVersion}/install.sh
+  digest=$(shasum -a 256 < "$tmp/install.sh")
+  if [ "\${digest%% *}" != "${installerSha256}" ]; then
+    echo "Upgrade stopped: installer SHA-256 mismatch." >&2
+    exit 1
+  fi
+  # The CLI can change before the installer verifies both binaries.
+  umask 077
+  mkdir -p "$pending/installing"
+  for label in $labels; do mkdir -p "$pending/$label"; done
+  RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
+  rmdir "$pending/installing"
 fi
-tmp=$(mktemp -d "\${TMPDIR:-/tmp}/.999k-upgrade.XXXXXXXX")
-cleanup() { rm -rf "$tmp"; }
-trap cleanup 0
-trap "exit 1" HUP INT TERM
-curl -q --proto "=https" --proto-redir "=https" -fLsS -o "$tmp/install.sh" https://github.com/lazy9sascha/p-999k/releases/download/v${upgradeVersion}/install.sh
-digest=$(shasum -a 256 < "$tmp/install.sh")
-if [ "\${digest%% *}" != "${installerSha256}" ]; then
-  echo "Upgrade stopped: installer SHA-256 mismatch." >&2
-  exit 1
-fi
-RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
 if [ "$("$cli" --version)" != "999k ${upgradeVersion}" ]; then
   echo "Unexpected CLI version. Services were not restarted." >&2
   exit 1
 fi
 uid=$(id -u)
 restarted=
-for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do
-  if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
-    launchctl kickstart -k "gui/$uid/$label"
+for label in $labels; do
+  [ -d "$pending/$label" ] || continue
+  if error=$(launchctl print "gui/$uid/$label" 2>&1 >/dev/null); then
+    launchctl kickstart -k "gui/$uid/$label" || {
+      code=$?
+      echo "Could not restart $label. Retry Upgrade CLI." >&2
+      exit "$code"
+    }
     restarted=1
+  elif [ "$?" -ne 113 ] || ! printf "%s\\n" "$error" | grep -q "^Could not find service "; then
+    echo "Could not inspect $label. Retry Upgrade CLI." >&2
+    exit 1
   fi
+  rmdir "$pending/$label"
 done
+rmdir "$pending"
 if [ -n "$restarted" ]; then sleep 2; fi
 "$cli" --version
 "$cli" doctor --probe-public'`

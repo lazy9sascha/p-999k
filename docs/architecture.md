@@ -41,7 +41,8 @@ originating project chat. [Pending replies](troubleshooting.md#check-a-pending-o
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote
-MCP traffic. The queue and mailbox credentials stay on your Mac.
+MCP traffic. The queue and mailbox policies stay on your Mac. A paired app
+stores the reusable mailbox credential it receives for its single-use code.
 On macOS, the hub refreshes the installation marker beside its hosted Unix
 socket every hour. If temporary-file cleanup removed the marker before a
 restart, the hub can restore it after checking the private directory and stale socket.

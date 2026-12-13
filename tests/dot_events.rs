@@ -529,6 +529,216 @@ fn omitted_ttl_watch_delivers_after_an_hour() {
 }
 
 #[test]
+fn watch_health_uses_the_grant_boundary_and_keeps_history() {
+    let f = Fixture::new();
+    let runtime = f.prepared();
+    let subscribe = || {
+        runtime
+            .event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+            .unwrap()
+    };
+    let tick = |status| {
+        let id = f.send("muse", "dot");
+        let mut sent = false;
+        runtime
+            .tick_with(&context(), |_, req| {
+                let body: Value = serde_json::from_slice(req.body).unwrap();
+                assert_eq!(body["data"]["message_id"], id);
+                sent = true;
+                Ok(CallbackResponse {
+                    status,
+                    body: vec![],
+                })
+            })
+            .unwrap();
+        assert!(sent);
+    };
+    let health = || {
+        Queue::inspect_peer_activity(&f.db)
+            .unwrap()
+            .dot_events
+            .unwrap()
+    };
+    let id = subscribe()["id"].clone();
+    tick(400);
+    assert_eq!(health().outbox_stopped, 1);
+    // Refreshing an active Watch must not hide a real failure.
+    assert_eq!(subscribe()["id"], id);
+    assert_eq!(health().outbox_stopped, 1);
+    tick(410);
+    assert_eq!(health().active_subscriptions, 0);
+    assert_eq!(subscribe()["id"], id);
+    tick(200);
+    assert_eq!(health().active_subscriptions, 1);
+    assert_eq!(health().outbox_stopped, 0);
+    assert_eq!(
+        f.conn()
+            .query_row(
+                "SELECT count(*) FROM dot_event_outbox WHERE state='stopped'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn unsubscribe_before_dispatch_cancels_the_reserved_callback() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let runtime = f.prepared();
+    let subscribe = || {
+        runtime
+            .event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+            .unwrap()
+    };
+    let unsubscribe = || {
+        let mut args = grant("dot");
+        args["delivery"].as_object_mut().unwrap().remove("secret");
+        runtime
+            .event_with(TOKEN, "events/unsubscribe", &args, &context(), echo)
+            .unwrap();
+    };
+    subscribe();
+    let original = f.send("muse", "dot");
+    let cancelled = AtomicBool::new(false);
+    let hook = || {
+        let reserved = f.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM dot_event_outbox WHERE attempts=1 AND state='pending')",
+            [], |row| row.get::<_,bool>(0)).unwrap();
+        if reserved && !cancelled.swap(true, Ordering::SeqCst) {
+            unsubscribe();
+        }
+        false
+    };
+    runtime
+        .tick_with(&Context::unbounded(&hook), |_, _| {
+            panic!("sent after unsubscribe")
+        })
+        .unwrap();
+    assert!(cancelled.load(Ordering::SeqCst));
+    assert_eq!(f.state(&original), (0, None));
+
+    // Once a callback has started, allow its outcome to be recorded.
+    subscribe();
+    let next = f.send("muse", "dot");
+    runtime
+        .tick_with(&context(), |_, req| {
+            let body: Value = serde_json::from_slice(req.body).unwrap();
+            assert_eq!(body["data"]["message_id"], next);
+            unsubscribe();
+            Ok(CallbackResponse {
+                status: 200,
+                body: vec![],
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        f.conn()
+            .query_row(
+                "SELECT state FROM dot_event_outbox WHERE message_id=?1",
+                [next],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "accepted"
+    );
+}
+
+#[test]
+fn dispatch_checks_reservation_generation_expiry_and_state() {
+    use radio999k::events::{delivery::EventDelivery, runtime::wall_time};
+    let f = Fixture::new();
+    let runtime = Arc::new(f.prepared());
+    let authority = runtime.clone();
+    let ledger = EventDelivery::with_policy(
+        &f.db,
+        Arc::new(move || Ok(authority.authorize().unwrap())),
+        true,
+    );
+    let subscribe = || {
+        runtime
+            .event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+            .unwrap()
+    };
+    subscribe();
+    f.send("muse", "dot");
+    let sid = ledger.enqueue(wall_time).unwrap().pop().unwrap();
+    let reserve = || ledger.reserve(&sid, wall_time).unwrap().unwrap();
+    let first = reserve();
+    assert!(ledger.still_current(&first).unwrap());
+    f.conn()
+        .execute("UPDATE dot_subscription_cutoffs SET after_seq=1", [])
+        .unwrap();
+    assert!(!ledger.still_current(&first).unwrap());
+    f.conn()
+        .execute("UPDATE dot_subscription_cutoffs SET after_seq=0", [])
+        .unwrap();
+    subscribe();
+    let second = reserve();
+    assert_eq!(first.attempt(), second.attempt());
+    assert!(!ledger.still_current(&first).unwrap());
+    assert!(ledger.still_current(&second).unwrap());
+    f.conn()
+        .execute("UPDATE dot_event_outbox SET next_at=0", [])
+        .unwrap();
+    let retry = reserve();
+    assert!(!ledger.still_current(&second).unwrap());
+    assert!(ledger.still_current(&retry).unwrap());
+    f.conn()
+        .execute("UPDATE dot_event_subscriptions SET expires=1", [])
+        .unwrap();
+    assert!(!ledger.still_current(&retry).unwrap());
+    f.conn()
+        .execute("UPDATE dot_event_subscriptions SET expires=0", [])
+        .unwrap();
+    ledger.finish(&retry, 200).unwrap();
+    assert!(!ledger.still_current(&retry).unwrap());
+}
+
+#[test]
+fn missing_or_invalid_watch_cutoff_blocks_dispatch_and_warns_until_reconnected() {
+    use radio999k::events::{delivery::EventDelivery, runtime::wall_time};
+    let f = Fixture::new();
+    let runtime = Arc::new(f.prepared());
+    let authority = runtime.clone();
+    let ledger = EventDelivery::with_policy(
+        &f.db,
+        Arc::new(move || Ok(authority.authorize().unwrap())),
+        true,
+    );
+    let subscribe = || {
+        runtime
+            .event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+            .unwrap()
+    };
+    let health = || {
+        Queue::inspect_peer_activity(&f.db)
+            .unwrap()
+            .dot_events
+            .unwrap()
+    };
+    subscribe();
+    f.send("muse", "dot");
+    let sid = ledger.enqueue(wall_time).unwrap().pop().unwrap();
+    let attempt = ledger.reserve(&sid, wall_time).unwrap().unwrap();
+    assert_eq!(health().outbox_pending, 1);
+    for change in [
+        "UPDATE dot_subscription_cutoffs SET after_seq=-1",
+        "DELETE FROM dot_subscription_cutoffs",
+    ] {
+        f.conn().execute(change, []).unwrap();
+        assert!(ledger.still_current(&attempt).is_err());
+        assert_eq!(health().invalid_active_cutoffs, 1);
+    }
+    subscribe();
+    assert_eq!(health().invalid_active_cutoffs, 0);
+    assert_eq!(health().outbox_pending, 0);
+    assert!(!ledger.still_current(&attempt).unwrap());
+}
+
+#[test]
 fn fresh_cutoff_is_fail_closed_and_reactivation_starts_fresh() {
     let f = Fixture::new();
     let r = f.prepared();
@@ -565,6 +775,14 @@ fn fresh_cutoff_is_fail_closed_and_reactivation_starts_fresh() {
     })
     .unwrap();
     assert_eq!(delivered, vec![fresh]);
+    assert_eq!(
+        Queue::inspect_peer_activity(&f.db)
+            .unwrap()
+            .dot_events
+            .unwrap()
+            .outbox_pending,
+        0
+    );
     assert_eq!(f.state(&old), (0, None));
     let mut unsubscribe = grant("dot");
     unsubscribe["delivery"]
@@ -682,6 +900,12 @@ fn replacement_generation_uses_a_new_grant_and_never_wakes_old_messages() {
         )
         .unwrap();
     assert_ne!(original["id"], replacement["id"]);
+    let health = Queue::inspect_peer_activity(&fixture.db)
+        .unwrap()
+        .dot_events
+        .unwrap();
+    assert_eq!(health.active_subscriptions, 1);
+    assert_eq!(health.outbox_pending, 0);
     runtime
         .tick_with(&context(), |_, _| {
             panic!("prior generation callback repeated")

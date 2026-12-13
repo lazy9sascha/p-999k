@@ -632,7 +632,7 @@ impl Queue {
         candidate: Option<ReceiveSelection<'_>>,
         mut authorize: impl FnMut() -> Result<()>,
     ) -> Result<Option<Delivery>> {
-        self.receive_selected_scoped(recipient, lease, clock, rpc, candidate, |_| authorize())
+        self.receive_selected_scoped(recipient, lease, clock, rpc, candidate, |_, _| authorize())
     }
     fn receive_selected_scoped(
         &mut self,
@@ -641,9 +641,9 @@ impl Queue {
         clock: impl FnOnce() -> Result<i64>,
         rpc: bool,
         candidate: Option<ReceiveSelection<'_>>,
-        mut authorize: impl FnMut(&Connection) -> Result<()>,
+        mut authorize: impl FnMut(&Connection, Option<&Delivery>) -> Result<()>,
     ) -> Result<Option<Delivery>> {
-        authorize(&self.connection)?;
+        authorize(&self.connection, None)?;
         nonempty(recipient)?;
 
         let millis =
@@ -654,7 +654,7 @@ impl Queue {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        authorize(&tx)?;
+        authorize(&tx, None)?;
         let now = clock()?; // Read after acquiring the write lock, not before waiting for it.
         let until = now
             .checked_add(millis)
@@ -669,7 +669,7 @@ impl Queue {
         let message = loop {
             let message = tx.query_row(&format!("SELECT {COLUMNS} FROM messages WHERE recipient=?1 AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL AND (lease_until_ms IS NULL OR lease_until_ms<=?2) AND EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)=?3 AND (?4 IS NULL OR seq=?4) AND (?5 IS NULL OR id=?5) AND (?6 IS NULL OR (?6 AND attempts=0 AND receipt IS NULL) OR (NOT ?6 AND attempts>0)) AND (?7 IS NULL OR (sender=?7 AND in_reply_to IS NULL)) ORDER BY seq LIMIT 1"), params![recipient,now,rpc,seq,id,first,sender], read_message).optional()?;
             let Some(message) = message else {
-                authorize(&tx)?;
+                authorize(&tx, None)?;
                 tx.commit()?;
                 return Ok(None);
             };
@@ -684,7 +684,7 @@ impl Queue {
                     params![now, message.id, recipient, MAX_ATTEMPTS],
                 )?;
                 if changed != 0 {
-                    authorize(&tx)?;
+                    authorize(&tx, None)?;
                     continue;
                 }
             }
@@ -700,14 +700,15 @@ impl Queue {
             [&message.id],
             |r| r.get(0),
         )?;
-        authorize(&tx)?;
-        tx.commit()?;
-        Ok(Some(Delivery {
+        let delivery = Delivery {
             message,
             receipt,
             lease_until_ms: until,
             attempt,
-        }))
+        };
+        authorize(&tx, Some(&delivery))?;
+        tx.commit()?;
+        Ok(Some(delivery))
     }
     /// Only the latest, unexpired delivery may ack. Repeating a successful receipt is safe.
     // Q-012, Q-013, Q-014, Q-015, Q-016: latest receipt, idempotent, stale rejection, RPC rejection.

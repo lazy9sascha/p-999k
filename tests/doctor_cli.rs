@@ -118,7 +118,14 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
         &registry,
         json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]}),
     );
-    registry["relay_command"] = json!(home.join("private-relay"));
+    let relay_path = home.join("private-relay");
+    registry["relay_command"] = json!(relay_path);
+    check(
+        &registry,
+        json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]}),
+    );
+    std::fs::write(&relay_path, b"#!/bin/sh\nexit 99\n").unwrap();
+    std::fs::set_permissions(&relay_path, std::fs::Permissions::from_mode(0o700)).unwrap();
     check(
         &registry,
         json!({"state":"manual_only","unconfigured_peers":["instinct"]}),
@@ -143,18 +150,54 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
         relay.to_string().as_bytes(),
     )
     .unwrap();
-    check(
-        &registry,
-        json!({"state":"configured","unconfigured_peers":[]}),
-    );
+    // A bound custom registrar alone does not establish mail support.
+    let manual = json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]});
+    check(&registry, manual.clone());
+    let db = home.join(QUEUE);
+    let _queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for supported in [false, true] {
+        let connection = json!({
+            "origin": enrollment["binding"]["public_url"],
+            "registration": enrollment["binding"]["installation_id"],
+            "notify_supported": supported
+        });
+        private_file::replace_private(
+            &home.join("hosted-connection.json"),
+            connection.to_string().as_bytes(),
+        )
+        .unwrap();
+        check(
+            &registry,
+            if supported {
+                json!({"state":"configured","unconfigured_peers":[]})
+            } else {
+                manual.clone()
+            },
+        );
+        let peers = &doctor(home, &[]).1["peers"]["by_peer"];
+        for name in ["cue", "instinct"] {
+            assert_eq!(
+                peers[name]["state"],
+                if supported { "ready" } else { "degraded" }
+            );
+            assert_eq!(peers[name]["detail"]["relay_configured"], supported);
+        }
+    }
     assert_eq!(
         doctor(home, &[]).1["peers"]["relay_profiles"],
         json!({"state":"configured","count":2})
     );
 }
 
-#[test]
-fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
+fn local_runner() -> (
+    tempfile::TempDir,
+    Runner,
+    std::path::PathBuf,
+    u16,
+    Value,
+    Value,
+) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("hub");
     assert!(
@@ -218,6 +261,13 @@ fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
         );
         thread::sleep(Duration::from_millis(25));
     };
+    (dir, _runner, home, port, enrollment, status)
+}
+
+#[test]
+fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
+    let (_dir, _runner, home, _, _, status) = local_runner();
+    let db = home.join(QUEUE);
     assert_eq!(status["healthy"], true);
     assert_eq!(status["hub"]["state"], "ready");
     assert_eq!(status["socket"]["state"], "absent");
@@ -241,9 +291,12 @@ fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
     assert_eq!(code, 1);
     assert_eq!(state["socket"]["state"], "unreachable");
     assert_eq!(Queue::inspect_never_claimed_backlog(&db).unwrap().count, 1);
+}
 
-    std::fs::remove_file(socket).unwrap();
-    std::fs::remove_file(home.join("stdio-mcp.json")).unwrap();
+#[test]
+fn recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures() {
+    let (_dir, _runner, home, port, enrollment, _) = local_runner();
+    let db = home.join(QUEUE);
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let id = uuid::Uuid::new_v4().to_string();
     let mut staged = enrollment;
@@ -252,31 +305,49 @@ fn reports_local_runner_backlog_enrollment_and_socket_without_claiming_work() {
         json!({"kind":"unix_v1","nonce":nonce,"hub_port":port,"mcp_paths":[]});
     staged["binding"] =
         json!({"installation_id":id,"public_url":ORIGIN,"expires_at":"2099-01-01T00:00:00Z"});
-    private_file::replace_private(
-        &home.join("hosted-enrollment.json"),
-        staged.to_string().as_bytes(),
-    )
-    .unwrap();
-    private_file::replace_private(
-        &home.join("hosted-connection.json"),
-        json!({"origin":ORIGIN,"registration":id})
-            .to_string()
-            .as_bytes(),
-    )
-    .unwrap();
-    private_file::replace_private(&home.join("hosted-connector.token"), b"secret-token-xyz")
+    let token = home.join("hosted-connector.token");
+    let connection = home.join("hosted-connection.json");
+    for (paths, expected) in [
+        (json!([]), "reserved"),
+        (json!(["/cue/mcp"]), "custody_missing"),
+        (json!([]), "reserved"),
+    ] {
+        staged["requested_routes"] = paths.clone();
+        staged["unix_descriptor"]["mcp_paths"] = paths;
+        private_file::replace_private(
+            &home.join("hosted-enrollment.json"),
+            staged.to_string().as_bytes(),
+        )
         .unwrap();
-    let (code, state) = doctor(&home, &[]);
-    assert_eq!(code, 1);
-    assert_eq!(state["healthy"], false);
-    assert_eq!(state["hub"]["state"], "ready");
-    assert_eq!(
-        state["tunnel"]["hosted_origin"],
-        json!({"state":"custody_missing"})
-    );
-    for private in [&nonce, &id] {
-        assert!(!state.to_string().contains(private));
+        for (registration, credential, outcome) in [
+            (id.as_str(), true, expected),
+            (id.as_str(), false, "invalid"),
+            ("different", true, "invalid"),
+            (id.as_str(), true, expected),
+        ] {
+            private_file::replace_private(
+                &connection,
+                json!({"origin":ORIGIN,"registration":registration})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            if credential {
+                private_file::replace_private(&token, b"secret-token-xyz").unwrap();
+            } else {
+                std::fs::remove_file(&token).unwrap();
+            }
+            let (code, state) = doctor(&home, &[]);
+            assert_eq!(state["hub"]["state"], "ready");
+            assert_eq!(state["tunnel"]["hosted_origin"]["state"], outcome);
+            assert_eq!(code, i32::from(outcome != "reserved"));
+            assert_eq!(state["healthy"], outcome == "reserved");
+            for private in [&nonce, &id] {
+                assert!(!state.to_string().contains(private));
+            }
+        }
     }
+    assert_eq!(Queue::inspect_never_claimed_backlog(&db).unwrap().count, 1);
 }
 
 #[test]
@@ -478,9 +549,16 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
     assert_eq!(warning_peers, vec!["dot", "grok-bot", "instinct"]);
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("CREATE TABLE dot_event_subscriptions(id TEXT, owner TEXT, url TEXT, active INTEGER, expires REAL);
-        CREATE TABLE dot_event_outbox(subscription_id TEXT, state TEXT);
+        CREATE TABLE dot_event_outbox(subscription_id TEXT, message_id TEXT, state TEXT);
         CREATE TABLE dot_subscription_diagnostic(owner TEXT, reason TEXT, outcome TEXT, observed_at REAL);
         INSERT INTO dot_subscription_diagnostic VALUES ('generation/pigeonmq-cloud-dot','unsupported_subscription','rejected',1);").unwrap();
+    // A rejection for another generation must not affect the current Dot mailbox.
+    let (_, state) = doctor(&home, &[]);
+    assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "pending_setup");
+    conn.execute(
+        "INSERT INTO dot_subscription_diagnostic VALUES ('pigeonmq-cloud-dot','unsupported_subscription','rejected',2)",
+        [],
+    ).unwrap();
     let (_, state) = doctor(&home, &[]);
     assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "degraded");
 }

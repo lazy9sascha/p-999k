@@ -27,7 +27,7 @@ function host(overrides = {}, legacy = false) {
 }
 
 test("attach on open preserves other entries and passes paths as individual arguments", async () => {
-  for (const peer of ["", "other.agent"]) {
+  for (const peer of ["", "other-agent", "a", "a--2", "a".repeat(128)]) {
     for (const legacy of [true, false]) {
       const result = await host({ peer }, legacy).attach({ request });
       assert.deepEqual(result, { ...request, mcpServers: {
@@ -37,6 +37,18 @@ test("attach on open preserves other entries and passes paths as individual argu
       } });
     }
   }
+});
+
+test("invalid route names and peer filters never attach a broader session", async () => {
+  for (const id of ["other.agent", "other_agent", "-agent", "2agent", "agent-", "A", "a\n",
+                    "a/b", "mailbox", "admin", "receiver", "rpc"]) {
+    assert.equal(await host({ peer: id }).attach({ request }), undefined);
+    assert.equal(await host({ mailbox: id }).attach({ request }), undefined);
+  }
+  for (const peer of [values.mailbox, "a".repeat(129)]) {
+    assert.equal(await host({ peer }).attach({ request }), undefined);
+  }
+  assert.equal(await host({ mailbox: "codex-local" }).attach({ request }), undefined);
 });
 
 test("attach expands home paths for the command and both file arguments", async () => {

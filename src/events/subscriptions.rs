@@ -219,7 +219,7 @@ pub fn validate_dot_cutoff_schema(conn: &Connection) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn dot_start_seq(conn: &Connection, sid: &str) -> Result<i64> {
+pub(crate) fn dot_start_seq(conn: &Connection, sid: &str) -> Result<i64> {
     let seq: i64 = conn.query_row(
         "SELECT after_seq FROM dot_subscription_cutoffs WHERE subscription_id=?1",
         [sid],
@@ -658,14 +658,17 @@ pub(super) fn generation_owner(
     policy: &EventsPolicy,
 ) -> rusqlite::Result<Option<String>> {
     Ok(
-        crate::mailbox_generation::current_storage(connection, policy.mailbox())?.map(|storage| {
-            if storage == policy.mailbox() {
-                policy.principal().to_owned()
-            } else {
-                format!("{storage}/{}", policy.principal())
-            }
-        }),
+        crate::mailbox_generation::current_storage(connection, policy.mailbox())?
+            .map(|storage| owner_for_storage(&storage, policy.mailbox(), policy.principal())),
     )
+}
+
+pub(crate) fn owner_for_storage(storage: &str, mailbox: &str, principal: &str) -> String {
+    if storage == mailbox {
+        principal.to_owned()
+    } else {
+        format!("{storage}/{principal}")
+    }
 }
 
 // For protected operator diagnostics only. Never return a URL or client data.

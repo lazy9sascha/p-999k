@@ -15,7 +15,10 @@ use std::{collections::BTreeMap, io::Read, path::Path, time::Duration};
 /// Per-recipient backlog and recent acknowledgement summary without reading message bodies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PeerQueueSnapshot {
+    /// All ordinary requests with no claim, ACK or dead letter.
     pub unclaimed_count: i64,
+    /// Subset created after this recipient's most recent ACK, or all if none.
+    pub unclaimed_since_last_ack: i64,
     pub oldest_unclaimed_age_ms: Option<i64>,
     pub oldest_unclaimed_seq: Option<i64>,
     pub last_ack_age_ms: Option<i64>,
@@ -27,6 +30,7 @@ pub struct DotEventsSnapshot {
     pub active_subscriptions: i64,
     pub inactive_subscriptions: i64,
     pub mismatched_active_subscriptions: i64,
+    pub invalid_active_cutoffs: i64,
     pub last_subscribe_rejected_reason: Option<String>,
     pub outbox_stopped: i64,
     pub outbox_pending: i64,
@@ -382,30 +386,15 @@ impl Queue {
                  FROM messages
                  GROUP BY recipient
              )
-             SELECT
-                 m.recipient,
-                 SUM(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
-                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
-                          AND m.in_reply_to IS NULL
-                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
-                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
-                     THEN 1 ELSE 0 END),
-                 MIN(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
-                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
-                          AND m.in_reply_to IS NULL
-                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
-                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
-                     THEN m.created_at_ms END),
-                 MIN(CASE WHEN m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
-                          AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
-                          AND m.in_reply_to IS NULL
-                          AND (a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
-                          AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
-                     THEN m.seq END),
-                 a.last_ack_ms
-             FROM messages m
-             JOIN acks a ON a.recipient = m.recipient
-             GROUP BY m.recipient",
+             SELECT a.recipient, COUNT(m.seq), MIN(m.created_at_ms), MIN(m.seq), a.last_ack_ms,
+                    COUNT(m.seq) FILTER (WHERE a.last_ack_ms IS NULL OR m.created_at_ms > a.last_ack_ms)
+             FROM acks a
+             LEFT JOIN messages m ON m.recipient=a.recipient
+                 AND m.attempts=0 AND m.receipt IS NULL AND m.lease_until_ms IS NULL
+                 AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+                 AND m.in_reply_to IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=m.id)
+             GROUP BY a.recipient",
         )?;
         let mut by_recipient = BTreeMap::new();
         let rows = stmt.query_map([], |row| {
@@ -418,6 +407,7 @@ impl Queue {
                 recipient,
                 PeerQueueSnapshot {
                     unclaimed_count,
+                    unclaimed_since_last_ack: row.get(5)?,
                     oldest_unclaimed_age_ms: oldest_created_ms
                         .map(|created| now.saturating_sub(created).max(0)),
                     oldest_unclaimed_seq,
@@ -438,36 +428,59 @@ impl Queue {
         )?;
         let dot_events = if dot_tables == 2 {
             let now_s = (now as f64) / 1000.0;
-            const OWNER: &str = "(owner = 'dot' OR owner = 'pigeonmq-cloud-dot' OR owner LIKE '%/dot' OR owner LIKE '%/pigeonmq-cloud-dot')";
-            const ACTIVE: &str = "active = 1 AND (expires = 0 OR expires > ?1)";
+            // A replacement Dot mailbox must not inherit the retired Watch's health.
+            let storage = crate::mailbox_generation::current_storage(&connection, "dot")?;
+            let owner = |principal: &str| {
+                storage.as_ref().map(|storage| {
+                    crate::events::subscriptions::owner_for_storage(storage, "dot", principal)
+                })
+            };
+            let dot = owner("dot");
+            let cloud = owner("pigeonmq-cloud-dot");
+            const OWNER: &str = "owner IN (?1,?2)";
+            const ACTIVE: &str = "active = 1 AND (expires = 0 OR expires > ?3)";
             let mut subs = connection.prepare(&format!(
                 "SELECT id, owner, url, ({ACTIVE}) FROM dot_event_subscriptions WHERE {OWNER}"
             ))?;
-            let mut rows = subs.query([now_s])?;
+            let mut rows = subs.query(params![dot, cloud, now_s])?;
             let mut active_subscriptions = 0;
             let mut inactive_subscriptions = 0;
             let mut mismatched_active_subscriptions = 0;
+            let mut invalid_active_cutoffs = 0;
+            let mut outbox_stopped = 0;
+            let mut outbox_pending = 0;
+            // A reconnect can reuse the subscription ID. Count only the current grant.
+            let mut outbox = connection.prepare(
+                "SELECT count(*) FILTER (WHERE o.state='stopped'), count(*) FILTER (WHERE o.state='pending')
+                 FROM dot_event_outbox o JOIN messages m ON m.id=o.message_id
+                 WHERE o.subscription_id=?1 AND m.seq>?2",
+            )?;
             while let Some(row) = rows.next()? {
                 if row.get::<_, bool>(3)? {
                     active_subscriptions += 1;
+                    let id = row.get::<_, String>(0)?;
                     let expected = crate::events::subscriptions::expected_subscription_id(
                         &row.get::<_, String>(1)?,
                         &row.get::<_, String>(2)?,
                         "dot",
                     );
-                    mismatched_active_subscriptions +=
-                        i64::from(row.get::<_, String>(0)? != expected);
+                    mismatched_active_subscriptions += i64::from(id != expected);
+                    let Ok(cutoff) = crate::events::subscriptions::dot_start_seq(&connection, &id)
+                    else {
+                        invalid_active_cutoffs += 1;
+                        continue;
+                    };
+                    let (stopped, pending): (i64, i64) =
+                        outbox.query_row(params![id, cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    outbox_stopped += stopped;
+                    outbox_pending += pending;
                 } else {
                     inactive_subscriptions += 1;
                 }
             }
-            let (outbox_stopped, outbox_pending) = connection.query_row(
-                &format!("SELECT count(*) FILTER (WHERE state='stopped'), count(*) FILTER (WHERE state='pending')
-                FROM dot_event_outbox WHERE subscription_id IN (SELECT id FROM dot_event_subscriptions WHERE {OWNER} AND {ACTIVE})"),
-                [now_s], |row| Ok((row.get(0)?, row.get(1)?)))?;
             let has_diagnostics: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dot_subscription_diagnostic')", [], |row| row.get(0))?;
             let last_subscribe_rejected_reason = if has_diagnostics {
-                connection.query_row(&format!("SELECT reason FROM dot_subscription_diagnostic WHERE {OWNER} AND outcome='rejected' ORDER BY observed_at DESC LIMIT 1"), [], |row| row.get(0)).optional()?.flatten()
+                connection.query_row(&format!("SELECT reason FROM dot_subscription_diagnostic WHERE {OWNER} AND outcome='rejected' ORDER BY observed_at DESC LIMIT 1"), params![dot, cloud], |row| row.get(0)).optional()?.flatten()
             } else {
                 None
             };
@@ -475,6 +488,7 @@ impl Queue {
                 active_subscriptions,
                 inactive_subscriptions,
                 mismatched_active_subscriptions,
+                invalid_active_cutoffs,
                 last_subscribe_rejected_reason,
                 outbox_stopped,
                 outbox_pending,
@@ -711,6 +725,7 @@ mod tests {
 
         let cue = report.by_recipient.get("cue").unwrap();
         assert_eq!(cue.unclaimed_count, 2);
+        assert_eq!(cue.unclaimed_since_last_ack, 2);
         assert!(cue.oldest_unclaimed_age_ms.is_some());
         assert_eq!(cue.oldest_unclaimed_seq, Some(1));
         assert_eq!(cue.last_ack_age_ms, None);
@@ -745,7 +760,7 @@ mod tests {
         )
         .unwrap();
         let now_s = (now_ms().unwrap() as f64) / 1000.0;
-        // 1 active non-expiring, 1 active future-expiring, 1 inactive (active=0), 1 expired (active=1, expires<=now)
+        // Two active subscriptions, one retired generation and one expired subscription.
         conn.execute(
             "INSERT INTO dot_event_subscriptions VALUES ('s1','dot','https://a','sec',NULL,NULL,0.0,1)",
             [],
@@ -793,11 +808,12 @@ mod tests {
             report.dot_events,
             Some(DotEventsSnapshot {
                 active_subscriptions: 2,
-                inactive_subscriptions: 2,
+                inactive_subscriptions: 1,
                 mismatched_active_subscriptions: 2,
+                invalid_active_cutoffs: 2,
                 last_subscribe_rejected_reason: None,
                 outbox_stopped: 0,
-                outbox_pending: 2,
+                outbox_pending: 0,
             })
         );
     }

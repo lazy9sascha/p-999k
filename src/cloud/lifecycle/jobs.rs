@@ -97,7 +97,9 @@ pub(super) fn schedule_jobs(
     let enrollment = home.join(crate::hosted_enrollment::FILE);
     let provider = if let Some(command) = &state.relay_command {
         Some(("--command", command))
-    } else if hosted_relay {
+    } else if hosted_relay || (!absent(&relay_path)? && !absent(&dir.join(RELAY_CONFIG))?) {
+        // After the last opt-out, the empty target map can outlive a failed
+        // bootout. Job::inspect still requires this home's exact relay arguments.
         Some(("--hosted-enrollment", &enrollment))
     } else {
         None

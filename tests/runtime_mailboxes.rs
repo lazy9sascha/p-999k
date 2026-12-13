@@ -696,3 +696,55 @@ fn isolated_hub_restarts_with_the_persistent_queue_lock() {
         );
     }
 }
+
+#[test]
+fn recovery_loop_mailbox_socket_survives_restart() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("hub");
+    let (_, token) = init(&home, "paseo");
+    let root = home.join("local-mailboxes");
+    let socket = root.join("mcp.sock");
+    let start = || {
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        Command::new(BIN)
+            .args(["serve-hub", "--mailbox-home"])
+            .arg(&home)
+            .args([
+                "--port",
+                &port.to_string(),
+                "--seconds",
+                "1",
+                "--stdio-socket",
+            ])
+            .output()
+            .unwrap()
+    };
+    for _ in 0..3 {
+        let out = start();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ready: Value =
+            serde_json::from_slice(out.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        assert_eq!(ready["local_stdio_socket"], true);
+        assert!(init(&home, "paseo").1 == token);
+    }
+    let stale = root.join("stale");
+    fs::rename(&socket, &stale).unwrap();
+    assert!(!start().status.success());
+    fs::remove_file(stale).unwrap();
+    fs::write(&socket, b"unrelated").unwrap();
+    assert!(!start().status.success());
+    assert_eq!(fs::read(&socket).unwrap(), b"unrelated");
+    fs::remove_file(socket).unwrap();
+    let lock = root.join("stdio-mcp.lock");
+    fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(root.join("stdio-mcp.json"), lock).unwrap();
+    assert!(!start().status.success());
+}

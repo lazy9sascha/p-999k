@@ -7,20 +7,58 @@ on:
 
 permissions:
   contents: read
+  checks: read
+  pull-requests: read
 
 concurrency:
   group: review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  evidence:
-    name: Review evidence
+  intake:
+    name: Check review table
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -B .github/scripts/test_review_gate.py
-      - run: python3 -B .github/scripts/review_gate.py
+      - id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/review_gate.py --classify
+
+  evidence:
+    needs: intake
+    if: always()
+    # Missing evidence leaves the required context Expected. Never skip a
+    # required job, or reuse an earlier green verdict after a description edit.
+    name: ${{ needs.intake.outputs.verdict == 'pending' && 'Awaiting review reports' || 'Review evidence' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a completed intake
+        env:
+          INTAKE: ${{ needs.intake.result }}
+          VERDICT: ${{ needs.intake.outputs.verdict }}
+        run: |
+          test "$INTAKE" = success
+          case "$VERDICT" in
+            passed) echo 'Rechecking the current PR.' ;;
+            pending) echo 'Review evidence remains required. Update the PR description when the reviews arrive.' ;;
+            *) echo '::error::Review evidence failed. See Check review table.'; exit 1 ;;
+          esac
+      - if: needs.intake.outputs.verdict == 'passed'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the current report even on a single-job rerun
+        if: needs.intake.outputs.verdict == 'passed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/review_gate.py --confirm

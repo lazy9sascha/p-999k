@@ -12,9 +12,13 @@ Read these fields together.
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
-For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
+For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. `reserved` means the address has no active hosted route and needs no socket. `invalid` means doctor could not verify the saved enrollment, connection or credential. Repeat setup for the affected peer to restore the binding. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
 
 On macOS, a managed hosted connector also has a `tunnel.connector.state`. A stopped job reports `stopped`. If doctor cannot verify the job, it reports `unknown`. Both make the report unhealthy.
+
+When you repeat managed setup after a connector credential change, the hub restarts its own connector. An older installation without a saved credential fingerprint also restarts the connector once.
+
+If an email setup change was interrupted, the next managed change keeps only recipients that agree in both saved configurations. Select email notifications again for any affected peer.
 
 For a missing reply, run `999k trace --home <home> --id <message-id>` with the original message ID. The trace shows lease attempts, acknowledgments, and linked replies without reading message bodies. See the [command reference](configuration.md#everyday).
 
@@ -119,8 +123,8 @@ On the hub Mac, run `999k hosted-status --home DIR` with the hub home used to
 reserve the address. If the reservation stopped waiting, repeat
 [Reserve a hosted address](orca.md#reserve-a-hosted-address) with that same home.
 An unused address can expire if its tunnel never connects. If access expires
-or is revoked, contact the operator who provided it. Your queue and mailbox
-credentials stay on your Mac.
+or is revoked, contact the operator who provided it. Your queue stays on the hub.
+A paired app also holds a reusable credential for its mailbox.
 
 If setup finds a saved connection without its registration proof, restore
 `hosted-enrollment.json` from a private backup of the same hub home. Then
@@ -160,6 +164,27 @@ the app’s tool list before creating another connector.
 
 [Report an unresolved hub failure](https://github.com/lazy9sascha/p-999k/issues/new/choose) with redacted doctor output.
 
+## Read peer health
+
+In `999k doctor`, check `peers.by_peer` and `warnings` even when the hub is
+healthy. `unclaimed_count` includes all ordinary requests that the peer has
+never claimed. `oldest_unclaimed_age_s` is the age of the oldest one.
+`unclaimed_since_last_ack` counts only those that arrived after the last
+ACK. An ACK for another request does not clear a backlog warning.
+
+For Cue or Instinct with `wake_mode: manual`, ask the peer to check its
+mailbox. For email pickup, `relay_after` records the relay's position.
+The relay advances past accepted, rejected, expired and skipped requests.
+Doctor reports provider acceptance as unknown. Check the provider logs for
+acceptance and the mailbox for a linked reply.
+
+Dot's pending and stopped callback counts cover the current Watch.
+Refreshing an active Watch keeps its counts. Reconnecting after expiry or
+unsubscribe starts a new interval. Older callback records stay in the queue.
+If `invalid_active_cutoffs` is positive, the hub cannot verify the start of
+one or more active Watches. It blocks those callbacks and excludes them
+from the counts. Reconnect the Watch and check Dot's mailbox for missed requests.
+
 ## External platform limits
 
 Some failures come from limits in external platforms rather than the local hub.
@@ -167,5 +192,15 @@ Some failures come from limits in external platforms rather than the local hub.
 | Platform | Limit or failure mode | Mitigation |
 | --- | --- | --- |
 | Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
-| External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Each stalled peer reports its wake mode, unclaimed count since its last ACK, and the exact recovery step. |
+| External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Use the wake mode and the oldest unclaimed request to choose a recovery step. |
 | Retired files from earlier releases | Doctor lists unused files in the hub home under `"peer": "legacy"`. | Review the listed files and remove those you no longer use. |
+
+## Restart a local mailbox hub
+
+A hub started with `serve-hub --mailbox-home` and `--stdio-socket` can reuse
+its private socket files after shutdown. If you roll back to 0.3.17, that
+version can reject the same files as unexpected mailbox entries. Stop the hub
+and confirm that no process uses the mailbox home. Move only `mcp.sock`,
+`stdio-mcp.json` and `stdio-mcp.lock` from `local-mailboxes` into a separate
+private backup directory before restarting the older CLI. Keep the queue
+and all mailbox directories in place.

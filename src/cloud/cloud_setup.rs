@@ -778,6 +778,7 @@ mod tests {
         assert_eq!(setup["queue_created"], true);
         let options = crate::lifecycle::Options {
             profiles_file: None,
+            manual_wake: false,
             email_recipient: None,
             relay_command: None,
             port: None,

@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { runDemo, settings } from "./shared/contracts.ts";
+import { runDemo, scopeError, settings } from "./shared/contracts.ts";
 
 const execute = promisify(execFile);
 const checks = z.object({ atomic_ack: z.boolean(), restart_verified: z.boolean() });
@@ -31,8 +31,7 @@ export default function contribute(server: PluginServerContext) {
     const hubHome = expandHome(values.hubHome);
     const bearerFile = expandHome(values.bearerFile);
     const command = executable(values.binaryPath);
-    if (![command, hubHome, bearerFile].every(validPath) ||
-        !mailbox || /[^a-z0-9_-]/.test(mailbox) || /[^a-z0-9._-]/.test(peer)) return;
+    if (![command, hubHome, bearerFile].every(validPath) || scopeError(mailbox, peer)) return;
     const args = ["stdio-mcp", "--home", hubHome, "--mailbox", mailbox, "--bearer-file", bearerFile];
     if (peer) args.push("--peer", peer);
     return { ...request, mcpServers: { ...request.mcpServers, "p-999k": { type: "stdio" as const, command, args } } };

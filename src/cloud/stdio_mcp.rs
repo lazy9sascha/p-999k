@@ -65,6 +65,18 @@ pub(crate) fn socket_path(home: &Path) -> std::path::PathBuf {
     home.join(SOCKET)
 }
 
+pub(crate) fn is_socket_entry(home: &Path, path: &Path) -> io::Result<bool> {
+    let owner = home.join(OWNER);
+    if path == socket_path(home) {
+        metadata(path)?;
+    } else if path == owner || path == owner.with_extension("lock") {
+        private_file::open_private_file(path).map_err(|(_, reason)| fail(reason))?;
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(crate) async fn socket_state(home: &Path) -> &'static str {
     let path = socket_path(home);
     let socket = match metadata(&path) {

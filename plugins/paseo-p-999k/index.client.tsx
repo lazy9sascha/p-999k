@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useRpc, useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
 import { ExternalLink, SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { runDemo, settings } from "./shared/contracts.ts";
+import { runDemo, scopeError, settings } from "./shared/contracts.ts";
 
 const fields = [
   ["binaryPath", "999k binary path", "~/.local/bin/999k"],
@@ -30,6 +30,7 @@ function Form({ state }: { state: Ready }) {
   const [running, setRunning] = useState(false);
   const invokeDemo = useRpc(runDemo);
   const dirty = draft.enabled !== state.values.enabled || fields.some(([key]) => draft[key] !== state.values[key]);
+  const error = draft.enabled ? scopeError(draft.mailbox, draft.peer) : undefined;
   async function check() {
     setRunning(true);
     try {
@@ -48,8 +49,8 @@ function Form({ state }: { state: Ready }) {
     {fields.map(([key, label, placeholder]) =>
       <SettingsInput key={key} label={label} placeholder={placeholder} initialValue={state.values[key]}
         onChangeText={value => setDraft(current => ({ ...current, [key]: value }))} />)}
-    <SettingsAction label="Mailbox settings" actionLabel="Save" disabled={!dirty || state.saving}
-      error={state.saveError} onPress={() => void state.save(draft, state.revision)} />
+    <SettingsAction label="Mailbox settings" actionLabel="Save" disabled={!dirty || state.saving || !!error}
+      error={error ?? state.saveError} onPress={() => void state.save(draft, state.revision)} />
     <SettingsAction label="Run local demo (999k demo)" actionLabel={running ? "Running…" : "Run"}
       hint={dirty ? "Save your changes before running the demo." : result} disabled={dirty || running} onPress={check} />
   </>;
