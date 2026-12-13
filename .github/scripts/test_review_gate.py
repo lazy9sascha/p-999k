@@ -146,7 +146,7 @@ class PublishTest(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(SystemExit):
                 verify(rows)
 
-    def test_release_merge_must_preserve_catalog_pin_and_plugin_tree(self):
+    def test_recovery_loop_catalog_checks_pin_tree_and_content(self):
         def git(*args):
             return self.publish["output"]("git", "-c", "user.name=Test", "-c",
                                           "user.email=test@example.test", *args)
@@ -173,15 +173,29 @@ class PublishTest(unittest.TestCase):
                       for name, workflow in self.publish["REQUIRED"].items()]
             fn = self.publish["check_pr"]
 
+            def inspect(path):
+                self.assertEqual((path / "setup.ts").read_text(), "new plugin")
+                return "a" * 64
+
             def verify(merge, tested=head):
                 git("update-ref", "HEAD", merge)
                 pr = dict(state="MERGED", baseRefName="main", headRefName="release/1.0.0",
                           baseRefOid=base, headRefOid=tested, mergeCommit={"oid": merge},
                           body=report().replace(HEAD, tested), statusCheckRollup=checks)
-                with patch.dict(fn.__globals__, gh=lambda *args: json.dumps(pr)):
+                with patch.dict(fn.__globals__, gh=lambda *args: json.dumps(pr),
+                                inspect_plugin=inspect):
                     return fn("123", "1.0.0")
 
             merge = commit("merge", base, head)
+            self.assertEqual(verify(merge), merge)
+            for value in ["0" * 64, "1" * 64]:
+                bad = dict(entry, contentHash=value)
+                catalog.write_text(json.dumps({"plugins": [{"releases": [bad]}]}))
+                wrong = commit("wrong hash", pin)
+                with self.assertRaisesRegex(SystemExit, "contentHash"):
+                    verify(commit("merge", base, wrong), wrong)
+            catalog.write_text(json.dumps({"plugins": [{"releases": [entry]}]}))
+            git("add", "orca-catalog.json")
             self.assertEqual(verify(merge), merge)
             for method, parent in (("squash", base), ("rebase", rebased)):
                 with self.subTest(method=method), self.assertRaisesRegex(SystemExit, "Orca catalog"):
@@ -190,6 +204,7 @@ class PublishTest(unittest.TestCase):
             changed = commit("changed", head)
             with self.assertRaisesRegex(SystemExit, "Orca catalog"):
                 verify(commit("merge", base, changed), changed)
+            print("Catalog recovery loop passed")
 
     def test_description_edit_supersedes_only_finished_evidence_runs(self):
         name = "Review evidence"

@@ -51,6 +51,32 @@ check_destinations() {
     done
 }
 
+lock_destination() {
+    # Keep fd 9 open through cleanup, including in children that can finish a
+    # rename after the shell dies. Older installers only check the directory.
+    guard=$bin_dir/.pigeonmq-install.lock
+    marker=$guard/flock
+    guarded=
+    exec 9<"$bin_dir"
+    if command -v perl >/dev/null 2>&1; then
+        perl -e 'open(my $dir, "<&=9") or exit 1; flock($dir, 6) or exit 1' && guarded=yes
+    elif command -v flock >/dev/null 2>&1; then
+        flock -n 9 && guarded=yes
+    fi
+    if mkdir "$guard" 2>/dev/null; then
+        if [ -n "$guarded" ]; then mkdir "$marker"; fi
+    elif [ -n "$guarded" ] && [ ! -L "$guard" ] && [ -d "$marker" ] && [ ! -L "$marker" ]; then
+        # Never overwrite a leftover stage in place. It can be a hard link.
+        rm -f "$guard/999k" "$guard/999k-dot-resolve" "$guard/old"
+    else
+        if [ -L "$guard" ] || [ ! -d "$guard" ]; then
+            fail "Cannot create $guard. Check the path and directory permissions."
+        fi
+        fail "Cannot lock $guard. If another installer is running, wait and retry. Only after confirming all installers and their children have stopped, move the lock directory aside and retry."
+    fi
+    lock=$guard
+}
+
 install_pair() {
     if [ -n "$upgrade" ]; then
         tmp=$(mktemp -d "${TMPDIR:-/tmp}/.999k.XXXXXXXX")
@@ -75,10 +101,7 @@ install_pair() {
 
     if [ -z "$run" ]; then
         if [ -n "$upgrade" ]; then mkdir -p "$bin_dir"; fi
-        guard=$bin_dir/.pigeonmq-install.lock
-        mkdir "$guard" 2>/dev/null ||
-            fail "Cannot lock this --bin-dir. Try again after the other install stops, or choose a new directory."
-        lock=$guard
+        lock_destination
         check_destinations
     fi
     if [ -n "$upgrade" ]; then
@@ -145,7 +168,10 @@ cleanup() {
         rm -f "$lock/999k" "$lock/999k-dot-resolve" "$lock/old"
     fi
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
-    if [ -n "$lock" ]; then rmdir "$lock"; fi
+    if [ -n "$lock" ]; then
+        if [ -n "$guarded" ]; then rmdir "$marker"; fi
+        rmdir "$lock"
+    fi
 }
 
 select_target() {

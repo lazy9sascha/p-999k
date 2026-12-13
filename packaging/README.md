@@ -16,9 +16,7 @@ It generates three install paths for the same release:
   When the matching native archive is beside the downloaded script, the installer uses that file and verifies the same pinned checksum.
   Use `--bin-dir /absolute/path` to choose another writable directory.
   It does not replace existing files that differ from the release binaries.
-  If another install holds the directory lock, try again after it stops.
-  After a forced stop, verify no installer is running before removing a stale
-  `.pigeonmq-install.lock` directory.
+  If another install holds the directory lock, wait for it to finish and retry.
 - `npm/`: the unpublished npm package. It contains the exact generated script.
   The launcher verifies both files before each run. It keeps them in
   `$HOME/.local/share/999k/npm/<version>-<target>/bin`, not in the npm cache.
@@ -42,6 +40,17 @@ To select another tagged release, set `RADIO999K_VERSION` (or its older name
 `PIGEONMQ_VERSION`) to a version such as `0.3.17` or `v0.3.17`. The installer
 downloads that release’s installer and uses its checksum pins. If both
 variables are set, `RADIO999K_VERSION` takes precedence.
+
+If an upgrade stops between file replacements, the two executables can be
+from different releases. Retry the same upgrade before restarting services.
+With a directory lock from Perl or `flock`, the installer can reuse its marked
+staging directory after the previous installer and its children exit.
+
+Older installers and systems without a directory lock can leave an unmarked
+`.pigeonmq-install.lock`. If the lock error persists, confirm that all installers
+and their child processes have stopped. Before starting another install, move
+the lock directory shown in the error to an unused name. Retry the upgrade.
+Keep the `.bak.*` files until you verify both executables.
 
 The new installer writes `999k` and `999k-dot-resolve`. It leaves older
 `pigeonmq` executables, your hub home, queue, bearer files, and service settings
@@ -140,7 +149,8 @@ python3.12 -B scripts/publish-release.py PR STAGING
 
 This checks the merged tree, review, CI, installer pins, Orca archive and both
 hosts. The catalog commit must be an ancestor of the merge and contain the
-same Orca plugin tree. The check rejects existing tags and versions at or
+same Orca plugin tree. The script runs `orca plugin inspect` on that pinned
+tree and checks its content hash against the catalog. The check rejects existing tags and versions at or
 below the latest stable release. With publication approval, repeat the
 command with `--publish`.
 It verifies the draft's target and file digests before publishing the tag and
