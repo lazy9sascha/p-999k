@@ -118,7 +118,14 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
         &registry,
         json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]}),
     );
-    registry["relay_command"] = json!(home.join("private-relay"));
+    let relay_path = home.join("private-relay");
+    registry["relay_command"] = json!(relay_path);
+    check(
+        &registry,
+        json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]}),
+    );
+    std::fs::write(&relay_path, b"#!/bin/sh\nexit 99\n").unwrap();
+    std::fs::set_permissions(&relay_path, std::fs::Permissions::from_mode(0o700)).unwrap();
     check(
         &registry,
         json!({"state":"manual_only","unconfigured_peers":["instinct"]}),

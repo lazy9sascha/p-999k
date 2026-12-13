@@ -155,6 +155,11 @@ The hub binds only to loopback. Apply and remove all profiles for that login aga
 
 For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or delivery provider.
 
+To switch from hosted notifications to a local relay, select manual wake for
+each active email peer first. Then configure the relay and add the recipients
+again. If the relay executable disappears, restore the owner-private executable
+at its saved path. Other peers can still connect or switch to manual pickup.
+
 Cue and Instinct can stage a protected Bearer on a new installation.
 Dot, Codex Cloud, Muse, and Grok Bot need a prepared connector policy and registration.
 Use the existing adapter setup and the exact active manifest with `--profiles-file PATH` when applicable.

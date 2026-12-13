@@ -554,7 +554,7 @@ fn wake_mode(home: &Path, state: &Registry, name: &str) -> io::Result<Option<Man
     };
     Ok(Some(if profile.email_recipient.is_none() {
         ManagedWake::Manual
-    } else if state.relay_command.is_some() || hosted_notify(home)? {
+    } else if relay_available(home, state, None).unwrap_or(false) {
         ManagedWake::Email
     } else {
         ManagedWake::NoProvider
@@ -574,6 +574,28 @@ fn hosted_notify(home: &Path) -> io::Result<bool> {
     crate::hosted_enrollment::notify_provider(&home.join(crate::hosted_enrollment::FILE))
         .map(|p| p.is_some())
         .map_err(io::Error::other)
+}
+
+fn relay_available(
+    home: &Path,
+    state: &Registry,
+    installation: Option<&jobs::InstallPaths>,
+) -> io::Result<bool> {
+    let Some(command) = &state.relay_command else {
+        return hosted_notify(home);
+    };
+    validate_command(command)?;
+    if let Some(installation) = installation {
+        installation.require_executable(command)?;
+    }
+    Ok(true)
+}
+
+fn has_active_email(state: &Registry) -> bool {
+    state
+        .profiles
+        .values()
+        .any(|p| p.phase == Phase::Active && p.email_recipient.is_some())
 }
 
 pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
@@ -821,30 +843,14 @@ fn change(
     let email_removed = !phase_changed
         && current.profiles[name].email_recipient.is_some()
         && next.profiles[name].email_recipient.is_none();
-    let want_relay = next
-        .profiles
-        .values()
-        .any(|p| p.phase == Phase::Active && p.email_recipient.is_some());
-    if want_relay
-        && let Some(installation) = jobs.installation
-        && let Some(command) = next.relay_command.as_deref()
-    {
-        validate_command(command)?;
-        installation.require_executable(command)?;
-    }
-    // A sibling with a stale notifier must not block a new route or an opt-out.
-    // Still inspect the owned job for cleanup, but never start it without a provider.
-    let hosted_relay = next.relay_command.is_none()
-        && (want_relay
-            || current
-                .profiles
-                .values()
-                .any(|p| p.phase == Phase::Active && p.email_recipient.is_some()));
-    let can_start_relay = if hosted_relay && want_relay {
-        let available = hosted_notify(home);
-        if next.profiles[name].phase == Phase::Active
-            && next.profiles[name].email_recipient.is_some()
-        {
+    let want_relay = has_active_email(&next);
+    let hosted_relay = next.relay_command.is_none() && (want_relay || has_active_email(current));
+    // Always inspect the owned job, even if the provider disappeared. An inactive
+    // provider must not block an unrelated route or prevent an opt-out.
+    let can_start_relay = if want_relay {
+        let available = relay_available(home, &next, jobs.installation);
+        let target = &next.profiles[name];
+        if target.phase == Phase::Active && target.email_recipient.is_some() {
             if !available? {
                 return Err(error(
                     "managed email notifications require a bound hosted enrollment or --orca-relay-command",
@@ -855,7 +861,7 @@ fn change(
             available.unwrap_or(false)
         }
     } else {
-        want_relay
+        false
     };
     let (hub, relay) = schedule_jobs(jobs, home, &next, hosted_relay)?;
     let relay_state = dir.join(RELAY_STATE);
@@ -1690,15 +1696,24 @@ fn init_selected(
     }
     let before = state.clone();
     if state.relay_command.is_none()
-        && options.email_recipient.is_none()
-        && options.relay_command.is_some()
+        && let Some(command) = options.relay_command
     {
-        return Err(error(
-            "select an email recipient when configuring the relay command",
-        ));
-    }
-    if state.relay_command.is_none() {
-        state.relay_command = options.relay_command.map(Path::to_path_buf);
+        if options.email_recipient.is_none() {
+            return Err(error(
+                "select an email recipient when configuring the relay command",
+            ));
+        }
+        if has_active_email(&state) {
+            return Err(error(
+                "select manual wake for each active hosted email peer before switching to a relay command",
+            ));
+        }
+        state.relay_command = Some(command.to_path_buf());
+        if let Some(jobs) = jobs {
+            // Do not save a new provider over a conflicting or partially retired job.
+            relay_available(&home, &state, jobs.installation)?;
+            schedule_jobs(jobs, &home, &state, false)?;
+        }
     }
     if options.email_recipient.is_some() && state.relay_command.is_none() && !hosted_notify(&home)?
     {
