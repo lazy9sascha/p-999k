@@ -146,6 +146,9 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
     // A bound custom registrar alone does not establish mail support.
     let manual = json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]});
     check(&registry, manual.clone());
+    let db = home.join(QUEUE);
+    let _queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     for supported in [false, true] {
         let connection = json!({
             "origin": enrollment["binding"]["public_url"],
@@ -165,6 +168,14 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
                 manual.clone()
             },
         );
+        let peers = &doctor(home, &[]).1["peers"]["by_peer"];
+        for name in ["cue", "instinct"] {
+            assert_eq!(
+                peers[name]["state"],
+                if supported { "ready" } else { "degraded" }
+            );
+            assert_eq!(peers[name]["detail"]["relay_configured"], supported);
+        }
     }
     assert_eq!(
         doctor(home, &[]).1["peers"]["relay_profiles"],
@@ -497,9 +508,16 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
     assert_eq!(warning_peers, vec!["dot", "grok-bot", "instinct"]);
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("CREATE TABLE dot_event_subscriptions(id TEXT, owner TEXT, url TEXT, active INTEGER, expires REAL);
-        CREATE TABLE dot_event_outbox(subscription_id TEXT, state TEXT);
+        CREATE TABLE dot_event_outbox(subscription_id TEXT, message_id TEXT, state TEXT);
         CREATE TABLE dot_subscription_diagnostic(owner TEXT, reason TEXT, outcome TEXT, observed_at REAL);
         INSERT INTO dot_subscription_diagnostic VALUES ('generation/pigeonmq-cloud-dot','unsupported_subscription','rejected',1);").unwrap();
+    // A rejection for another generation must not affect the current Dot mailbox.
+    let (_, state) = doctor(&home, &[]);
+    assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "pending_setup");
+    conn.execute(
+        "INSERT INTO dot_subscription_diagnostic VALUES ('pigeonmq-cloud-dot','unsupported_subscription','rejected',2)",
+        [],
+    ).unwrap();
     let (_, state) = doctor(&home, &[]);
     assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "degraded");
 }

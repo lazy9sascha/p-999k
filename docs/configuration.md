@@ -74,6 +74,17 @@ Selecting a peer changes that peer's tunnel routes. For example, Cue setup prese
 
 If an existing installation loses the response to a tunnel update, you can continue setting up another peer. The registrar reads the tunnel to see which changes took effect. Select the original peer again to apply a change that did not reach the tunnel.
 
+Removing a managed peer on the Mac stops serving its routes. The connector
+keeps serving the other active peers approved for that address. Removing
+the last hosted peer stops the connector. Local-only peers keep running.
+
+After confirmed removal of a hosted address, an operator can reopen verification
+with `999k-registration --home <home> --reissue <installation-id>`. Run
+`999k init --reserve-address` on the original home within 24 hours. Verify
+the email again. The service checks the one-address limit and capacity before
+issuing a tunnel. Repeat hosted setup for each peer you want to attach.
+The original installation ID and Unix origin stay pinned.
+
 Removing a peer from the operator's allowlist withdraws its routes on the next successful setup for each installation. To restore the peer, allow it again and run setup for that peer. Selecting another peer leaves it withdrawn.
 
 Mac clients from 0.3.8 through 0.3.10 send their entire saved selection on every setup. If a pending Dot route stays inactive while Muse succeeds at the registrar, these clients reject the partial result and keep sending all three routes. Upgrade the Mac client, keep the existing hub home, and run setup for Muse again. Run hosted Dot setup separately when Dot is allowed. For a completed Dot enrollment, a cumulative retry returns the last verified binding. If an older registrar recorded a pending Dot request without its binding, repeating that request checks the current binding again. Other peers can finish setup while Dot is pending.
@@ -142,7 +153,7 @@ Set `--port` at first staging to select a port other than 54843.
 Each macOS login uses one managed home and one fixed pair of labels, `pigeonmq.hub` and `pigeonmq.email-relay`.
 The hub binds only to loopback. Apply and remove all profiles for that login against the same home.
 
-For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or delivery provider.
+For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or delivery provider.
 
 Cue and Instinct can stage a protected Bearer on a new installation.
 Dot, Codex Cloud, Muse, and Grok Bot need a prepared connector policy and registration.
@@ -168,6 +179,11 @@ Use an absolute interpreter path in scripts and absolute paths to their dependen
 The managed relay supplies a restricted system `PATH`.
 Configure the command using your existing provider login and use the ID as its idempotency key.
 The provider must suppress repeat sends for at least 24 hours.
+
+The CLI stores the provider's notification capability in `hosted-connection.json`.
+For a custom Worker that predates this field, update the Worker and repeat
+address reservation on the same home. Older enrollments at the bundled
+provider can still use its email relay.
 
 The managed hosted job runs `999k notify-arrivals --hosted-enrollment <PATH>` with the private enrollment file and recipient map. A self-hosted job uses `--command <PATH>` instead.
 
@@ -536,6 +552,13 @@ requirements. At `/.well-known/agent-card.json`, discovery selects the A2A 1.0 J
 endpoint with no authentication or with a Bearer token you provide. Choose
 an agent that completes from one text request with either a text message or
 a task that returns text.
+
+The receiver skips queued requests from inactive senders and leaves them
+unclaimed. If the first claim response is lost before work begins, the same
+binding can start the task after the lease expires. For a stream, the receiver
+saves the first task ID before the stream closes. It uses `GetTask` after
+interruption. If submission is uncertain and no task ID was saved, reconcile
+the original request before sending more work.
 
 Install the [0.3.0 CLI](quickstart.md#1-install-the-cli).
 

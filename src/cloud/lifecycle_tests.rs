@@ -202,6 +202,7 @@ impl Fixture {
     fn options<'a>(&'a self, apply: bool, email_recipient: Option<&'a str>) -> Options<'a> {
         Options {
             profiles_file: None,
+            manual_wake: false,
             email_recipient,
             relay_command: email_recipient.map(|_| self.relay_command.as_path()),
             port: None,
@@ -700,6 +701,24 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
     let queue = fixture.home.join(QUEUE);
     let inode = queue.metadata().unwrap().ino();
     remove_with(&fixture.home, "cue", Some(&jobs)).unwrap();
+    assert!(fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
+    assert!(plist.exists());
+    assert!(read_hosted_owner(&fixture.home).unwrap().is_some());
+    assert!(
+        schedule_hosted_with(&jobs, &fixture.home, &cloudflared, Some("/instinct/mcp")).unwrap()
+    );
+    assert_eq!(
+        fixture.fake.ready_routes.borrow().last().unwrap(),
+        &["/instinct/mcp"]
+    );
+    assert!(!schedule_hosted_with(&jobs, &fixture.home, &cloudflared, Some("/cue/mcp")).unwrap());
+    let status = managed_diagnostics(&fixture.home).unwrap().unwrap();
+    assert_eq!(
+        status.tunnel["health_public_paths"],
+        json!({"instinct":"/instinct/mcp"})
+    );
+    assert!(fixture.fake.loaded.borrow().contains_key(HUB_LABEL));
+    remove_with(&fixture.home, "instinct", Some(&jobs)).unwrap();
     assert!(!fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
     assert!(!plist.exists());
     assert!(read_hosted_owner(&fixture.home).unwrap().is_none());
@@ -714,7 +733,46 @@ fn hosted_unix_opt_in_stages_until_match_then_schedules_and_retires_only_owned_j
         Some(&self_managed)
     );
     assert_eq!(fs::read(self_managed).unwrap(), b"unchanged");
+    assert!(!fixture.fake.loaded.borrow().contains_key(HUB_LABEL));
+}
+
+#[test]
+fn retired_sibling_and_unapproved_local_profile_stay_out_of_hosted_scope_on_restart() {
+    let fixture = Fixture::new(false);
+    let jobs = fixture.jobs();
+    for name in ["cue", "instinct", "muse"] {
+        init_with(
+            &fixture.home,
+            name,
+            &fixture.options(true, None),
+            Some(&jobs),
+        )
+        .unwrap();
+    }
+    let binary = fixture.home.join("synthetic-cloudflared");
+    crate::hosted_enrollment::stage_unix_fixture(
+        &fixture.home,
+        uuid::Uuid::new_v4(),
+        DEFAULT_PORT,
+        &["/cue/mcp", "/instinct/mcp"],
+    );
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &binary, None).unwrap());
+    remove_with(&fixture.home, "instinct", Some(&jobs)).unwrap();
+    fixture.fake.bootout(HOSTED_LABEL).unwrap();
+    fixture.fake.bootout(HUB_LABEL).unwrap();
+    assert!(schedule_hosted_with(&jobs, &fixture.home, &binary, Some("/cue/mcp")).unwrap());
+    assert_eq!(
+        fixture.fake.ready_routes.borrow().last().unwrap(),
+        &["/cue/mcp"]
+    );
+    assert!(!schedule_hosted_with(&jobs, &fixture.home, &binary, Some("/muse/mcp")).unwrap());
+    remove_with(&fixture.home, "cue", Some(&jobs)).unwrap();
+    assert!(!fixture.fake.loaded.borrow().contains_key(HOSTED_LABEL));
     assert!(fixture.fake.loaded.borrow().contains_key(HUB_LABEL));
+    assert_eq!(
+        managed_diagnostics(&fixture.home).unwrap().unwrap().tunnel["tunnel_mode"],
+        "local_only"
+    );
 }
 
 #[test]

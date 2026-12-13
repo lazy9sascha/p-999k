@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::BTreeSet, os::unix::fs::PermissionsExt};
 struct FakeLaunchctl {
     loaded: RefCell<BTreeSet<String>>,
     changes: RefCell<Vec<(String, bool)>>,
+    fail_relay_bootout_once: std::cell::Cell<bool>,
 }
 
 impl LaunchControl for FakeLaunchctl {
@@ -21,6 +22,9 @@ impl LaunchControl for FakeLaunchctl {
     }
 
     fn bootout(&self, label: &str) -> io::Result<()> {
+        if label == RELAY_LABEL && self.fail_relay_bootout_once.replace(false) {
+            return Err(error("interrupted relay removal"));
+        }
         assert!(self.loaded.borrow_mut().remove(label));
         self.changes.borrow_mut().push((label.into(), false));
         Ok(())
@@ -42,6 +46,7 @@ fn fresh_options<'a>(
 ) -> Options<'a> {
     Options {
         profiles_file: None,
+        manual_wake: false,
         email_recipient,
         relay_command,
         port: None,
@@ -579,6 +584,131 @@ fn orca_bootstraps_after_address_only_reservation() {
     let plist = fs::read_to_string(directory.join(format!("{RELAY_LABEL}.plist"))).unwrap();
     assert!(plist.contains("--hosted-enrollment"));
     assert!(!plist.contains("--command"));
+
+    let path = home.join(DIRECTORY).join(RELAY_CONFIG);
+    let original: RelayConfig = read_json(&path).unwrap();
+    let manual = Options {
+        manual_wake: true,
+        ..orca_options()
+    };
+    launch.changes.borrow_mut().clear();
+    for peer in ["cue", "instinct"] {
+        for _ in 0..2 {
+            init_selected(&home, peer, &manual, Some(&jobs), true).unwrap();
+            assert_eq!(
+                managed_wake(&home, peer).unwrap(),
+                Some(ManagedWake::Manual)
+            );
+            assert!(!has_email_recipient(&home, peer).unwrap());
+            assert!(state(&home).profiles[peer].relay_after.is_none());
+            let targets: RelayConfig = read_json(&path).unwrap();
+            assert!(!targets.contains_key(peer));
+            if peer == "cue" {
+                assert_eq!(targets["instinct"], original["instinct"]);
+                assert!(launch.changes.borrow().is_empty());
+            } else {
+                assert!(targets.is_empty());
+                assert_eq!(*launch.changes.borrow(), [(RELAY_LABEL.into(), false)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn losing_hosted_mail_support_does_not_block_siblings_or_opt_out() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("hub");
+    mkdir_private(&home).unwrap();
+    let id = uuid::Uuid::new_v4();
+    crate::hosted_enrollment::stage_unix_fixture(&home, id, DEFAULT_PORT, &[]);
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.path().join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    let email = Options {
+        email_recipient: Some("fixture@example.invalid"),
+        ..orca_options()
+    };
+    orca_sender_file_with(&home, |home, name, options| {
+        init_with(home, name, options, Some(&jobs))
+    })
+    .unwrap();
+    init_selected(&home, "cue", &email, Some(&jobs), true).unwrap();
+    init_selected(&home, "instinct", &email, Some(&jobs), true).unwrap();
+    launch.bootout(RELAY_LABEL).unwrap();
+    crate::hosted_connector::save_connection(
+        &home,
+        "https://u-fixture.example.test",
+        &id.to_string(),
+        Some(false),
+    )
+    .unwrap();
+    launch.changes.borrow_mut().clear();
+    init_selected(&home, "muse", &orca_options(), Some(&jobs), true).unwrap();
+    let manual = Options {
+        manual_wake: true,
+        ..orca_options()
+    };
+    init_selected(&home, "cue", &manual, Some(&jobs), true).unwrap();
+    let targets: RelayConfig = read_json(&home.join(DIRECTORY).join(RELAY_CONFIG)).unwrap();
+    assert_eq!(targets.keys().collect::<Vec<_>>(), ["instinct"]);
+    assert!(init_selected(&home, "cue", &email, Some(&jobs), true).is_err());
+    assert!(relay_changes(&launch).is_empty());
+}
+
+#[test]
+fn manual_wake_retry_removes_only_the_owned_hosted_relay() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("hub");
+    mkdir_private(&home).unwrap();
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.path().join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    init_with(&home, "cue", &orca_options(), Some(&jobs)).unwrap();
+    crate::hosted_enrollment::stage_unix_fixture(&home, uuid::Uuid::new_v4(), DEFAULT_PORT, &[]);
+    let email = Options {
+        email_recipient: Some("cue@example.invalid"),
+        ..orca_options()
+    };
+    init_selected(&home, "cue", &email, Some(&jobs), true).unwrap();
+    let manual = Options {
+        manual_wake: true,
+        ..orca_options()
+    };
+    let retry = || init_selected(&home, "cue", &manual, Some(&jobs), true);
+    launch.changes.borrow_mut().clear();
+    launch.fail_relay_bootout_once.set(true);
+    assert_eq!(
+        retry().unwrap_err().to_string(),
+        "interrupted relay removal"
+    );
+    assert_eq!(
+        managed_wake(&home, "cue").unwrap(),
+        Some(ManagedWake::Manual)
+    );
+    let targets: RelayConfig = read_json(&home.join(DIRECTORY).join(RELAY_CONFIG)).unwrap();
+    assert!(targets.is_empty());
+
+    let path = jobs.directory.join(format!("{RELAY_LABEL}.plist"));
+    let owned = fs::read_to_string(&path).unwrap();
+    let foreign = owned.replace("--hosted-enrollment", "--command");
+    fs::write(&path, &foreign).unwrap();
+    assert!(retry().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), foreign);
+    assert!(launch.changes.borrow().is_empty());
+
+    fs::write(&path, owned).unwrap();
+    retry().unwrap();
+    retry().unwrap();
+    assert_eq!(*launch.changes.borrow(), [(RELAY_LABEL.into(), false)]);
+    assert!(!path.exists());
 }
 
 #[test]

@@ -150,6 +150,7 @@ impl Profile {
 }
 
 pub(crate) struct Options<'a> {
+    pub(crate) manual_wake: bool,
     pub(crate) profiles_file: Option<&'a Path>,
     pub(crate) email_recipient: Option<&'a str>,
     pub(crate) relay_command: Option<&'a Path>,
@@ -536,6 +537,39 @@ pub(crate) fn has_email_recipient(home: &Path, name: &str) -> io::Result<bool> {
     }))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ManagedWake {
+    Manual,
+    Email,
+    NoProvider,
+}
+
+fn wake_mode(home: &Path, state: &Registry, name: &str) -> io::Result<Option<ManagedWake>> {
+    let Some(profile) = state
+        .profiles
+        .get(name)
+        .filter(|p| p.phase == Phase::Active)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(if profile.email_recipient.is_none() {
+        ManagedWake::Manual
+    } else if state.relay_command.is_some() || hosted_notify(home)? {
+        ManagedWake::Email
+    } else {
+        ManagedWake::NoProvider
+    }))
+}
+
+pub(crate) fn managed_wake(home: &Path, name: &str) -> io::Result<Option<ManagedWake>> {
+    if matches!(name, "cue" | "instinct")
+        && let Some(state) = optional_registry(home)?
+    {
+        return wake_mode(home, &state, name);
+    }
+    Ok(None)
+}
+
 fn hosted_notify(home: &Path) -> io::Result<bool> {
     crate::hosted_enrollment::notify_provider(&home.join(crate::hosted_enrollment::FILE))
         .map(|p| p.is_some())
@@ -547,13 +581,9 @@ pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
     let mut status = "absent";
     if let Some(state) = optional_registry(home)? {
         for name in ["cue", "instinct"] {
-            if let Some(profile) = state.profiles.get(name)
-                && profile.phase == Phase::Active
-            {
+            if let Some(mode) = wake_mode(home, &state, name)? {
                 status = "configured";
-                if profile.email_recipient.is_none()
-                    || (state.relay_command.is_none() && !hosted_notify(home)?)
-                {
+                if mode != ManagedWake::Email {
                     missing.push(name);
                 }
             }
@@ -592,7 +622,7 @@ pub(crate) fn verify_finite_cue_pairing_bearer(home: &Path, bearer: &str) -> io:
     if *installation != id.to_string()
         || profile.phase != Phase::Active
         || profile.source.route != "/cue/mcp"
-        || !scope_matches(&state, &descriptor)
+        || state.port != descriptor.hub_port
         || !descriptor.mcp_paths.iter().any(|path| path == "/cue/mcp")
     {
         return Err(unavailable());
@@ -637,7 +667,7 @@ pub(crate) fn hosted_cue_bearer(home: &Path, rotate: Option<(u64, &Path)>) -> io
     let (installation, descriptor, _) = hosted_scope(&home, &owner)?;
     let state_path = dir.join(STATE);
     let mut state: Registry = read_json(&state_path)?;
-    if !scope_matches(&state, &descriptor)
+    if state.port != descriptor.hub_port
         || !descriptor.mcp_paths.iter().any(|path| path == "/cue/mcp")
         || !state
             .profiles
@@ -705,9 +735,23 @@ fn hosted_scope(
     Ok((id, scope, authority))
 }
 
-fn scope_matches(state: &Registry, scope: &crate::hosted_registration::OriginDescriptor) -> bool {
+// The registrar can retain a retired peer. Never mount a local-only route or
+// change the stored enrollment record when narrowing the listener's scope.
+fn active_scope(
+    state: &Registry,
+    mut scope: crate::hosted_registration::OriginDescriptor,
+) -> Option<crate::hosted_registration::OriginDescriptor> {
     let active = active_routes(state);
-    state.port == scope.hub_port && scope.mcp_paths.iter().all(|route| active.contains(route))
+    scope.mcp_paths.retain(|route| active.contains(route));
+    (scope.hub_port == state.port && !scope.mcp_paths.is_empty()).then_some(scope)
+}
+
+#[cfg(test)]
+pub(crate) fn scoped_for_test(
+    home: &Path,
+    scope: crate::hosted_registration::OriginDescriptor,
+) -> Option<crate::hosted_registration::OriginDescriptor> {
+    active_scope(&optional_registry(home).unwrap().unwrap(), scope)
 }
 
 fn stop_hosted(jobs: &Jobs<'_>, home: &Path, owner: &HostedOwner) -> io::Result<()> {
@@ -774,6 +818,9 @@ fn change(
     let email_added = !phase_changed
         && current.profiles[name].email_recipient.is_none()
         && next.profiles[name].email_recipient.is_some();
+    let email_removed = !phase_changed
+        && current.profiles[name].email_recipient.is_some()
+        && next.profiles[name].email_recipient.is_none();
     let want_relay = next
         .profiles
         .values()
@@ -785,20 +832,30 @@ fn change(
         validate_command(command)?;
         installation.require_executable(command)?;
     }
-    let hosted_relay = if next.relay_command.is_some() {
-        false
-    } else if want_relay {
-        if !hosted_notify(home)? {
-            return Err(error(
-                "managed email notifications require a bound hosted enrollment or --orca-relay-command",
-            ));
+    // A sibling with a stale notifier must not block a new route or an opt-out.
+    // Still inspect the owned job for cleanup, but never start it without a provider.
+    let hosted_relay = next.relay_command.is_none()
+        && (want_relay
+            || current
+                .profiles
+                .values()
+                .any(|p| p.phase == Phase::Active && p.email_recipient.is_some()));
+    let can_start_relay = if hosted_relay && want_relay {
+        let available = hosted_notify(home);
+        if next.profiles[name].phase == Phase::Active
+            && next.profiles[name].email_recipient.is_some()
+        {
+            if !available? {
+                return Err(error(
+                    "managed email notifications require a bound hosted enrollment or --orca-relay-command",
+                ));
+            }
+            true
+        } else {
+            available.unwrap_or(false)
         }
-        true
     } else {
-        current
-            .profiles
-            .values()
-            .any(|p| p.phase == Phase::Active && p.email_recipient.is_some())
+        want_relay
     };
     let (hub, relay) = schedule_jobs(jobs, home, &next, hosted_relay)?;
     let relay_state = dir.join(RELAY_STATE);
@@ -833,7 +890,8 @@ fn change(
     };
     if next.profiles[name].phase == Phase::Retired
         && let Some(owner) = read_hosted_owner(home)?
-        && !hosted_scope(home, &owner).is_ok_and(|(_, scope, _)| scope_matches(&next, &scope))
+        && !hosted_scope(home, &owner)
+            .is_ok_and(|(_, scope, _)| active_scope(&next, scope).is_some())
     {
         stop_hosted(jobs, home, &owner)?;
     }
@@ -963,6 +1021,11 @@ fn change(
     if current_relay != previous_relay || (!current_relay.is_empty() && absent(&relay_path)?) {
         write_json(&relay_path, &current_relay)?;
     }
+    if email_removed {
+        // Remove the dispatch target first. If the second write fails, the old
+        // recipient cannot receive new mail while the owner retries the opt-out.
+        write_json(&dir.join(STATE), &next)?;
+    }
     drop(dispatch_guard);
     if let Some(relay) = relay {
         if current_relay.is_empty() {
@@ -973,7 +1036,7 @@ fn change(
                 fs::remove_file(relay.path)?;
                 File::open(jobs.directory)?.sync_all()?;
             }
-        } else if !relay.loaded {
+        } else if can_start_relay && !relay.loaded {
             relay.start(jobs)?;
         }
     }
@@ -1067,7 +1130,7 @@ pub(crate) fn schedule_hosted_unix(home: &Path, selected_route: Option<&str>) ->
     else {
         return Ok(false);
     };
-    if !scope_matches(&read_json(&state)?, &scope) {
+    if active_scope(&read_json(&state)?, scope).is_none() {
         return Ok(false);
     }
     let (directory, executable, installation) = system_jobs()?;
@@ -1098,10 +1161,10 @@ fn schedule_hosted_with(
     else {
         return Ok(false);
     };
-    if !scope_matches(&state, &scope)
-        || selected_route
-            .is_some_and(|selected| !scope.mcp_paths.iter().any(|path| path == selected))
-    {
+    let Some(scope) = active_scope(&state, scope) else {
+        return Ok(false);
+    };
+    if selected_route.is_some_and(|selected| !scope.mcp_paths.iter().any(|path| path == selected)) {
         return Ok(false);
     }
     let owner = HostedOwner {
@@ -1162,6 +1225,8 @@ pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     let owner = read_hosted_owner(&home)?
         .ok_or_else(|| error("hosted LaunchAgent is not owned by this home"))?;
     let (id, scope, authority) = hosted_scope(&home, &owner)?;
+    let effective = active_scope(&read_json(&dir.join(STATE))?, scope)
+        .ok_or_else(|| error("no active managed hosted route"))?;
     let (directory, executable, installation) = system_jobs()?;
     if owner.binary != executable
         || owner.cloudflared != installation.require_executable(&owner.cloudflared)?
@@ -1186,15 +1251,22 @@ pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     if !hub.loaded {
         return Err(error("owned managed hub is not loaded"));
     }
-    let origin = scope.origin().map_err(io::Error::other)?;
+    let origin = effective.origin().map_err(io::Error::other)?;
     let socket = crate::hosted_origin_local::attest_system_path(&origin, id)?;
-    jobs.service
-        .hosted_ready(&hub.path, &socket, scope.hub_port, &scope.mcp_paths, None)?;
+    jobs.service.hosted_ready(
+        &hub.path,
+        &socket,
+        effective.hub_port,
+        &effective.mcp_paths,
+        None,
+    )?;
     // An in-progress retirement still owns this lock. Do not start within it.
     let _owner = lock(&dir)?;
+    let (new_id, current, new_authority) = hosted_scope(&home, &owner)?;
     if read_hosted_owner(&home)?.as_ref() != Some(&owner)
-        || !scope_matches(&read_json(&dir.join(STATE))?, &scope)
-        || hosted_scope(&home, &owner)? != (id, scope, authority)
+        || new_id != id
+        || new_authority != authority
+        || active_scope(&read_json(&dir.join(STATE))?, current) != Some(effective)
     {
         return Err(error("hosted LaunchAgent scope changed"));
     }
@@ -1245,7 +1317,7 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
     })()
     .ok();
     let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
-        Some((_, scope, origin)) if scope_matches(&state, &scope) => {
+        Some((_, scope, origin)) if state.port == scope.hub_port => {
             let paths: BTreeMap<_, _> = state
                 .profiles
                 .iter()
@@ -1254,8 +1326,12 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
                 })
                 .map(|(name, p)| (name, &p.source.route))
                 .collect();
-            json!({"state":"local_ready","tunnel":"externally_managed","tunnel_mode":"external",
-                "public_origin_source":"configured","public_origin":origin,"health_public_paths":paths})
+            if paths.is_empty() {
+                json!({"tunnel_mode":"local_only"})
+            } else {
+                json!({"state":"local_ready","tunnel":"externally_managed","tunnel_mode":"external",
+                    "public_origin_source":"configured","public_origin":origin,"health_public_paths":paths})
+            }
         }
         Some(_) => return Err(error("managed hosted scope mismatch")),
         None => match crate::hosted_connector::load_connection(home).map_err(io::Error::other)? {
@@ -1345,6 +1421,7 @@ pub(crate) fn init(home: &Path, name: &str, options: &Options<'_>) -> io::Result
 fn orca_options() -> Options<'static> {
     Options {
         profiles_file: None,
+        manual_wake: false,
         email_recipient: None,
         relay_command: None,
         port: None,
@@ -1353,18 +1430,16 @@ fn orca_options() -> Options<'static> {
     }
 }
 
-pub(crate) fn add_orca_peer(home: &Path, name: &str) -> io::Result<Value> {
-    init_mode(home, name, &orca_options(), true)
-}
-
-pub(crate) fn add_orca_peer_with_email(
+pub(crate) fn add_orca_peer(
     home: &Path,
     name: &str,
-    recipient: &str,
+    manual_wake: bool,
+    recipient: Option<&str>,
     relay_command: Option<&Path>,
 ) -> io::Result<Value> {
     let options = Options {
-        email_recipient: Some(recipient),
+        manual_wake,
+        email_recipient: recipient,
         relay_command,
         ..orca_options()
     };
@@ -1499,6 +1574,7 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
         MAILBOX,
         &Options {
             profiles_file: None,
+            manual_wake: false,
             email_recipient: None,
             relay_command: None,
             port: None,
@@ -1668,20 +1744,27 @@ fn init_selected(
             }
         }
         if previous.phase != Phase::Retired {
-            if let (true, Some(jobs), Some(recipient)) = (selected, jobs, options.email_recipient)
-                && previous.phase == Phase::Active
-                && previous.email_recipient.is_none()
+            if let (true, Some(jobs)) = (selected, jobs)
+                && ((options.manual_wake && previous.email_recipient.is_some())
+                    || (options.email_recipient.is_some() && previous.email_recipient.is_none()))
             {
-                lifecycle_profile::validate(&queue, &previous.binding(name, &state.registration)?)?;
-                let mut next = state.clone();
-                next.profiles
-                    .get_mut(name)
-                    .ok_or_else(|| error("missing lifecycle profile"))?
-                    .email_recipient = Some(recipient.to_owned());
-                change(jobs, &home, &before, next, name, false)?;
-                let active = read_json::<Registry>(&state_path)?;
-                return Ok(response(name, &active.profiles[name], true));
+                let active = previous.phase == Phase::Active;
+                if active {
+                    lifecycle_profile::validate(
+                        &queue,
+                        &previous.binding(name, &state.registration)?,
+                    )?;
+                }
+                let profile = state.profiles.get_mut(name).expect("existing profile");
+                profile.email_recipient = options.email_recipient.map(str::to_owned);
+                profile.relay_after = None;
+                if active {
+                    change(jobs, &home, &before, state, name, false)?;
+                    let updated = read_json::<Registry>(&state_path)?;
+                    return Ok(response(name, &updated.profiles[name], true));
+                }
             }
+            let previous = &state.profiles[name];
             if options
                 .email_recipient
                 .is_some_and(|value| Some(value) != previous.email_recipient.as_deref())
@@ -1860,7 +1943,7 @@ pub(crate) fn serve(home: &Path) -> io::Result<()> {
     let hosted = (|| {
         let owner = read_hosted_owner(&home).ok()??;
         let (id, scope, authority) = hosted_scope(&home, &owner).ok()?;
-        scope_matches(&state, &scope).then_some((id, scope, authority))
+        Some((id, active_scope(&state, scope)?, authority))
     })();
     let local_stdio = state.local_stdio && !active_routes(&state).is_empty();
     let routes = state

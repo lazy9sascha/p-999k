@@ -295,6 +295,38 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
 
 #[test]
 fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
+    check_hosted_dot(|_, scope| scope);
+}
+
+#[test]
+fn hosted_unix_serves_dot_after_instinct_retires() {
+    check_hosted_dot(|home, mut scope| {
+        let lifecycle = home.join(".pigeonmq-lifecycle");
+        fs::create_dir(&lifecycle).unwrap();
+        fs::set_permissions(&lifecycle, fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = |name: &str, phase: &str| {
+            let descriptor = catalog::http_by_id(name).unwrap();
+            let policy = home.join(descriptor.policy_file);
+            json!({"source":{"route":descriptor.route,"policy":policy},"policy":policy,"phase":phase})
+        };
+        private_json(
+            &lifecycle.join("profiles.json"),
+            json!({
+                "port":scope.hub_port, "registration":home.join("pigeonmq-cloud-dot-registration.json"),
+                "profiles":{"dot":profile("dot","active"), "instinct":profile("instinct","retired")}
+            }),
+        );
+        scope.mcp_paths.push("/instinct/mcp".into());
+        crate::lifecycle::scoped_for_test(home, scope).unwrap()
+    });
+}
+
+fn check_hosted_dot(
+    select: impl FnOnce(
+        &Path,
+        crate::hosted_registration::OriginDescriptor,
+    ) -> crate::hosted_registration::OriginDescriptor,
+) {
     use std::os::unix::net::UnixStream;
     let (home, _, state) = fixture();
     let root = tempfile::Builder::new()
@@ -314,6 +346,7 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
         "kind":"unix_v1", "nonce":origin.nonce(), "hub_port":port, "mcp_paths":["/dot/mcp"],
     }))
     .unwrap();
+    let scope = select(home.path(), scope);
     let dot = Binding::bundled(
         catalog::by_adapter(catalog::Adapter::Dot),
         home.path().join("pigeonmq-cloud-dot-policy.json"),
@@ -389,6 +422,11 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
     );
     assert_eq!(post("/dot/mcp", "wrong.example.test", TOKEN).0, 403);
     assert_eq!(post("/instinct/mcp", &authority, TOKEN).0, 404);
+    assert_eq!(
+        post("/instinct/pair", "u-fixture.example.test", TOKEN).0,
+        404
+    );
+    assert_eq!(post("/dot/mcp", "u-fixture.example.test", TOKEN).0, 200);
     let (status, response) = post("/dot/mcp", &authority, TOKEN);
     assert_eq!(status, 200);
     assert!(response.get("result").is_some());

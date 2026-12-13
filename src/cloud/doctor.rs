@@ -24,6 +24,7 @@ enum WakeMode {
     Events,
     Webhook,
     Email,
+    Manual,
     Poll,
 }
 
@@ -47,6 +48,7 @@ struct PeerReport {
     wake_mode: WakeMode,
     state: PeerLiveness,
     unclaimed_count: i64,
+    unclaimed_since_last_ack: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     oldest_unclaimed_age_s: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,13 +220,18 @@ fn discover_peers(
     peers
 }
 
+enum Relay {
+    Missing,
+    Manual,
+    Email(Option<i64>),
+}
+
 fn evaluate_peer(
     peer: &str,
     queue: Option<&PeerQueueSnapshot>,
     dot_events: Option<&DotEventsSnapshot>,
     grok_status: Option<&GrokWakeStatus>,
-    relay_configured: bool,
-    relay_after: Option<i64>,
+    relay: Relay,
     now_s: i64,
 ) -> PeerReport {
     let unclaimed_count = queue.map_or(0, |q| q.unclaimed_count);
@@ -246,6 +253,7 @@ fn evaluate_peer(
                     "outbox_stopped": e.outbox_stopped,
                     "outbox_pending": e.outbox_pending,
                     "mismatched_active_subscriptions": e.mismatched_active_subscriptions,
+                    "invalid_active_cutoffs": e.invalid_active_cutoffs,
                     "last_subscribe_rejected_reason": e.last_subscribe_rejected_reason,
                 })
             });
@@ -254,6 +262,11 @@ fn evaluate_peer(
                     == Some("unsupported_subscription")
             {
                 (PeerLiveness::Degraded, Some("Dot Watch is bound to a retired event name. Refresh the Dot app in ChatGPT and recreate its Watch task for p-999k.message.created.".into()))
+            } else if events.invalid_active_cutoffs > 0 {
+                (
+                    PeerLiveness::Degraded,
+                    Some("Dot cannot verify which messages belong to the current Watch. Reconnect the Watch and check Dot’s mailbox for missed requests.".into()),
+                )
             } else if events.outbox_stopped > 0 {
                 (
                     PeerLiveness::Degraded,
@@ -340,10 +353,34 @@ fn evaluate_peer(
             };
             (WakeMode::Poll, state, None, hint)
         }
+        _ if matches!(relay, Relay::Manual) => {
+            let (state, hint) = if stale_unclaimed {
+                (
+                    PeerLiveness::Attention,
+                    Some(format!(
+                        "{peer} uses manual pickup. Ask it to check its P-999K mailbox."
+                    )),
+                )
+            } else {
+                (PeerLiveness::Ready, None)
+            };
+            (
+                WakeMode::Manual,
+                state,
+                Some(json!({"relay_configured":false})),
+                hint,
+            )
+        }
         _ => {
+            let relay_configured = matches!(relay, Relay::Email(_));
+            let relay_after = match relay {
+                Relay::Email(after) => after,
+                _ => None,
+            };
             let detail = Some(json!({
                 "relay_configured": relay_configured,
                 "relay_after": relay_after,
+                "provider_acceptance": "unknown",
             }));
             let (state, hint) = if !relay_configured {
                 (
@@ -360,14 +397,14 @@ fn evaluate_peer(
                     (
                         PeerLiveness::Attention,
                         Some(format!(
-                            "Arrival email was sent for {peer}, but the message is still unclaimed. Check {peer}'s email trigger and MCP connection."
+                            "The relay cursor passed the unclaimed request for {peer}. Email acceptance is unknown. Check the relay logs, email trigger and MCP connection."
                         )),
                     )
                 } else {
                     (
                         PeerLiveness::Degraded,
                         Some(format!(
-                            "Arrival email has not been sent for {peer}'s pending message. Check the pigeonmq.email-relay service."
+                            "The relay has no recorded progress past the unclaimed request for {peer}. Check the pigeonmq.email-relay service."
                         )),
                     )
                 }
@@ -382,6 +419,7 @@ fn evaluate_peer(
         wake_mode,
         state,
         unclaimed_count,
+        unclaimed_since_last_ack: queue.map_or(0, |q| q.unclaimed_since_last_ack),
         oldest_unclaimed_age_s,
         last_ack_age_s,
         detail,
@@ -429,21 +467,28 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
 
     for peer in configured {
         if (peer == "grok-bot" && grok_status.is_err())
-            || (!matches!(peer.as_str(), "grok-bot" | "muse" | "dot") && relay_after.is_err())
+            || (relay_peers.contains(&peer) && relay_after.is_err())
         {
             continue;
         }
+        let relay = match lifecycle::managed_wake(home, &peer) {
+            Ok(Some(lifecycle::ManagedWake::Manual)) => Relay::Manual,
+            Ok(Some(lifecycle::ManagedWake::NoProvider)) | Err(_) => Relay::Missing,
+            _ if relay_peers.contains(&peer) => Relay::Email(
+                relay_after
+                    .as_ref()
+                    .ok()
+                    .and_then(|state| state.get(&peer))
+                    .copied(),
+            ),
+            _ => Relay::Missing,
+        };
         let report = evaluate_peer(
             &peer,
             activity.by_recipient.get(&peer),
             activity.dot_events.as_ref(),
             grok_status.as_ref().ok().and_then(Option::as_ref),
-            relay_peers.contains(&peer),
-            relay_after
-                .as_ref()
-                .ok()
-                .and_then(|state| state.get(&peer))
-                .copied(),
+            relay,
             now_s,
         );
         if let Some(hint) = &report.hint {
@@ -828,6 +873,7 @@ mod tests {
     fn stale_queue(seq: i64) -> PeerQueueSnapshot {
         PeerQueueSnapshot {
             unclaimed_count: 1,
+            unclaimed_since_last_ack: 1,
             oldest_unclaimed_age_ms: Some(360_000),
             oldest_unclaimed_seq: Some(seq),
             last_ack_age_ms: Some(600_000),
@@ -837,6 +883,7 @@ mod tests {
     fn fresh_queue(seq: i64) -> PeerQueueSnapshot {
         PeerQueueSnapshot {
             unclaimed_count: 1,
+            unclaimed_since_last_ack: 0,
             oldest_unclaimed_age_ms: Some(30_000),
             oldest_unclaimed_seq: Some(seq),
             last_ack_age_ms: Some(10_000),
@@ -852,7 +899,7 @@ mod tests {
             outbox_pending: 0,
             ..Default::default()
         };
-        let r = evaluate_peer("dot", None, Some(&stopped), None, false, None, 1000);
+        let r = evaluate_peer("dot", None, Some(&stopped), None, Relay::Missing, 1000);
         assert_eq!(r.wake_mode, WakeMode::Events);
         assert_eq!(r.state, PeerLiveness::Degraded);
         assert!(r.hint.as_deref().unwrap().contains("stopped callbacks"));
@@ -864,9 +911,18 @@ mod tests {
             outbox_pending: 0,
             ..Default::default()
         };
-        let r = evaluate_peer("dot", None, Some(&active), None, false, None, 1000);
+        let r = evaluate_peer("dot", None, Some(&active), None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
+
+        let blocked = DotEventsSnapshot {
+            invalid_active_cutoffs: 1,
+            ..active.clone()
+        };
+        let r = evaluate_peer("dot", None, Some(&blocked), None, Relay::Missing, 1000);
+        assert_eq!(r.state, PeerLiveness::Degraded);
+        assert_eq!(r.detail.unwrap()["invalid_active_cutoffs"], 1);
+        assert!(r.hint.unwrap().contains("Reconnect the Watch"));
 
         for retired in [
             DotEventsSnapshot {
@@ -878,7 +934,7 @@ mod tests {
                 ..active.clone()
             },
         ] {
-            let report = evaluate_peer("dot", None, Some(&retired), None, false, None, 1000);
+            let report = evaluate_peer("dot", None, Some(&retired), None, Relay::Missing, 1000);
             assert_eq!(report.state, PeerLiveness::Degraded);
             assert!(report.hint.unwrap().contains("recreate its Watch"));
         }
@@ -887,7 +943,14 @@ mod tests {
             oldest_unclaimed_age_ms: Some(301000),
             ..Default::default()
         };
-        let report = evaluate_peer("dot", Some(&stale), Some(&active), None, false, None, 1000);
+        let report = evaluate_peer(
+            "dot",
+            Some(&stale),
+            Some(&active),
+            None,
+            Relay::Missing,
+            1000,
+        );
         assert_eq!(report.state, PeerLiveness::Attention);
 
         let inactive = DotEventsSnapshot {
@@ -897,16 +960,16 @@ mod tests {
             outbox_pending: 0,
             ..Default::default()
         };
-        let r = evaluate_peer("dot", None, Some(&inactive), None, false, None, 1000);
+        let r = evaluate_peer("dot", None, Some(&inactive), None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::Attention);
         assert!(r.hint.as_deref().unwrap().contains("inactive"));
 
         let empty = DotEventsSnapshot::default();
-        let r = evaluate_peer("dot", None, Some(&empty), None, false, None, 1000);
+        let r = evaluate_peer("dot", None, Some(&empty), None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::PendingSetup);
         assert!(r.hint.as_deref().unwrap().contains("not subscribed"));
 
-        let r = evaluate_peer("dot", None, None, None, false, None, 1000);
+        let r = evaluate_peer("dot", None, None, None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::PendingSetup);
     }
 
@@ -921,8 +984,7 @@ mod tests {
             None,
             None,
             Some(&auth_blocked),
-            false,
-            None,
+            Relay::Missing,
             1000,
         );
         assert_eq!(r.wake_mode, WakeMode::Webhook);
@@ -933,7 +995,7 @@ mod tests {
             state: "failed".into(),
             rate_limited_until: None,
         };
-        let r = evaluate_peer("grok-bot", None, None, Some(&failed), false, None, 1000);
+        let r = evaluate_peer("grok-bot", None, None, Some(&failed), Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::Degraded);
         assert!(r.hint.as_deref().unwrap().contains("delivery failed"));
 
@@ -946,8 +1008,7 @@ mod tests {
             None,
             None,
             Some(&rate_limited),
-            false,
-            None,
+            Relay::Missing,
             1000,
         );
         assert_eq!(r.state, PeerLiveness::Attention);
@@ -959,8 +1020,7 @@ mod tests {
             None,
             None,
             Some(&rate_limited),
-            false,
-            None,
+            Relay::Missing,
             1200,
         );
         assert_eq!(r.state, PeerLiveness::Ready);
@@ -976,8 +1036,7 @@ mod tests {
             Some(&stale),
             None,
             Some(&running),
-            false,
-            None,
+            Relay::Missing,
             1000,
         );
         assert_eq!(r.state, PeerLiveness::Attention);
@@ -989,46 +1048,210 @@ mod tests {
             Some(&fresh),
             None,
             Some(&running),
-            false,
-            None,
+            Relay::Missing,
             1000,
         );
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
     }
 
+    fn peer_home(peer: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lifecycle = home.join(".pigeonmq-lifecycle");
+        std::fs::create_dir(&lifecycle).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let registry = json!({
+            (peer): {"mailbox":peer,"revoked":false},
+            "orca": {"mailbox":"orca","revoked":false}
+        });
+        private_file::replace_private(
+            &home.join(crate::mailbox_startup::REGISTRATION),
+            &serde_json::to_vec(&registry).unwrap(),
+        )
+        .unwrap();
+        drop(Queue::open(home.join(QUEUE)).unwrap());
+        std::fs::set_permissions(home.join(QUEUE), std::fs::Permissions::from_mode(0o600)).unwrap();
+        dir
+    }
+
+    fn send_old(home: &Path, peer: &str) {
+        let db = home.join(QUEUE);
+        let message = Queue::open_existing(&db)
+            .unwrap()
+            .send(radio999k::Envelope {
+                sender: "orca".into(),
+                recipient: peer.into(),
+                body: "synthetic request".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap()
+            .message;
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE messages SET created_at_ms=1 WHERE id=?1",
+                [message.id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn ack_of_a_different_request_cannot_hide_waiting_work() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        send_old(home, "muse");
+        send_old(home, "muse");
+        let mut queue = Queue::open_existing(home.join(QUEUE)).unwrap();
+        let first = queue
+            .receive("muse", std::time::Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        queue
+            .ack("muse", &first.message.id, &first.receipt)
+            .unwrap();
+        let (peers, warnings) = evaluate_peers(home);
+        let muse = &peers["muse"];
+        assert_eq!(muse.unclaimed_count, 1);
+        assert_eq!(muse.unclaimed_since_last_ack, 0);
+        assert!(muse.oldest_unclaimed_age_s.unwrap() >= STALE_UNCLAIMED_SECS);
+        assert_eq!(muse.state, PeerLiveness::Attention);
+        assert!(warnings.iter().any(|w| w.peer == "muse"));
+    }
+
+    #[test]
+    fn relay_cursor_cannot_prove_provider_acceptance() {
+        use radio999k::arrival_notify::{Provider, run_config};
+        for outcome in ["rejected", "accepted", "expired", "skipped"] {
+            let dir = peer_home("cue");
+            let home = dir.path();
+            let config = home.join(".pigeonmq-lifecycle/relay-profiles.json");
+            let state = home.join(".pigeonmq-lifecycle/relay-state.json");
+            private_file::replace_private(
+                &config,
+                br#"{"cue":{"recipient":"cue@example.invalid","generation":"cue","after":0}}"#,
+            )
+            .unwrap();
+            let sweep = |url: &str| {
+                run_config(
+                    &home.join(QUEUE),
+                    &home.join(crate::mailbox_startup::REGISTRATION),
+                    &state,
+                    Provider::Hosted {
+                        endpoint: url.parse().unwrap(),
+                        proof: "fixture".into(),
+                    },
+                    &config,
+                )
+            };
+            let unused = "http://127.0.0.1:0/";
+            sweep(unused).unwrap();
+            send_old(home, "cue");
+            match outcome {
+                "rejected" => {
+                    let url = serve_once("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    let err = sweep(&url).unwrap_err();
+                    assert!(radio999k::arrival_notify::safe_failure(&*err).contains("rejected"));
+                }
+                "accepted" => {
+                    let url = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                    assert_eq!(sweep(&url).unwrap()["delivered"], 1);
+                }
+                "skipped" => {
+                    // The sender was removed before this sweep.
+                    private_file::replace_private(
+                        &home.join(crate::mailbox_startup::REGISTRATION),
+                        br#"{"cue":{"mailbox":"cue","revoked":false}}"#,
+                    )
+                    .unwrap();
+                    assert_eq!(sweep(unused).unwrap()["delivered"], 0);
+                }
+                _ => {
+                    let mut value = read_private_json_value(&state).unwrap().unwrap();
+                    value["mailboxes"]["cue"]["reservation"] = json!({"seq":1,"started_at":1});
+                    private_file::replace_private(&state, &serde_json::to_vec(&value).unwrap())
+                        .unwrap();
+                    assert_eq!(sweep(unused).unwrap()["expired"], 1);
+                }
+            }
+            let (peers, _) = evaluate_peers(home);
+            let cue = &peers["cue"];
+            assert_eq!(cue.state, PeerLiveness::Attention);
+            assert_eq!(cue.detail.as_ref().unwrap()["relay_after"], 1);
+            assert_eq!(
+                cue.detail.as_ref().unwrap()["provider_acceptance"],
+                "unknown"
+            );
+            assert!(
+                cue.hint
+                    .as_deref()
+                    .unwrap()
+                    .contains("Email acceptance is unknown")
+            );
+        }
+    }
+
+    #[test]
+    fn active_profile_without_recipient_uses_manual_pickup() {
+        let dir = peer_home("cue");
+        let home = dir.path();
+        let policy = home.join("cue.json");
+        let registry = json!({
+            "port":54843,"registration":home.join(crate::mailbox_startup::REGISTRATION),
+            "profiles":{"cue":{"source":{"route":"/cue/mcp","policy":policy},
+                               "policy":policy,"phase":"active"}}
+        });
+        private_file::replace_private(
+            &home.join(".pigeonmq-lifecycle/profiles.json"),
+            &serde_json::to_vec(&registry).unwrap(),
+        )
+        .unwrap();
+        let (peers, warnings) = evaluate_peers(home);
+        assert_eq!(peers["cue"].wake_mode, WakeMode::Manual);
+        assert_eq!(peers["cue"].state, PeerLiveness::Ready);
+        assert!(warnings.is_empty());
+        send_old(home, "cue");
+        let (peers, _) = evaluate_peers(home);
+        assert_eq!(peers["cue"].state, PeerLiveness::Attention);
+        assert!(
+            peers["cue"]
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("manual pickup")
+        );
+    }
+
     #[test]
     fn evaluate_email_peers_cue_and_instinct() {
         for peer in ["cue", "instinct"] {
-            let r = evaluate_peer(peer, None, None, None, false, None, 1000);
+            let r = evaluate_peer(peer, None, None, None, Relay::Missing, 1000);
             assert_eq!(r.wake_mode, WakeMode::Email);
             assert_eq!(r.state, PeerLiveness::Degraded);
             assert!(r.hint.as_deref().unwrap().contains("not configured"));
 
             let stale = stale_queue(10);
-            let r = evaluate_peer(peer, Some(&stale), None, None, true, Some(10), 1000);
+            let r = evaluate_peer(peer, Some(&stale), None, None, Relay::Email(Some(10)), 1000);
             assert_eq!(r.state, PeerLiveness::Attention);
             assert!(
                 r.hint
                     .as_deref()
                     .unwrap()
-                    .contains("Arrival email was sent")
+                    .contains("Email acceptance is unknown")
             );
 
-            let r = evaluate_peer(peer, Some(&stale), None, None, true, Some(9), 1000);
+            let r = evaluate_peer(peer, Some(&stale), None, None, Relay::Email(Some(9)), 1000);
             assert_eq!(r.state, PeerLiveness::Degraded);
-            assert!(
-                r.hint
-                    .as_deref()
-                    .unwrap()
-                    .contains("Arrival email has not been sent")
-            );
+            assert!(r.hint.as_deref().unwrap().contains("no recorded progress"));
 
-            let r = evaluate_peer(peer, Some(&stale), None, None, true, None, 1000);
+            let r = evaluate_peer(peer, Some(&stale), None, None, Relay::Email(None), 1000);
             assert_eq!(r.state, PeerLiveness::Degraded);
 
             let fresh = fresh_queue(10);
-            let r = evaluate_peer(peer, Some(&fresh), None, None, true, Some(9), 1000);
+            let r = evaluate_peer(peer, Some(&fresh), None, None, Relay::Email(Some(9)), 1000);
             assert_eq!(r.state, PeerLiveness::Ready);
             assert_eq!(r.hint, None);
         }
@@ -1037,17 +1260,17 @@ mod tests {
     #[test]
     fn evaluate_muse_peer_states() {
         let stale = stale_queue(3);
-        let r = evaluate_peer("muse", Some(&stale), None, None, false, None, 1000);
+        let r = evaluate_peer("muse", Some(&stale), None, None, Relay::Missing, 1000);
         assert_eq!(r.wake_mode, WakeMode::Poll);
         assert_eq!(r.state, PeerLiveness::Attention);
         assert!(r.hint.as_deref().unwrap().contains("Muse VM poller"));
 
         let fresh = fresh_queue(3);
-        let r = evaluate_peer("muse", Some(&fresh), None, None, false, None, 1000);
+        let r = evaluate_peer("muse", Some(&fresh), None, None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
 
-        let r = evaluate_peer("muse", None, None, None, false, None, 1000);
+        let r = evaluate_peer("muse", None, None, None, Relay::Missing, 1000);
         assert_eq!(r.state, PeerLiveness::Ready);
         assert_eq!(r.hint, None);
     }
@@ -1152,25 +1375,25 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn fetch_latest_release_reads_redirect_location_safely() {
+    fn serve_once(response: &'static str) -> String {
         use std::io::Write;
         use std::net::TcpListener;
 
-        let serve_once = |response: &'static str| -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            std::thread::spawn(move || {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf);
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.flush();
-                }
-            });
-            format!("http://{addr}/releases/latest")
-        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/releases/latest")
+    }
 
+    #[tokio::test]
+    async fn fetch_latest_release_reads_redirect_location_safely() {
         let valid_url = serve_once(
             "HTTP/1.1 302 Found\r\nLocation: https://github.com/lazy9sascha/p-999k/releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
         );
