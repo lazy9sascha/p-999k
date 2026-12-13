@@ -18,6 +18,23 @@ keep A and F and remove the other rows. For every other change, complete
 all six rows. Adapt the checks to the change. For example, for a CI policy,
 test an old PR description, a failed review and a corrected resubmission.
 
+## Repeat recovery scenarios
+
+Run `cargo xtask verify` for formatting, Clippy, the release build, Rust tests
+and recovery checks. Use `cargo xtask recovery --rounds 2` for recovery alone
+or `cargo xtask onboarding` for local onboarding with Orca installed.
+
+Run these commands from the repository root. The catalog and installer tests
+require Git, Python 3.12+, Node and npm. Set `PYTHON` to select an interpreter.
+CI runs two rounds with fresh fixtures.
+The first failure stops the run. A skipped or missing case also fails it.
+
+When a review finds a recovery bug, first reproduce it against the old code.
+Interrupt the operation, change a related input, retry twice and check both
+the affected resource and its neighbors. Add the case to the matching suite
+and register its passing output in `examples/xtask/main.rs`. Keep the failure and the
+successful rerun in local evidence. Record live checks separately.
+
 ## Record the result
 
 - Use `git rev-parse HEAD` on the PR branch. Enter the full SHA after

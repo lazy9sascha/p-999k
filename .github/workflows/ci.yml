@@ -57,6 +57,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Repeat recovery scenarios
+        timeout-minutes: 7
+        run: |
+          cargo test --locked --example xtask
+          cargo xtask recovery --rounds 2
+
       - name: Install and exercise the packaged plugin in Paseo
         timeout-minutes: 7
         run: python3 scripts/smoke-paseo.py ./target/release/999k
