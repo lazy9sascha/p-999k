@@ -194,3 +194,13 @@ Some failures come from limits in external platforms rather than the local hub.
 | Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
 | External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Use the wake mode and the oldest unclaimed request to choose a recovery step. |
 | Retired files from earlier releases | Doctor lists unused files in the hub home under `"peer": "legacy"`. | Review the listed files and remove those you no longer use. |
+
+## Restart a local mailbox hub
+
+A hub started with `serve-hub --mailbox-home` and `--stdio-socket` can reuse
+its private socket files after shutdown. If you roll back to 0.3.17, that
+version can reject the same files as unexpected mailbox entries. Stop the hub
+and confirm that no process uses the mailbox home. Move only `mcp.sock`,
+`stdio-mcp.json` and `stdio-mcp.lock` from `local-mailboxes` into a separate
+private backup directory before restarting the older CLI. Keep the queue
+and all mailbox directories in place.

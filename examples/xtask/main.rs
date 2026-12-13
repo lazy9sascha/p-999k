@@ -25,6 +25,7 @@ const RECOVERY: &[&str] = &[
     "lifecycle::fresh_tests::recovery_loop_manual_wake_survives_interrupted_relay_writes",
     "lifecycle::tests::recovery_loop_connector_rotation_retries_only_the_owned_job",
     "recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures",
+    "recovery_loop_mailbox_socket_survives_restart",
     "recovery_loop_changed_binding_skips_reserved_work",
     "recovery_loop_malformed_reservation_fails_closed",
 ];
@@ -139,6 +140,8 @@ fn recovery(rounds: usize) -> io::Result<()> {
                 "doctor_cli",
                 "--test",
                 "receiver_api",
+                "--test",
+                "runtime_mailboxes",
             ],
             "recovery_loop_",
             RECOVERY,
