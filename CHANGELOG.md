@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.18 - 2026-12-13
+
+999K can restart a local mailbox hub after shutdown and resume an interrupted CLI upgrade. Receiver claims stay with their original owner while other eligible requests can proceed. Managed setup preserves email opt-outs and reloads changed connector credentials. Doctor distinguishes a reserved address from a broken hosted connection. Orca verifies CLI 0.3.18. The Paseo directory updates after registry review.
+
 ## 0.3.17 - 2026-12-12
 
 Orca now verifies and installs CLI 0.3.17. If the CLI and resolver are already installed at the current version, the upgrade button checks status without restarting the hub. The Paseo plugin loads shared contracts from the directory required by Paseo 0.21. Its settings include a link to report issues on GitHub. The Paseo directory updates after registry review.

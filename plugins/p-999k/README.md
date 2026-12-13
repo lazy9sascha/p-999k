@@ -26,7 +26,7 @@ token privately. P-999K does not upload your code or queue to a third-party brok
 
 Use an Apple Silicon Mac with Orca 1.4.268 or later. The panel uses the CLI at `$HOME/.local/bin/999k`. The catalog ID is `lazy9sascha.p-999k`.
 
-1. Install the 0.3.17 CLI ([install steps](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin)).
+1. Install the 0.3.18 CLI ([install steps](https://github.com/lazy9sascha/p-999k/blob/main/docs/orca.md#install-the-cli-and-plugin)).
 2. Install and enable **P-999K** in Orca **Settings → Plugins**.
 3. Open **P-999K → Initial setup** in a local workspace and choose a peer.
 
