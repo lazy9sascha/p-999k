@@ -220,17 +220,26 @@ pub fn execute(
                     .map_err(|(_, reason)| Error::Invalid(reason))?;
             senders.push(recipient.clone());
             let senders = serde_json::to_string(&senders)?;
+            let mut after_seq = 0;
             let delivery = loop {
                 let candidate = queue.connection.query_row(
                     "SELECT seq,id FROM messages WHERE recipient=?1 AND dead_lettered_at_ms IS NULL
                      AND acknowledged_at_ms IS NULL AND (lease_until_ms IS NULL OR lease_until_ms<=?2)
                      AND sender IN (SELECT value FROM json_each(?3))
                      AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-                     ORDER BY seq LIMIT 1",
-                    params![recipient,now_ms()?,senders], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)),
+                     AND seq>?4 ORDER BY seq LIMIT 1",
+                    params![recipient,now_ms()?,senders,after_seq], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)),
                 ).optional()?;
                 let Some((seq, id)) = candidate else {
                     break None;
+                };
+                // Only skip a valid reservation for another binding. Recheck under the lease lock.
+                match scope.record(&queue.connection, &id) {
+                    Err(Error::Invalid("runtime_owner_mismatch")) => {
+                        after_seq = seq;
+                        continue;
+                    }
+                    result => result?,
                 };
                 let delivery = queue.receive_selected_scoped(
                     &recipient,

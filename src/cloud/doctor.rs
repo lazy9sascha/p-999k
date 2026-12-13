@@ -727,6 +727,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         let mut tunnel = health["tunnel"].clone();
         let mut socket_required = false;
         let mut peers_ready = true;
+        let mut managed_local_only = false;
         if hub == "runner_inactive" {
             match lifecycle::managed_diagnostics(&home) {
                 Ok(Some(managed)) => {
@@ -738,6 +739,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
                         "managed_hub_not_ready"
                     };
                     socket_required = managed.stdio_required;
+                    managed_local_only = managed.tunnel["tunnel_mode"] == "local_only";
                     tunnel = runtime.block_on(tunnel_health(
                         &managed.tunnel,
                         true,
@@ -750,22 +752,29 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
             }
         }
         let socket = runtime.block_on(stdio_mcp::socket_state(&home));
-        let mut hosted_ready = true;
-        if let Ok(Some((id, descriptor, _))) = hosted_enrollment::staged_unix(&home) {
-            let state = match descriptor.origin() {
+        let hosted_state = match hosted_enrollment::staged_unix(&home) {
+            Ok(None) => None,
+            Err(_) => Some("invalid"),
+            Ok(Some((_, descriptor, _)))
+                if descriptor.mcp_paths.is_empty() || managed_local_only =>
+            {
+                Some("reserved")
+            }
+            Ok(Some((id, descriptor, _))) => Some(match descriptor.origin() {
                 Ok(origin) => {
                     runtime.block_on(crate::hosted_origin_local::diagnose_system(&origin, id))
                 }
                 Err(_) => "custody_invalid",
-            };
+            }),
+        };
+        if let Some(state) = hosted_state {
             tunnel["hosted_origin"] = json!({"state":state});
-            hosted_ready = state == "ready";
         }
+        let hosted_ready = matches!(hosted_state, None | Some("ready" | "reserved"));
         #[cfg(target_os = "macos")]
-        {
-            hosted_ready &=
-                connector_health(&mut tunnel, lifecycle::hosted_connector_running(&home));
-        }
+        let hosted_ready =
+            connector_health(&mut tunnel, lifecycle::hosted_connector_running(&home))
+                && hosted_ready;
         runtime.shutdown_background();
         let registration = hosted_enrollment::local_registration_state(&home).unwrap_or("invalid");
         let healthy = peers_ready

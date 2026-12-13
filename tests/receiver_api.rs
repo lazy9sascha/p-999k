@@ -12,6 +12,9 @@ struct Fixture {
     _dir: tempfile::TempDir,
     db: PathBuf,
     registry: PathBuf,
+    principal: &'static str,
+    session: &'static str,
+    profile: &'static str,
 }
 impl Fixture {
     fn new() -> Self {
@@ -35,13 +38,16 @@ impl Fixture {
             _dir: dir,
             db,
             registry,
+            principal: "worker",
+            session: "selected-session",
+            profile: "fixture-native",
         }
     }
     fn request(&self, action: Action) -> Request {
         Request {
             recipient: "worker".into(),
-            session_id: "selected-session".into(),
-            profile_id: "fixture-native".into(),
+            session_id: self.session.into(),
+            profile_id: self.profile.into(),
             action,
         }
     }
@@ -49,7 +55,7 @@ impl Fixture {
         receiver_api::execute(
             &self.db,
             &self.registry,
-            "worker",
+            self.principal,
             self.request(action),
             || Ok(()),
         )
@@ -413,6 +419,128 @@ fn revoked_sender_does_not_block_active_work_or_consume_an_attempt() {
 }
 
 #[test]
+fn recovery_loop_changed_binding_skips_reserved_work() {
+    for sender in ["dot", "other"] {
+        for change in ["profile", "session", "principal"] {
+            for began in [false, true] {
+                let mut f = Fixture::new();
+                let first = f.send(false);
+                let lost = f.claim();
+                if began {
+                    f.begin(&lost);
+                }
+                let db = Connection::open(&f.db).unwrap();
+                db.execute(
+                    "UPDATE messages SET lease_until_ms=0 WHERE id=?1",
+                    [&first.id],
+                )
+                .unwrap();
+                let original = (f.profile, f.session, f.principal);
+                match change {
+                    "profile" => f.profile = "other-profile",
+                    "session" => f.session = "other-session",
+                    "principal" => f.principal = "other-principal",
+                    _ => unreachable!(),
+                }
+                for _ in 0..2 {
+                    let mut envelope = first.envelope.clone();
+                    envelope.sender = sender.into();
+                    let next = Queue::open_existing(&f.db)
+                        .unwrap()
+                        .send(envelope)
+                        .unwrap()
+                        .message;
+                    let delivery = f.claim();
+                    assert_eq!(delivery.message.id, next.id);
+                    assert_eq!(delivery.attempt, 1);
+                    f.completed(&delivery, "answer");
+                    f.complete(&delivery, Some("answer"), false).unwrap();
+                    assert_eq!(f.state(&delivery), json!({"acknowledged":true}));
+                    assert!(matches!(
+                        f.run(Action::Authorize {
+                            message_id: Some(first.id.clone())
+                        }),
+                        Err(Error::Invalid("runtime_owner_mismatch"))
+                    ));
+                    assert_eq!(
+                        f.run(Action::Claim { lease_seconds: 60 }).unwrap(),
+                        Value::Null
+                    );
+                }
+                (f.profile, f.session, f.principal) = original;
+                let recovered = f.claim();
+                assert_eq!(recovered.message.id, first.id);
+                assert_eq!(recovered.attempt, 2);
+                assert_ne!(recovered.receipt, lost.receipt);
+                if began {
+                    assert!(matches!(
+                        f.run(Action::Begin {
+                            message_id: first.id,
+                            receipt: recovered.receipt,
+                            payload_digest: "a".repeat(64),
+                        }),
+                        Err(Error::Invalid("existing_attempt_requires_reconciliation"))
+                    ));
+                } else {
+                    f.completed(&recovered, "recovered");
+                    f.complete(&recovered, Some("recovered"), false).unwrap();
+                    assert_eq!(f.state(&recovered), json!({"acknowledged":true}));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn recovery_loop_malformed_reservation_fails_closed() {
+    let f = Fixture::new();
+    let first = f.send(false);
+    f.claim();
+    let db = Connection::open(&f.db).unwrap();
+    db.execute(
+        "UPDATE messages SET lease_until_ms=0 WHERE id=?1",
+        [&first.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE runtime_admissions SET recipient='other' WHERE message_id=?1",
+        [&first.id],
+    )
+    .unwrap();
+    let second = f.send(false);
+    for _ in 0..2 {
+        assert!(f.run(Action::Claim { lease_seconds: 60 }).is_err());
+    }
+    db.execute(
+        "UPDATE runtime_admissions SET recipient='worker' WHERE message_id=?1",
+        [&first.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE runtime_admissions SET profile_id='' WHERE message_id=?1",
+        [&first.id],
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(Action::Claim { lease_seconds: 60 }),
+            Err(Error::Invalid("invalid_runtime_identifier"))
+        ));
+    }
+    db.execute(
+        "UPDATE runtime_admissions SET profile_id=?2 WHERE message_id=?1",
+        [&first.id, f.profile],
+    )
+    .unwrap();
+    let recovered = f.claim();
+    assert_eq!(recovered.message.id, first.id);
+    assert_eq!(recovered.attempt, 2);
+    let next = f.claim();
+    assert_eq!(next.message.id, second.id);
+    assert_eq!(next.attempt, 1);
+}
+
+#[test]
 fn only_a_proven_pre_begin_claim_can_start_on_redelivery() {
     let f = Fixture::new();
     let id = f.send(false).id;
@@ -431,7 +559,10 @@ fn only_a_proven_pre_begin_claim_can_start_on_redelivery() {
     assert!(f.run(begin(&first)).is_err());
     let mut other = f.request(Action::Claim { lease_seconds: 60 });
     other.profile_id = "another-profile".into();
-    assert!(receiver_api::execute(&f.db, &f.registry, "worker", other, || Ok(())).is_err());
+    assert_eq!(
+        receiver_api::execute(&f.db, &f.registry, "worker", other, || Ok(())).unwrap(),
+        Value::Null
+    );
     let second = f.claim();
     assert_eq!(second.attempt, 2);
     assert!(f.run(begin(&first)).is_err());

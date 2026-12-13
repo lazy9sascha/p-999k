@@ -34,6 +34,7 @@ const DIRECTORY: &str = ".pigeonmq-lifecycle";
 const STATE: &str = "profiles.json";
 const RELAY_CONFIG: &str = "relay-profiles.json";
 const RELAY_STATE: &str = "relay-state.json";
+const HOSTED_CREDENTIAL: &str = "hosted-connector-sha256.json";
 const HOSTED_OWNER: &str = "hosted-unix-owner.json";
 const DEFAULT_PORT: u16 = 54843;
 
@@ -789,6 +790,9 @@ fn stop_hosted(jobs: &Jobs<'_>, home: &Path, owner: &HostedOwner) -> io::Result<
         File::open(jobs.directory)?.sync_all()?;
     }
     let dir = home.join(DIRECTORY);
+    if !absent(&dir.join(HOSTED_CREDENTIAL))? {
+        fs::remove_file(dir.join(HOSTED_CREDENTIAL))?;
+    }
     fs::remove_file(dir.join(HOSTED_OWNER))?;
     File::open(dir)?.sync_all()
 }
@@ -815,6 +819,37 @@ fn relay_config(state: &Registry) -> io::Result<RelayConfig> {
             })
         })
         .collect()
+}
+
+// The dispatch map commits opt-out first. Never reconstruct a missing target
+// from a stale registry. An interrupted opt-in also needs explicit consent again.
+// Call under the lifecycle lock before taking a snapshot for changes or rollback.
+fn reconcile_relay(dir: &Path, state: &mut Registry) -> io::Result<()> {
+    let path = dir.join(RELAY_CONFIG);
+    let mut targets: RelayConfig = if absent(&path)? {
+        RelayConfig::new()
+    } else {
+        read_json(&path)?
+    };
+    let expected = relay_config(state)?;
+    if expected == targets {
+        return Ok(());
+    }
+    let _dispatch = lock_state(&dir.join(RELAY_STATE))?;
+    let count = targets.len();
+    targets.retain(|name, target| expected.get(name) == Some(target));
+    if count != targets.len() {
+        write_json(&path, &targets)?;
+    }
+    if targets != expected {
+        for name in expected.keys().filter(|name| !targets.contains_key(*name)) {
+            let profile = state.profiles.get_mut(name).expect("active relay profile");
+            profile.email_recipient = None;
+            profile.relay_after = None;
+        }
+        write_json(&dir.join(STATE), state)?;
+    }
+    Ok(())
 }
 
 fn active_routes(state: &Registry) -> Vec<String> {
@@ -1153,6 +1188,18 @@ pub(crate) fn schedule_hosted_unix(home: &Path, selected_route: Option<&str>) ->
     schedule_hosted_with(&jobs, home, &cloudflared, selected_route)
 }
 
+fn connector_digest(home: &Path) -> io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut bytes = Vec::new();
+    open_private(&home.join(crate::hosted_connector::TOKEN_FILE))?
+        .take(private_file::MAX_PRIVATE_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() as u64 > private_file::MAX_PRIVATE_CONFIG_BYTES {
+        return Err(error("invalid hosted connector credential"));
+    }
+    Ok(Sha256::digest(bytes).into())
+}
+
 fn schedule_hosted_with(
     jobs: &Jobs<'_>,
     home: &Path,
@@ -1188,6 +1235,9 @@ fn schedule_hosted_with(
             "hosted LaunchAgent is not owned by the selected home",
         ));
     }
+    let digest = connector_digest(home)?;
+    let applied = dir.join(HOSTED_CREDENTIAL);
+    let changed = absent(&applied)? || read_json::<Option<[u8; 32]>>(&applied)? != Some(digest);
     let hub = managed_hub_job(jobs, home)?;
     let origin = scope.origin().map_err(io::Error::other)?;
     let socket = origin.socket_path();
@@ -1217,8 +1267,20 @@ fn schedule_hosted_with(
     if reload {
         fs::remove_file(pending)?;
     }
-    if !hosted.loaded {
+    // A loaded job keeps its old credential. A legacy job without a digest
+    // needs one restart to establish which credential it was launched with.
+    if hosted.loaded && changed {
+        jobs.service.bootout(HOSTED_LABEL)?;
+    }
+    if !hosted.loaded || changed {
+        // Bootstrap can succeed before its result is observed. Invalidate the
+        // old digest first, even if the next retry rotates back to that value.
+        write_json(&applied, &None::<[u8; 32]>)?;
         hosted.start(jobs)?;
+        if !jobs.service.loaded(HOSTED_LABEL, &hosted.path)? {
+            return Err(error("hosted connector did not load"));
+        }
+        write_json(&applied, &digest)?;
     }
     Ok(true)
 }
@@ -1694,6 +1756,9 @@ fn init_selected(
             "different lifecycle settings require an explicit separate home",
         ));
     }
+    if jobs.is_some() {
+        reconcile_relay(&dir, &mut state)?;
+    }
     let before = state.clone();
     if state.relay_command.is_none()
         && let Some(command) = options.relay_command
@@ -1911,7 +1976,10 @@ fn remove_with(home: &Path, name: &str, jobs: Option<&Jobs<'_>>) -> io::Result<V
     let dir = private_dir(&home.join(DIRECTORY))?;
     let state_path = dir.join(STATE);
     let _owner = lock(&dir)?;
-    let state: Registry = read_json(&state_path)?;
+    let mut state: Registry = read_json(&state_path)?;
+    if jobs.is_some() {
+        reconcile_relay(&dir, &mut state)?;
+    }
     let profile = state
         .profiles
         .get(name)

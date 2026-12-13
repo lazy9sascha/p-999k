@@ -19,6 +19,8 @@ struct FakeLaunchctl {
     actions: RefCell<Vec<Action>>,
     loaded: RefCell<BTreeMap<String, PathBuf>>,
     fail_next_readiness: Cell<bool>,
+    lose_connector_result_once: Cell<bool>,
+    connector_credential: RefCell<Option<Vec<u8>>>,
     ready_routes: RefCell<Vec<Vec<String>>>,
     unavailable_route: Cell<Option<&'static str>>,
 }
@@ -64,10 +66,23 @@ impl LaunchControl for FakeLaunchctl {
         if self.loaded.borrow().contains_key(label) {
             return Err(error("fake launchd job already loaded"));
         }
+        if label == HOSTED_LABEL {
+            let home = job.as_dictionary().unwrap()["ProgramArguments"]
+                .as_array()
+                .unwrap()[3]
+                .as_string()
+                .unwrap();
+            self.connector_credential.replace(Some(fs::read(
+                Path::new(home).join(crate::hosted_connector::TOKEN_FILE),
+            )?));
+        }
         self.loaded.borrow_mut().insert(label.into(), path.into());
         self.actions
             .borrow_mut()
             .push(Action::Bootstrap(label.into()));
+        if label == HOSTED_LABEL && self.lose_connector_result_once.replace(false) {
+            return Err(error("lost connector bootstrap response"));
+        }
         Ok(())
     }
 
@@ -975,4 +990,54 @@ fn existing_managed_home_can_enable_stdio_once_with_explicit_opt_in() {
     assert!(init_with(&fixture.home, "cue", &repeat, Some(&jobs)).is_ok());
     assert!(read_json::<Registry>(&file).unwrap().local_stdio);
     assert_eq!(fixture.fake.actions.borrow().len(), after_first);
+}
+
+#[test]
+fn recovery_loop_connector_rotation_retries_only_the_owned_job() {
+    let fixture = Fixture::new(false);
+    let jobs = fixture.jobs();
+    let home = &fixture.home;
+    init_with(home, "cue", &fixture.options(true, None), Some(&jobs)).unwrap();
+    let binary = home.join("synthetic-cloudflared");
+    crate::hosted_enrollment::stage_unix_fixture(
+        home,
+        uuid::Uuid::new_v4(),
+        DEFAULT_PORT,
+        &["/cue/mcp"],
+    );
+    let schedule = || schedule_hosted_with(&jobs, home, &binary, Some("/cue/mcp"));
+    assert!(schedule().unwrap());
+    let fake = &fixture.fake;
+    fake.actions.borrow_mut().clear();
+    let original = fs::read_to_string(home.join(crate::hosted_connector::TOKEN_FILE)).unwrap();
+    let replacement = "synthetic-replacement";
+    crate::hosted_connector::save_token(home, replacement).unwrap();
+    assert!(!schedule_hosted_with(&jobs, home, &binary, Some("/muse/mcp")).unwrap());
+    assert!(schedule_hosted_with(&jobs, home, &home.join("foreign"), None).is_err());
+    assert!(fake.actions.borrow().is_empty());
+    fake.lose_connector_result_once.set(true);
+    assert!(schedule().is_err());
+    assert!(fake.loaded.borrow().contains_key(HOSTED_LABEL));
+    assert!(fake.connector_credential.borrow().as_deref() == Some(replacement.as_bytes()));
+    init_with(home, "muse", &fixture.options(true, None), Some(&jobs)).unwrap();
+    assert!(!schedule_hosted_with(&jobs, home, &binary, Some("/muse/mcp")).unwrap());
+    fake.actions.borrow_mut().clear();
+    // Reverting to the original token must not trust the old bootstrap record.
+    crate::hosted_connector::save_token(home, &original).unwrap();
+    for _ in 0..2 {
+        assert!(schedule().unwrap());
+        assert!(fake.connector_credential.borrow().as_deref() == Some(original.as_bytes()));
+        assert_eq!(
+            *fake.actions.borrow(),
+            [
+                Action::Bootout(HOSTED_LABEL.into()),
+                Action::Bootstrap(HOSTED_LABEL.into())
+            ]
+        );
+    }
+    assert!(
+        !fs::read_to_string(home.join(DIRECTORY).join(HOSTED_OWNER))
+            .unwrap()
+            .contains(replacement)
+    );
 }

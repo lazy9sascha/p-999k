@@ -559,32 +559,7 @@ fn orca_bootstraps_after_address_only_reservation() {
         executable: &binary,
         installation: None,
     };
-    orca_sender_file_with(&home, |home, name, options| {
-        init_with(home, name, options, Some(&jobs))
-    })
-    .unwrap();
-    assert_eq!(state(&home).profiles.len(), 1);
-    let (id_after, scope, _) = crate::hosted_enrollment::staged_unix(&home)
-        .unwrap()
-        .unwrap();
-    assert_eq!(id_after, id);
-    assert!(scope.mcp_paths.is_empty());
-    for (peer, recipient) in [
-        ("cue", "test@bot.cue.im"),
-        ("instinct", "test@mail.instinct.com"),
-    ] {
-        let options = Options {
-            email_recipient: Some(recipient),
-            ..orca_options()
-        };
-        init_selected(&home, peer, &options, Some(&jobs), true).unwrap();
-        assert!(state(&home).relay_command.is_none());
-        assert_eq!(email_wake(&home).unwrap()["state"], "configured");
-    }
-    let plist = fs::read_to_string(directory.join(format!("{RELAY_LABEL}.plist"))).unwrap();
-    assert!(plist.contains("--hosted-enrollment"));
-    assert!(!plist.contains("--command"));
-
+    setup_hosted_email(&home, id, &jobs);
     let path = home.join(DIRECTORY).join(RELAY_CONFIG);
     let original: RelayConfig = read_json(&path).unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -916,4 +891,96 @@ fn orca_adds_email_to_an_active_peer_without_restarting_the_hub_or_backfilling()
     };
     assert!(init_selected(&home, "cue", &conflicting, Some(&jobs), true).is_err());
     assert_eq!(read_json::<RelayConfig>(&config_path).unwrap(), targets);
+}
+
+fn setup_hosted_email(home: &Path, id: uuid::Uuid, jobs: &Jobs<'_>) {
+    orca_sender_file_with(home, |home, name, options| {
+        init_with(home, name, options, Some(jobs))
+    })
+    .unwrap();
+    assert_eq!(state(home).profiles.len(), 1);
+    let (id_after, scope, _) = crate::hosted_enrollment::staged_unix(home)
+        .unwrap()
+        .unwrap();
+    assert_eq!(id_after, id);
+    assert!(scope.mcp_paths.is_empty());
+    for (peer, recipient) in [
+        ("cue", "test@bot.cue.im"),
+        ("instinct", "test@mail.instinct.com"),
+    ] {
+        let options = Options {
+            email_recipient: Some(recipient),
+            ..orca_options()
+        };
+        init_selected(home, peer, &options, Some(jobs), true).unwrap();
+        assert!(state(home).relay_command.is_none());
+        assert_eq!(email_wake(home).unwrap()["state"], "configured");
+    }
+    let plist = fs::read_to_string(jobs.directory.join(format!("{RELAY_LABEL}.plist"))).unwrap();
+    assert!(plist.contains("--hosted-enrollment"));
+    assert!(!plist.contains("--command"));
+}
+
+#[test]
+fn recovery_loop_manual_wake_survives_interrupted_relay_writes() {
+    for stale_registry in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("hub");
+        mkdir_private(&home).unwrap();
+        let id = uuid::Uuid::new_v4();
+        crate::hosted_enrollment::stage_unix_fixture(&home, id, DEFAULT_PORT, &[]);
+        let launch = FakeLaunchctl::default();
+        let jobs = Jobs {
+            service: &launch,
+            directory: &root.path().join("LaunchAgents"),
+            executable: &std::env::current_exe().unwrap(),
+            installation: None,
+        };
+        setup_hosted_email(&home, id, &jobs);
+        let before = state(&home);
+        let dir = home.join(DIRECTORY);
+        let path = dir.join(RELAY_CONFIG);
+        let targets: RelayConfig = read_json(&path).unwrap();
+        let manual = Options {
+            manual_wake: true,
+            ..orca_options()
+        };
+        let apply = |peer: &str, options: &Options<'_>| {
+            init_selected(&home, peer, options, Some(&jobs), true).unwrap()
+        };
+        apply("cue", &manual);
+        assert!(!read_json::<RelayConfig>(&path).unwrap().contains_key("cue"));
+        if stale_registry {
+            write_json(&dir.join(STATE), &before).unwrap();
+        } else {
+            write_json(&path, &targets).unwrap();
+        }
+        let check = || {
+            let current: RelayConfig = read_json(&path).unwrap();
+            assert!(!current.contains_key("cue"));
+            assert_eq!(current["instinct"], targets["instinct"]);
+            assert!(!has_email_recipient(&home, "cue").unwrap());
+            assert!(state(&home).profiles["cue"].relay_after.is_none());
+        };
+        if !stale_registry {
+            let busy = lock_state(&dir.join(RELAY_STATE)).unwrap();
+            assert!(init_selected(&home, "muse", &orca_options(), Some(&jobs), true).is_err());
+            assert!(!state(&home).profiles.contains_key("muse"));
+            drop(busy);
+        }
+        apply("muse", &orca_options());
+        check();
+        remove_with(&home, "muse", Some(&jobs)).unwrap();
+        check();
+        for _ in 0..2 {
+            apply("cue", &manual);
+            check();
+        }
+        let opt_in = Options {
+            email_recipient: Some("test@bot.cue.im"),
+            ..orca_options()
+        };
+        apply("cue", &opt_in);
+        assert!(read_json::<RelayConfig>(&path).unwrap().contains_key("cue"));
+    }
 }

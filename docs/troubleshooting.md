@@ -12,9 +12,13 @@ Read these fields together.
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
-For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
+For a staged hosted Unix origin, check `tunnel.hosted_origin.state`. `reserved` means the address has no active hosted route and needs no socket. `invalid` means doctor could not verify the saved enrollment, connection or credential. Repeat setup for the affected peer to restore the binding. A missing directory or installation marker gives `custody_missing`, which can occur after macOS clears temporary files. Unsafe ownership, permissions, or a mismatched marker gives `custody_invalid`. If custody is valid but the hub socket cannot accept a connection, doctor reports `socket_unavailable`.
 
 On macOS, a managed hosted connector also has a `tunnel.connector.state`. A stopped job reports `stopped`. If doctor cannot verify the job, it reports `unknown`. Both make the report unhealthy.
+
+When you repeat managed setup after a connector credential change, the hub restarts its own connector. An older installation without a saved credential fingerprint also restarts the connector once.
+
+If an email setup change was interrupted, the next managed change keeps only recipients that agree in both saved configurations. Select email notifications again for any affected peer.
 
 For a missing reply, run `999k trace --home <home> --id <message-id>` with the original message ID. The trace shows lease attempts, acknowledgments, and linked replies without reading message bodies. See the [command reference](configuration.md#everyday).
 

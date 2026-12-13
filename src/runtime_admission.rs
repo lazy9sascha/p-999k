@@ -96,9 +96,16 @@ pub(crate) fn read(connection: &Connection, id: &str, recipient: &str) -> Result
     if !exists {
         return Err(Error::Invalid("missing_runtime_admission"));
     }
-    connection.query_row("SELECT message_id,recipient,session_id,input_id,envelope_digest,admission_id,stage,answer_digest,reason,revision,principal_id,profile_id,payload_digest FROM runtime_admissions WHERE message_id=?1 AND recipient=?2", params![id, recipient], |r| Ok(Record {
+    let record = connection.query_row("SELECT message_id,recipient,session_id,input_id,envelope_digest,admission_id,stage,answer_digest,reason,revision,principal_id,profile_id,payload_digest FROM runtime_admissions WHERE message_id=?1", [id], |r| Ok(Record {
         message_id:r.get(0)?, recipient:r.get(1)?, session_id:r.get(2)?, input_id:r.get(3)?, envelope_digest:r.get(4)?, admission_id:r.get(5)?, stage:r.get(6)?, answer_digest:r.get(7)?, reason:r.get(8)?, revision:r.get(9)?,principal_id:r.get(10)?,profile_id:r.get(11)?,payload_digest:r.get(12)?
-    })).optional()?.ok_or(Error::Invalid("missing_runtime_admission"))
+    })).optional()?.ok_or(Error::Invalid("missing_runtime_admission"))?;
+    if record.recipient != recipient {
+        return Err(Error::Invalid("invalid_runtime_recipient"));
+    }
+    for owner in [&record.principal_id, &record.session_id, &record.profile_id] {
+        identifier(owner)?;
+    }
+    Ok(record)
 }
 /// Save the owner before returning the first lease. The caller holds the queue write lock.
 pub(crate) fn reserve(
