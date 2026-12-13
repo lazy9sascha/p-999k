@@ -16,8 +16,8 @@ const pairingPeers = ['muse', 'grok-bot', 'cue', 'instinct']
 const hostedPeers = ['dot', ...pairingPeers]
 
 export const previewNotice = 'P-999K is experimental. Hosted tunnel addresses stay active while connected, but unused addresses are reclaimed after 12 hours if never connected or 14 days continuously offline, and may be revoked when needed. Use your own HTTPS domain for a stable address. Your queue stays on your Mac.'
-export const upgradeVersion = '0.3.17'
-const installerSha256 = 'a316de4b7ac6c8ad425639b710e6570c3077c1f6ff5b2729c257079f8b4bc520'
+export const upgradeVersion = '0.3.18'
+const installerSha256 = 'e4f4fcc023d678f3161c402ecced2b67bc1c4fd8c6c657ae947fe4ebe919c89f'
 const upgradeCommand = `sh -euc '
 cli="$HOME/.local/bin/999k"
 pending="$HOME/.local/share/999k/orca-restart-pending"

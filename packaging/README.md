@@ -5,7 +5,7 @@ To build for hosted setup, set `RADIO999K_RELEASE_REGISTRATION_URL` to the appro
 Build and smoke-test each native archive before rendering its installers.
 
 ```sh
-python3 packaging/render.py 0.3.17 target/artifacts target/distribution
+python3 packaging/render.py 0.3.18 target/artifacts target/distribution
 ```
 
 The archive directory must contain `SHA256SUMS` and the archives it lists.
@@ -37,7 +37,7 @@ The release needs three native archives: macOS on Apple Silicon, Linux on x86-64
 Run `sh ./install.sh --upgrade` to upgrade the pair in `$HOME/.local/bin`.
 The installer prints the backup path for each binary it replaces.
 To select another tagged release, set `RADIO999K_VERSION` (or its older name
-`PIGEONMQ_VERSION`) to a version such as `0.3.17` or `v0.3.17`. The installer
+`PIGEONMQ_VERSION`) to a version such as `0.3.18` or `v0.3.18`. The installer
 downloads that release’s installer and uses its checksum pins. If both
 variables are set, `RADIO999K_VERSION` takes precedence.
 
@@ -82,10 +82,10 @@ and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 
 ## Orca plugin archive
 
-Install the [0.3.17 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
+Install the [0.3.18 CLI](../docs/orca.md#install-the-cli-and-plugin) first.
 The plugin runs `$HOME/.local/bin/999k` and requires Orca 1.4.268 or later.
-Download `p-999k-0.3.17.tar.gz` and `SHA256SUMS-orca` from the
-[0.3.17 release](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.17).
+Download `p-999k-0.3.18.tar.gz` and `SHA256SUMS-orca` from the
+[0.3.18 release](https://github.com/lazy9sascha/p-999k/releases/tag/v0.3.18).
 Run these commands in the download directory.
 
 ```sh
@@ -93,9 +93,9 @@ Run these commands in the download directory.
 	set -e
 	orca_bin=$(command -v orca || printf "%s" /Applications/Orca.app/Contents/Resources/bin/orca)
 	shasum -a 256 --check SHA256SUMS-orca
-	tar -xzf p-999k-0.3.17.tar.gz
-	"$orca_bin" plugin validate ./p-999k-0.3.17
-	"$orca_bin" plugin install ./p-999k-0.3.17
+	tar -xzf p-999k-0.3.18.tar.gz
+	"$orca_bin" plugin validate ./p-999k-0.3.18
+	"$orca_bin" plugin install ./p-999k-0.3.18
 )
 ```
 
@@ -158,7 +158,7 @@ release. On interruption, inspect the draft and rerun with the same files.
 
 **Verify public release** checks the latest GitHub release, public downloads,
 Orca Community and Paseo. A registry delay leaves that check red. After the
-listings update, run `gh workflow run publication.yml -f tag=v0.3.17` with the
+listings update, run `gh workflow run publication.yml -f tag=v0.3.18` with the
 new tag. Manual runs check the named release against the current listings.
 
 ### Check Paseo publication
@@ -166,6 +166,6 @@ new tag. Manual runs check the named release against the current listings.
 Submit the release commit and `plugins/paseo-p-999k` to
 [getpaseo/plugins](https://github.com/getpaseo/plugins). Update the linked
 issue if a review is open. The reviewer's intake snapshot can lag the issue.
-Run `python3 scripts/check-paseo-release.py v0.3.17` to check both the listing
+Run `python3 scripts/check-paseo-release.py v0.3.18` to check both the listing
 and the install record. Add `--issue NUMBER --pr NUMBER` to inspect a review.
 Exit code 1 means the public pins differ. Exit code 2 means the check failed.
