@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / ".github/scripts"))
 from review_gate import check
+from version_scope import contents, new_catalog_entry
 
 REPO = "lazy9sascha/p-999k"
 REQUIRED = {
@@ -40,6 +41,14 @@ def require(condition, reason):
         raise SystemExit(reason)
 
 
+def check_catalog(base, commit, version):
+    # Squash and rebase can preserve the reviewed files but lose the pinned commit.
+    require(new_catalog_entry(contents(base, "orca-catalog.json"),
+                              contents(commit, "orca-catalog.json"), commit, version),
+            "The Orca catalog must pin an ancestor with the release plugin tree. "
+            "Use a merge commit for the version PR.")
+
+
 def check_pr(number, version):
     fields = "state,baseRefName,baseRefOid,headRefName,headRefOid,mergeCommit,body,statusCheckRollup"
     pr = json.loads(gh("pr", "view", number, "--json", fields))
@@ -51,6 +60,7 @@ def check_pr(number, version):
             output("git", "rev-parse", "HEAD^{tree}") == output("git", "rev-parse", head + "^{tree}"),
             "Check out the exact tested merge with full history.")
     require(not output("git", "status", "--porcelain"), "Use a clean release checkout.")
+    check_catalog(pr["baseRefOid"], commit, version)
     check(pr["body"], pr["baseRefOid"], head)
     checks = pr["statusCheckRollup"]
     for name, workflow in REQUIRED.items():

@@ -34,7 +34,16 @@ test an old PR description, a failed review and a corrected resubmission.
   [AGENTS.md](AGENTS.md).
 - After a push, repeat the affected checks and confirm each result against
   the new head. Update the PR description. CI checks the table structure,
-  commit, names and verdicts. The final reviewer verifies the claims.
+  commit, names and verdicts. Keep the original reports with the reviewer,
+  head SHA, host and observed results. The final reviewer checks each row
+  against its report. CI cannot authenticate a name in a table.
+
+An incomplete or stale report leaves the required **Review evidence** check
+waiting on a new commit. **Awaiting review reports** confirms only that the
+table was read. Edit the PR description to run the check again. A reported
+failure, invalid entry or removal of evidence after a verdict fails the check.
+Keep **Review evidence** required on `main`. Each pass checks the current
+description, including when someone reruns only the final job.
 
 Check a local PR description before submitting it with
 `python3 -B .github/scripts/review_gate.py --body .local/pr.md`.
@@ -51,7 +60,8 @@ python3.12 scripts/smoke-paseo.py target/release/999k
 python3.12 scripts/smoke-orca.py
 ```
 
-Paseo uses a temporary daemon and runs the plugin demo. Orca uses a fresh
+Paseo uses a temporary daemon, runs the plugin demo and initializes MCP
+with the packaged hook's peer arguments. Orca uses a fresh
 desktop profile, checks the requested permissions and renders the setup panel.
 For the release check, pass the final Orca archive to the Orca script.
 For a UI change, also exercise the changed control in the app.
