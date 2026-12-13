@@ -45,11 +45,17 @@ pub fn preflight(executable: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// Save the hosted connection metadata in an owner-private JSON file.
-pub fn save_connection(home: &Path, origin: &str, registration: &str) -> Result<(), String> {
+pub fn save_connection(
+    home: &Path,
+    origin: &str,
+    registration: &str,
+    notify_supported: Option<bool>,
+) -> Result<(), String> {
     let path = home.join("hosted-connection.json");
     let bytes = serde_json::to_vec(&serde_json::json!({
         "origin": origin,
         "registration": registration,
+        "notify_supported": notify_supported,
     }))
     .map_err(|_| "hosted_config_invalid".to_string())?;
     radio999k::private_file::replace_private(&path, &bytes)
@@ -66,6 +72,19 @@ pub fn save_token(home: &Path, token: &str) -> Result<PathBuf, String> {
 
 /// Load the hosted connection metadata, if present.
 pub fn load_connection(home: &Path) -> Result<Option<(String, String)>, String> {
+    Ok(connection_info(home)?.map(|info| (info.origin, info.registration)))
+}
+
+// Older clients ignore additional fields in this metadata. Keep the strict
+// enrollment journal readable by those clients during rollback.
+#[derive(serde::Deserialize)]
+pub(crate) struct ConnectionInfo {
+    pub(crate) origin: String,
+    pub(crate) registration: String,
+    pub(crate) notify_supported: Option<bool>,
+}
+
+pub(crate) fn connection_info(home: &Path) -> Result<Option<ConnectionInfo>, String> {
     let path = home.join("hosted-connection.json");
     let file = match radio999k::private_file::open_private_file(&path) {
         Ok(f) => f,
@@ -87,17 +106,9 @@ pub fn load_connection(home: &Path) -> Result<Option<(String, String)>, String> 
     if bytes.len() as u64 > radio999k::private_file::MAX_PRIVATE_CONFIG_BYTES {
         return Err("hosted_config_too_large".to_string());
     }
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "hosted_config_invalid".to_string())?;
-    let origin = value["origin"]
-        .as_str()
-        .ok_or("hosted_config_invalid")?
-        .to_string();
-    let registration = value["registration"]
-        .as_str()
-        .ok_or("hosted_config_invalid")?
-        .to_string();
-    Ok(Some((origin, registration)))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "hosted_config_invalid".to_string())
 }
 
 pub(crate) fn check_binding(home: &Path, url: &str, id: &str) -> Result<(), String> {
@@ -108,9 +119,19 @@ pub(crate) fn check_binding(home: &Path, url: &str, id: &str) -> Result<(), Stri
 }
 
 pub(crate) fn stage(home: &Path, url: &str, id: &str, token: &str) -> Result<(), String> {
+    stage_with_notify(home, url, id, token, None)
+}
+
+pub(crate) fn stage_with_notify(
+    home: &Path,
+    url: &str,
+    id: &str,
+    token: &str,
+    notify_supported: Option<bool>,
+) -> Result<(), String> {
     check_binding(home, url, id)?;
     save_token(home, token)?;
-    save_connection(home, url, id)
+    save_connection(home, url, id, notify_supported)
 }
 
 /// Report hosted connection health without claiming unverified public access.
@@ -151,7 +172,7 @@ mod tests {
         let dir = tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        save_connection(dir.path(), "https://example.com", "reg-123").unwrap();
+        save_connection(dir.path(), "https://example.com", "reg-123", None).unwrap();
         let token_path = save_token(dir.path(), "secret-token").unwrap();
         assert_eq!(token_path.file_name().unwrap(), "hosted-connector.token");
         // file modes
@@ -283,7 +304,7 @@ mod tests {
         let dir = tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        save_connection(dir.path(), &format!("http://{}", addr), "reg-1").unwrap();
+        save_connection(dir.path(), &format!("http://{}", addr), "reg-1", None).unwrap();
         save_token(dir.path(), "tok").unwrap();
         let h = hosted_health(dir.path());
         assert_eq!(h["hosted"], "configured");

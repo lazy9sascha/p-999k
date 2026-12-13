@@ -78,7 +78,7 @@ struct Options {
     /// Revoke the public connection of one enrolled installation.
     #[arg(long)]
     revoke: Option<Uuid>,
-    /// Let a revoked installation resume with a new tunnel at its assigned URL.
+    /// Reopen email verification for a revoked installation at its assigned URL.
     #[arg(long)]
     reissue: Option<Uuid>,
 }
@@ -728,7 +728,8 @@ impl Operator {
                     StatusCode::OK,
                     json!({
                         "installation_id": record.id.to_string(), "public_url": self.public_url(record.id),
-                        "login_url": login_url.as_str(), "expires_at": expires_at
+                        "login_url": login_url.as_str(), "expires_at": expires_at,
+                        "notify_supported": false
                     }),
                 ))
             }
@@ -917,7 +918,7 @@ async fn main() -> io::Result<()> {
             println!("revoked");
         } else {
             operator.reissue_installation(id)?;
-            println!("reissue_ready");
+            println!("reissue_pending_email_verification");
         }
         return Ok(());
     }
@@ -1249,6 +1250,7 @@ mod tests {
         )
         .await;
         assert_eq!(first, retry);
+        assert_eq!(first["notify_supported"], false);
         let path = format!(
             "/v1/enrollments/{}",
             first["installation_id"].as_str().unwrap()

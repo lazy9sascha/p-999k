@@ -143,10 +143,29 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
         relay.to_string().as_bytes(),
     )
     .unwrap();
-    check(
-        &registry,
-        json!({"state":"configured","unconfigured_peers":[]}),
-    );
+    // A bound custom registrar alone does not establish mail support.
+    let manual = json!({"state":"manual_only","unconfigured_peers":["cue","instinct"]});
+    check(&registry, manual.clone());
+    for supported in [false, true] {
+        let connection = json!({
+            "origin": enrollment["binding"]["public_url"],
+            "registration": enrollment["binding"]["installation_id"],
+            "notify_supported": supported
+        });
+        private_file::replace_private(
+            &home.join("hosted-connection.json"),
+            connection.to_string().as_bytes(),
+        )
+        .unwrap();
+        check(
+            &registry,
+            if supported {
+                json!({"state":"configured","unconfigured_peers":[]})
+            } else {
+                manual.clone()
+            },
+        );
+    }
     assert_eq!(
         doctor(home, &[]).1["peers"]["relay_profiles"],
         json!({"state":"configured","count":2})

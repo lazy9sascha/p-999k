@@ -131,6 +131,21 @@ pub(crate) fn notify_provider(
     let Some(binding) = saved.binding else {
         return Ok(None);
     };
+    let home = path.parent().ok_or("missing hosted enrollment directory")?;
+    let Some(connection) = crate::hosted_connector::connection_info(home)? else {
+        return Ok(None);
+    };
+    if connection.origin != binding.public_url || connection.registration != binding.installation_id
+    {
+        return Err("hosted credentials do not belong to this enrollment".into());
+    }
+    // Older released Workers predate the capability field.
+    if !connection
+        .notify_supported
+        .unwrap_or(saved.origin == RELEASE_ORIGIN)
+    {
+        return Ok(None);
+    }
     let origin = https_origin(&saved.origin);
     #[cfg(test)]
     let origin = origin.or_else(|error| {
@@ -229,7 +244,7 @@ fn enroll(
     intent: OriginIntent,
     selected_mcp_path: Option<&str>,
     open: impl FnOnce(&Url) -> Result<(), String>,
-    finalize: impl FnOnce(&str, &str, &str) -> Result<(), String>,
+    finalize: impl FnOnce(&str, &str, &str, Option<bool>) -> Result<(), String>,
 ) -> Result<String, String> {
     let path = home.join(FILE);
     let _lock = lock_state(&path).map_err(|_| "hosted enrollment is busy or its lock is unsafe")?;
@@ -270,14 +285,6 @@ fn enroll(
     {
         return Err("This home has a different hosted enrollment. Preserve it and use an approved exact ingress for this peer.".into());
     }
-    let previous_routes = saved.requested_routes.clone();
-    if let Some(routes) = &mut saved.requested_routes
-        && let Some(selected) = selected_mcp_path
-        && !routes.iter().any(|path| path == selected)
-    {
-        routes.push(selected.to_owned());
-        save(&path, &saved)?;
-    }
     let required_path = saved
         .selected_mcp_path
         .clone()
@@ -294,7 +301,7 @@ fn enroll(
             return Err("invalid hosted installation ID".into());
         }
         https_origin(&reg.public_url)?;
-        chrono::DateTime::parse_from_rfc3339(&reg.expires_at)
+        let expiry = chrono::DateTime::parse_from_rfc3339(&reg.expires_at)
             .map_err(|_| "invalid hosted enrollment expiry")?;
         let binding = Binding {
             installation_id: reg.installation_id.clone(),
@@ -302,10 +309,36 @@ fn enroll(
             expires_at: reg.expires_at,
         };
         let link = login_link(origin, installation_id, &reg.login_url, &saved.proof)?;
-        if saved.binding.as_ref().is_some_and(|old| old != &binding) {
-            return Err("hosted enrollment binding changed".into());
+        if let Some(old) = &saved.binding {
+            let previous = chrono::DateTime::parse_from_rfc3339(&old.expires_at)
+                .map_err(|_| "hosted enrollment binding changed")?;
+            if old.installation_id != binding.installation_id
+                || old.public_url != binding.public_url
+                || expiry < previous
+            {
+                return Err("hosted enrollment binding changed".into());
+            }
+            if expiry > previous
+                && let Some(routes) = &mut saved.requested_routes
+            {
+                // Reissue replaces the tunnel. Keep the Unix origin pinned, but
+                // only previously confirmed paths can carry over to the new one.
+                *routes = saved
+                    .unix_descriptor
+                    .as_mut()
+                    .map(|scope| std::mem::take(&mut scope.mcp_paths))
+                    .unwrap_or_default();
+                saved.dot_oauth = None;
+            }
         }
-        if saved.binding.is_none() {
+        let previous_routes = saved.requested_routes.clone();
+        if let Some(routes) = &mut saved.requested_routes
+            && let Some(selected) = selected_mcp_path
+            && !routes.iter().any(|path| path == selected)
+        {
+            routes.push(selected.to_owned());
+        }
+        if saved.binding.as_ref() != Some(&binding) || saved.requested_routes != previous_routes {
             saved.binding = Some(binding);
             save(&path, &saved)?;
         }
@@ -430,7 +463,12 @@ fn enroll(
         if selected_mcp_path == Some("/dot/mcp") && oauth.is_none() {
             return Err("The registration provider did not return a Dot OAuth binding. Use your own domain (docs/orca.md#switch-to-your-own-domain) or report the setup problem at https://github.com/lazy9sascha/p-999k/issues/new/choose.".into());
         }
-        finalize(&public_url, &reg.installation_id, &token)?;
+        finalize(
+            &public_url,
+            &reg.installation_id,
+            &token,
+            reg.notify_supported,
+        )?;
         let next_dot_oauth = oauth.or_else(|| {
             descriptor
                 .as_ref()
@@ -759,7 +797,9 @@ fn reserve(
         intent,
         selected_mcp_path,
         open_browser,
-        |url, id, token| crate::hosted_connector::stage(&home, url, id, token),
+        |url, id, token, notify| {
+            crate::hosted_connector::stage_with_notify(&home, url, id, token, notify)
+        },
     )?;
     if selected_mcp_path.is_none() {
         println!("reserved_address={public_url}");
@@ -824,7 +864,14 @@ pub(crate) fn stage_unix_fixture(home: &Path, id: Uuid, port: u16, paths: &[&str
         saved.requested_routes = Some(Vec::new());
     }
     save(&home.join(FILE), &saved).unwrap();
-    crate::hosted_connector::stage(home, public_url, &id.to_string(), "synthetic-token").unwrap();
+    crate::hosted_connector::stage_with_notify(
+        home,
+        public_url,
+        &id.to_string(),
+        "synthetic-token",
+        Some(true),
+    )
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -910,6 +957,13 @@ pub(crate) mod tests {
         });
         let path = home.path().join(FILE);
         save(&path, &enrollment).unwrap();
+        crate::hosted_connector::save_connection(
+            home.path(),
+            "https://example.test",
+            &installation.to_string(),
+            Some(true),
+        )
+        .unwrap();
         let db = home.path().join("queue");
         let registration = home.path().join("registration");
         let state = home.path().join("state");
@@ -1079,7 +1133,7 @@ pub(crate) mod tests {
         home: &Path,
         api: &str,
         open: impl FnOnce(&Url) -> Result<(), String>,
-        finalize: impl FnOnce(&str, &str, &str) -> Result<(), String>,
+        finalize: impl FnOnce(&str, &str, &str, Option<bool>) -> Result<(), String>,
     ) -> Result<String, String> {
         enroll(
             home,
@@ -1110,7 +1164,7 @@ pub(crate) mod tests {
                 intent,
                 None,
                 |_| panic!("unexpected opener"),
-                |_, _, _| Ok(()),
+                |_, _, _, _| Ok(()),
             )
         };
         assert!(
@@ -1136,6 +1190,8 @@ pub(crate) mod tests {
                 "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":[route]}
             })
         };
+        let mut reissued = begin(ORIGIN, ID, None);
+        reissued["expires_at"] = json!("2027-01-01T00:00:00Z");
         let (api, server) = operator_with_intent(
             home.path(),
             vec![
@@ -1157,12 +1213,18 @@ pub(crate) mod tests {
                     Some((200, json!({"state":"approved","public_url":PUBLIC}))),
                 ),
                 (finish, Some((200, provider(nonce, "/muse/mcp")))),
-                (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
+                (BEGIN, Some((200, reissued.clone()))),
                 (
                     STATUS,
                     Some((200, json!({"state":"ready","public_url":PUBLIC}))),
                 ),
                 (finish, Some((200, provider(nonce, "/dot/mcp")))),
+                (BEGIN, Some((200, reissued))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"ready","public_url":PUBLIC}))),
+                ),
+                (finish, Some((200, provider(nonce, "/muse/mcp")))),
             ],
             true,
         );
@@ -1178,6 +1240,7 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .contains("binding changed")
         );
+        assert_eq!(run(&api, OriginIntent::UnixV1).unwrap(), PUBLIC);
         let stored = load(&path).unwrap().unwrap();
         assert_eq!(stored.request_id, first.request_id);
         assert!(stored.proof == first.proof && stored.unix_nonce == first.unix_nonce);
@@ -1196,20 +1259,21 @@ pub(crate) mod tests {
         let path = home.path().join(FILE);
         let origin = https_origin(ORIGIN).unwrap();
         let (drop_api, dropped) = operator_with_intent(home.path(), vec![(BEGIN, None)], true);
-        let run = |api: &str, finalize: fn(&str, &str, &str) -> Result<(), String>| {
-            enroll(
-                home.path(),
-                &origin,
-                api,
-                Duration::ZERO,
-                Duration::ZERO,
-                OriginIntent::UnixV1,
-                Some(selected),
-                |_| panic!("unexpected opener"),
-                finalize,
-            )
-        };
-        assert!(run(&drop_api, |_, _, _| panic!("unexpected finalization")).is_err());
+        let run =
+            |api: &str, finalize: fn(&str, &str, &str, Option<bool>) -> Result<(), String>| {
+                enroll(
+                    home.path(),
+                    &origin,
+                    api,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    OriginIntent::UnixV1,
+                    Some(selected),
+                    |_| panic!("unexpected opener"),
+                    finalize,
+                )
+            };
+        assert!(run(&drop_api, |_, _, _, _| panic!("unexpected finalization")).is_err());
         dropped.join().unwrap();
         let pending = load(&path).unwrap().unwrap();
         assert_eq!(pending.selected_mcp_path.as_deref(), Some(selected));
@@ -1244,7 +1308,7 @@ pub(crate) mod tests {
         };
         let (api, server) =
             operator_with_intent(home.path(), complete(&[selected, "/cue/mcp"]), true);
-        let error = run(&api, |_, _, _| {
+        let error = run(&api, |_, _, _, _| {
             panic!("broader ingress must not reach finalization")
         })
         .unwrap_err();
@@ -1253,7 +1317,7 @@ pub(crate) mod tests {
         assert!(load(&path).unwrap().unwrap().unix_descriptor.is_none());
 
         let (api, server) = operator_with_intent(home.path(), complete(&[selected]), true);
-        assert_eq!(run(&api, |_, _, _| Ok(())).unwrap(), PUBLIC);
+        assert_eq!(run(&api, |_, _, _, _| Ok(())).unwrap(), PUBLIC);
         server.join().unwrap();
         assert_eq!(
             load(&path)
@@ -1336,7 +1400,7 @@ pub(crate) mod tests {
                 OriginIntent::SelectableUnix,
                 selected,
                 |_| panic!("the installation is already approved"),
-                |url, id, _| {
+                |url, id, _, _| {
                     assert!(accepted);
                     assert_eq!((url, id), (PUBLIC, ID));
                     Ok(())
@@ -1371,7 +1435,7 @@ pub(crate) mod tests {
                 OriginIntent::SelectableUnix,
                 Some("/dot/mcp"),
                 |_| panic!("already approved"),
-                |_, _, _| {
+                |_, _, _, _| {
                     assert!(accepted);
                     Ok(())
                 },
@@ -1403,7 +1467,7 @@ pub(crate) mod tests {
             OriginIntent::SelectableUnix,
             Some("/cue/mcp"),
             |_| panic!("already approved"),
-            |_, _, _| Ok(()),
+            |_, _, _, _| Ok(()),
         )
         .unwrap();
         server.join().unwrap();
@@ -1457,7 +1521,7 @@ pub(crate) mod tests {
                 OriginIntent::SelectableUnix,
                 Some(selected),
                 |_| panic!("already approved"),
-                |url, id, token| {
+                |url, id, token, _| {
                     assert!(accepted);
                     crate::hosted_connector::stage(home.path(), url, id, token)
                 },
@@ -1535,6 +1599,96 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reissue_resumes_selectable_routes_after_fresh_approval_and_a_lost_finish() {
+        let cue = "/cue/mcp";
+        let muse = "/muse/mcp";
+        for selected in [None, Some(muse)] {
+            let home = temp_home();
+            let path = home.path().join(FILE);
+            let origin = https_origin(ORIGIN).unwrap();
+            let nonce = hosted_origin_local::new_origin().unwrap();
+            let mut saved = new_enrollment(&origin);
+            saved.binding = Some(serde_json::from_value(json!({
+                "installation_id": ID, "public_url": PUBLIC, "expires_at": "2019-01-01T00:00:00Z"
+            })).unwrap());
+            saved.unix_nonce = Some(nonce.nonce().to_owned());
+            saved.unix_descriptor = Some(serde_json::from_value(json!({
+                "kind": "unix_v1", "nonce": nonce.nonce(), "hub_port": 54843, "mcp_paths": [cue, muse]
+            })).unwrap());
+            saved.requested_routes = Some(vec![cue.into(), muse.into(), "/instinct/mcp".into()]);
+            save(&path, &saved).unwrap();
+            crate::hosted_connector::stage(home.path(), PUBLIC, ID, "old-fixture").unwrap();
+
+            let handoff = URL_SAFE_NO_PAD.encode([19; 32]);
+            let run = |steps, pending: bool, accepted: bool| {
+                let (api, server) = operator_expecting_routes(
+                    home.path(),
+                    steps,
+                    true,
+                    Some(selected.into_iter().collect()),
+                );
+                let mut opened = false;
+                let result = enroll(
+                    home.path(),
+                    &origin,
+                    &api,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    OriginIntent::SelectableUnix,
+                    selected,
+                    |link| {
+                        assert!(link.fragment() == Some(handoff.as_str()));
+                        opened = true;
+                        Ok(())
+                    },
+                    |url, id, token, _| {
+                        assert!(accepted);
+                        crate::hosted_connector::stage(home.path(), url, id, token)
+                    },
+                );
+                server.join().unwrap();
+                assert_eq!(opened, pending);
+                assert_eq!(result.is_ok(), accepted);
+            };
+            run(
+                vec![
+                    (BEGIN, Some((200, begin(ORIGIN, ID, Some(&handoff))))),
+                    (
+                        STATUS,
+                        Some((200, json!({"state":"pending","public_url":PUBLIC}))),
+                    ),
+                ],
+                true,
+                false,
+            );
+            let pending = load(&path).unwrap().unwrap();
+            assert!(pending.proof == saved.proof && pending.request_id == saved.request_id);
+            assert!(pending.unix_descriptor.unwrap().mcp_paths.is_empty());
+            assert_eq!(pending.requested_routes.unwrap(), [cue, muse]);
+
+            let mut dropped = selectable_steps(&nonce, &[]);
+            dropped[1].1.as_mut().unwrap().1["state"] = json!("approved");
+            dropped[2].1 = None;
+            run(dropped, false, false);
+            run(
+                selectable_steps(&nonce, &[muse, "/instinct/mcp"]),
+                false,
+                false,
+            );
+            let mut moved = selectable_steps(&nonce, selected.as_slice());
+            moved[2].1.as_mut().unwrap().1["origin"]["hub_port"] = json!(54844);
+            run(moved, false, false);
+            run(selectable_steps(&nonce, selected.as_slice()), false, true);
+            let recovered = staged_unix(home.path()).unwrap().unwrap().1;
+            assert_eq!(recovered.mcp_paths, selected.as_slice());
+            assert_eq!(
+                load(&path).unwrap().unwrap().requested_routes.unwrap(),
+                selected.as_slice()
+            );
+        }
+    }
+
+    #[test]
     fn upgraded_journals_resume_a_healthy_peer_without_authorizing_unknown_routes() {
         let cue = "/cue/mcp";
         let muse = "/muse/mcp";
@@ -1583,7 +1737,7 @@ pub(crate) mod tests {
                     OriginIntent::SelectableUnix,
                     Some(selected),
                     |_| panic!("already approved"),
-                    |url, id, token| {
+                    |url, id, token, _| {
                         assert!(accepted);
                         crate::hosted_connector::stage(home.path(), url, id, token)
                     },
@@ -1635,7 +1789,7 @@ pub(crate) mod tests {
             OriginIntent::SelectableUnix,
             None,
             |_| panic!("the existing connection must be kept"),
-            |_, _, _| panic!("a second connection must not be staged"),
+            |_, _, _, _| panic!("a second connection must not be staged"),
         );
         assert_eq!(
             result.unwrap_err(),
@@ -1677,7 +1831,7 @@ pub(crate) mod tests {
             home.path(),
             &api,
             |_| panic!("unexpected opener"),
-            |_, _, _| panic!("unexpected finalize"),
+            |_, _, _, _| panic!("unexpected finalize"),
         )
         .unwrap_err();
         assert!(error.contains("docs/orca.md#switch-to-your-own-domain"));
@@ -1718,7 +1872,7 @@ pub(crate) mod tests {
             ],
         );
         let no_open = |_: &Url| panic!("unexpected opener");
-        let no_finish = |_: &str, _: &str, _: &str| panic!("unexpected finalize");
+        let no_finish = |_: &str, _: &str, _: &str, _: Option<bool>| panic!("unexpected finalize");
         let error = fixture(home.path(), &api, no_open, no_finish).unwrap_err();
         assert!(error.contains(RESUME), "{error}");
         let original = fs::read(&path).unwrap();
@@ -1747,7 +1901,7 @@ pub(crate) mod tests {
                 home.path(),
                 &api,
                 |_| panic!("consumed link opened"),
-                |url, id, token| {
+                |url, id, token, _| {
                     assert_eq!((url, id, token), (PUBLIC, ID, "fixture-token"));
                     Ok(())
                 }
@@ -1755,6 +1909,63 @@ pub(crate) mod tests {
             .unwrap(),
             PUBLIC
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn same_installation_can_extend_its_approval_and_advertise_an_optional_relay() {
+        let home = temp_home();
+        let path = home.path().join(FILE);
+        let mut native = begin(ORIGIN, ID, None);
+        native["notify_supported"] = json!(false);
+        let mut reissued = native.clone();
+        reissued["expires_at"] = json!("2027-01-01T00:00:00Z");
+        reissued["notify_supported"] = json!(true);
+        let (api, server) = operator(
+            home.path(),
+            vec![
+                (BEGIN, Some((200, native.clone()))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"approved","public_url":PUBLIC}))),
+                ),
+                (
+                    FINISH,
+                    Some((
+                        200,
+                        json!({"state":"ready","public_url":PUBLIC,"connector_token":"fixture-token"}),
+                    )),
+                ),
+                (BEGIN, Some((200, reissued))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"approved","public_url":PUBLIC}))),
+                ),
+                (
+                    FINISH,
+                    Some((
+                        200,
+                        json!({"state":"ready","public_url":PUBLIC,"connector_token":"fixture-token"}),
+                    )),
+                ),
+                (BEGIN, Some((200, native))),
+            ],
+        );
+        let run = || {
+            fixture(
+                home.path(),
+                &api,
+                |_| panic!("unexpected opener"),
+                |url, id, token, notify| {
+                    crate::hosted_connector::stage_with_notify(home.path(), url, id, token, notify)
+                },
+            )
+        };
+        assert_eq!(run().unwrap(), PUBLIC);
+        assert!(notify_provider(&path).unwrap().is_none());
+        assert_eq!(run().unwrap(), PUBLIC);
+        assert!(notify_provider(&path).unwrap().is_some());
+        assert!(run().unwrap_err().contains("binding changed"));
         server.join().unwrap();
     }
 
@@ -1781,7 +1992,7 @@ pub(crate) mod tests {
                 home.path(),
                 &api,
                 |_| panic!("unexpected opener"),
-                |_, _, _| panic!("unexpected finalize"),
+                |_, _, _, _| panic!("unexpected finalize"),
             )
             .unwrap_err()
         };
@@ -1811,7 +2022,7 @@ pub(crate) mod tests {
                 home.path(),
                 &api,
                 |_| panic!("unexpected opener"),
-                |_, _, _| panic!("unexpected finalize"),
+                |_, _, _, _| panic!("unexpected finalize"),
             )
             .unwrap_err()
         };

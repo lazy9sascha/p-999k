@@ -978,15 +978,22 @@ impl Registry {
         })
     }
 
-    pub(crate) fn request_reissue(&mut self, id: Uuid) -> Result<LifecycleRecord> {
+    // Confirmed removal erased the email claim. Keep the installation proof
+    // and pinned origin, then require the normal email and capacity checks.
+    pub(crate) fn request_reissue(&mut self, id: Uuid, now: i64) -> Result<LifecycleRecord> {
         self.change_lifecycle(id, |tx, id, _| {
+            let expires = now.checked_add(86400).ok_or(RegistryError::InvalidRequest)?;
             let changed = tx.execute(
-                "UPDATE enrollments SET state = 'approved', removal = NULL,
-                     resources = NULL, issued_at = NULL
-                 WHERE id = ?1 AND email_verified = 1 AND removal IN ('revoked', 'expired')",
-                [id],
+                "UPDATE enrollments SET state = 'pending', removal = NULL,
+                     resources = NULL, issued_at = NULL, code_digest = NULL, failed_guesses = 0,
+                     expires_at = MAX(expires_at + 1, ?2)
+                 WHERE id = ?1 AND email_verified = 1 AND active_email_digest IS NULL
+                   AND (removal IN ('revoked', 'expired') OR (state = 'pending' AND expires_at <= ?3))",
+                params![id, expires, now],
             )?;
-            require_change(changed)
+            require_change(changed)?;
+            tx.execute("DELETE FROM browser_attempts WHERE installation_id = ?1", [id])?;
+            Ok(())
         })
     }
 
@@ -1365,6 +1372,73 @@ mod tests {
     }
 
     #[test]
+    fn reissue_rechecks_email_and_capacity_and_survives_restart_without_retaining_a_digest() {
+        let home = private_home();
+        let path = home.path().join("registry.db");
+        let mut registry = Registry::open(&path).unwrap();
+        let email = "pilot@example.test";
+        let (id, result) = verify_address(&mut registry, email, 0, 2);
+        result.unwrap();
+        registry.save_resources(id, b"fixture", 1).unwrap();
+        registry.mark_ready(id, 1, false).unwrap();
+        registry.request_revoke(id).unwrap();
+        registry
+            .complete_removal(id, LifecyclePhase::Revoking)
+            .unwrap();
+        let now = PENDING_SECONDS + 1;
+        registry.request_reissue(id, now).unwrap();
+        drop(registry);
+        let mut registry = Registry::open(&path).unwrap();
+        let pending = registry.get(id, &proof(7), now).unwrap();
+        assert!(!pending.has_email_claim);
+        assert!(pending.expires_at > now);
+        assert_eq!(
+            registry.get(id, &proof(8), now).err(),
+            Some(RegistryError::NotFound)
+        );
+        let verify = |reg: &mut Registry, now, capacity| {
+            let handoff = reg.handoff_url_secret(id, &proof(7), now).unwrap().unwrap();
+            let attempt = reg
+                .start_handoff_attempt(id, &handoff, email, &OTP_KEY, now)
+                .unwrap();
+            reg.mark_email_sent(attempt.id, id, now).unwrap();
+            reg.verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, now, capacity)
+        };
+        verify(&mut registry, now, 2).unwrap();
+        assert_eq!(
+            verify_address(&mut registry, email, now, 2).1.err(),
+            Some(RegistryError::ActiveAddress)
+        );
+        registry.request_revoke(id).unwrap();
+        let now = now + BROWSER_SECONDS + 1;
+        registry.request_reissue(id, now).unwrap();
+        verify_address(&mut registry, "other@example.test", now, 1)
+            .1
+            .unwrap();
+        assert_eq!(
+            verify(&mut registry, now, 1).err(),
+            Some(RegistryError::HostedCapacity)
+        );
+        let now = now + BROWSER_SECONDS + 1;
+        verify_address(&mut registry, email, now, 2).1.unwrap();
+        assert_eq!(
+            verify(&mut registry, now, 3).err(),
+            Some(RegistryError::ActiveAddress)
+        );
+        assert_eq!(
+            registry.lifecycle(id).unwrap().phase,
+            LifecyclePhase::Pending
+        );
+        let later = now + 86400;
+        assert_eq!(
+            registry.get(id, &proof(7), later).err(),
+            Some(RegistryError::Expired)
+        );
+        registry.request_reissue(id, later).unwrap();
+        verify(&mut registry, later, 1).unwrap();
+    }
+
+    #[test]
     fn an_abandoned_approval_releases_its_claim_without_allowing_a_late_finish() {
         let home = private_home();
         let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
@@ -1403,7 +1477,8 @@ mod tests {
         registry
             .complete_removal(id, LifecyclePhase::Revoking)
             .unwrap();
-        registry.request_reissue(id).unwrap();
+        registry.request_reissue(id, 90).unwrap();
+        registry.approve_for_test(id, &proof(7), 90).unwrap();
         registry.save_resources(id, b"new resource", 90).unwrap();
         registry.mark_ready(id, 90, true).unwrap();
         assert!(registry.issuance_notices().unwrap().is_empty());
@@ -1535,8 +1610,8 @@ mod tests {
             .complete_removal(id, LifecyclePhase::Revoking)
             .unwrap();
         assert_eq!(
-            registry.request_reissue(id).unwrap().phase,
-            LifecyclePhase::Approved
+            registry.request_reissue(id, 90).unwrap().phase,
+            LifecyclePhase::Pending
         );
     }
 
@@ -1680,7 +1755,7 @@ mod tests {
             registry.request_revoke(id).unwrap().phase,
             LifecyclePhase::Revoking
         );
-        assert!(registry.request_reissue(id).is_err());
+        assert!(registry.request_reissue(id, 90).is_err());
         assert!(
             registry
                 .complete_removal(id, LifecyclePhase::Expiring)
@@ -1702,9 +1777,14 @@ mod tests {
                 .phase,
             LifecyclePhase::Revoked
         );
-        let reissued = registry.request_reissue(id).unwrap();
+        let reissued = registry.request_reissue(id, 90).unwrap();
         assert_eq!(reissued.id, id);
-        assert_eq!(reissued.phase, LifecyclePhase::Approved);
+        assert_eq!(reissued.phase, LifecyclePhase::Pending);
+        assert_eq!(
+            registry.save_resources(id, b"premature", 91).err(),
+            Some(RegistryError::Pending)
+        );
+        registry.approve_for_test(id, &proof(7), 92).unwrap();
         assert!(reissued.resources.is_none());
         assert!(reissued.ever_connected);
         let enrollment = registry.get(id, &proof(7), 100).unwrap();
@@ -1729,7 +1809,7 @@ mod tests {
             registry.request_revoke(pending.id).unwrap().phase,
             LifecyclePhase::Revoked
         );
-        assert!(registry.request_reissue(pending.id).is_err());
+        assert!(registry.request_reissue(pending.id, 101).is_err());
         assert_eq!(
             registry.login(pending.id, 100).err(),
             Some(RegistryError::Revoked)
