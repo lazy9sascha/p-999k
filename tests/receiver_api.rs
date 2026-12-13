@@ -374,34 +374,140 @@ fn invalid_terminal_relationship_and_rpc_are_never_claimed() {
 }
 
 #[test]
+fn revoked_sender_does_not_block_active_work_or_consume_an_attempt() {
+    let f = Fixture::new();
+    let first = f.send(false);
+    let mut registry: Value = serde_json::from_slice(&std::fs::read(&f.registry).unwrap()).unwrap();
+    registry["dot"]["revoked"] = json!(true);
+    std::fs::write(&f.registry, registry.to_string()).unwrap();
+    let mut active = first.envelope.clone();
+    active.sender = "other".into();
+    let second = Queue::open_existing(&f.db)
+        .unwrap()
+        .send(active)
+        .unwrap()
+        .message;
+    let d = f.claim();
+    assert_eq!(d.message.id, second.id);
+    f.completed(&d, "answer");
+    f.complete(&d, Some("answer"), false).unwrap();
+    assert_eq!(
+        f.run(Action::Claim { lease_seconds: 60 }).unwrap(),
+        Value::Null
+    );
+    assert!(
+        f.run(Action::Authorize {
+            message_id: Some(first.id.clone())
+        })
+        .is_err()
+    );
+
+    // The candidate filter must still fail closed on broken registration.
+    std::fs::write(&f.registry, "{").unwrap();
+    assert!(f.run(Action::Claim { lease_seconds: 60 }).is_err());
+    registry["dot"]["revoked"] = json!(false);
+    std::fs::write(&f.registry, registry.to_string()).unwrap();
+    let d = f.claim();
+    assert_eq!(d.message.id, first.id);
+    assert_eq!(d.attempt, 1);
+}
+
+#[test]
+fn only_a_proven_pre_begin_claim_can_start_on_redelivery() {
+    let f = Fixture::new();
+    let id = f.send(false).id;
+    let db = Connection::open(&f.db).unwrap();
+    let expire = || {
+        db.execute("UPDATE messages SET lease_until_ms=0 WHERE id=?1", [&id])
+            .unwrap()
+    };
+    let begin = |d: &Delivery| Action::Begin {
+        message_id: id.clone(),
+        receipt: d.receipt.clone(),
+        payload_digest: "a".repeat(64),
+    };
+    let first = f.claim();
+    expire();
+    assert!(f.run(begin(&first)).is_err());
+    let mut other = f.request(Action::Claim { lease_seconds: 60 });
+    other.profile_id = "another-profile".into();
+    assert!(receiver_api::execute(&f.db, &f.registry, "worker", other, || Ok(())).is_err());
+    let second = f.claim();
+    assert_eq!(second.attempt, 2);
+    assert!(f.run(begin(&first)).is_err());
+    expire();
+    let third = f.claim();
+    assert_eq!(third.attempt, 3);
+    f.begin(&third);
+    // A committed Begin with a lost reply is ambiguous even without a task ID.
+    expire();
+    let fourth = f.claim();
+    assert!(f.run(begin(&fourth)).is_err());
+}
+
+#[test]
+fn a_legacy_claim_without_pre_submit_evidence_cannot_be_replayed() {
+    // Also cover a non-receiver lease between two otherwise recoverable claims.
+    for prior_lease in [false, true] {
+        let f = Fixture::new();
+        let id = f.send(false).id;
+        let db = Connection::open(&f.db).unwrap();
+        let expire = || {
+            db.execute("UPDATE messages SET lease_until_ms=0 WHERE id=?1", [&id])
+                .unwrap()
+        };
+        if prior_lease {
+            f.claim();
+            expire();
+        }
+        let mut q = Queue::open_existing(&f.db).unwrap();
+        q.receive("worker", Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        expire();
+        let d = f.claim();
+        assert!(
+            f.run(Action::Begin {
+                message_id: id,
+                receipt: d.receipt,
+                payload_digest: "a".repeat(64),
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn revocation_after_lock_rolls_back_admission_and_claim() {
     let f = Fixture::new();
     let original = f.send(false);
-    let calls = Cell::new(0);
-    let result = receiver_api::execute(
-        &f.db,
-        &f.registry,
-        "worker",
-        f.request(Action::Claim { lease_seconds: 60 }),
-        || {
-            calls.set(calls.get() + 1);
-            if calls.get() == 3 {
-                Err(Error::Invalid("revoked"))
-            } else {
-                Ok(())
-            }
-        },
-    );
-    assert!(result.is_err());
-    let conn = Connection::open(&f.db).unwrap();
-    let attempts: i64 = conn
-        .query_row(
-            "SELECT attempts FROM messages WHERE id=?1",
-            [&original.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(attempts, 0);
+    for fail_at in [3, 4] {
+        let calls = Cell::new(0);
+        let result = receiver_api::execute(
+            &f.db,
+            &f.registry,
+            "worker",
+            f.request(Action::Claim { lease_seconds: 60 }),
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == fail_at {
+                    Err(Error::Invalid("revoked"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.is_err());
+        let conn = Connection::open(&f.db).unwrap();
+        let attempts: i64 = conn
+            .query_row(
+                "SELECT attempts FROM messages WHERE id=?1",
+                [&original.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0);
+    }
     let d = f.claim();
     let calls = Cell::new(0);
     let result = receiver_api::execute(
@@ -410,7 +516,7 @@ fn revocation_after_lock_rolls_back_admission_and_claim() {
         "worker",
         f.request(Action::Begin {
             message_id: original.id,
-            receipt: d.receipt,
+            receipt: d.receipt.clone(),
             payload_digest: "a".repeat(64),
         }),
         || {
@@ -423,14 +529,8 @@ fn revocation_after_lock_rolls_back_admission_and_claim() {
         },
     );
     assert!(result.is_err());
-    let exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='runtime_admissions')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!exists);
+    // The lease remains reserved. The failed Begin did not consume the reservation.
+    assert_eq!(f.begin(&d).stage, "before_submit");
 }
 
 #[test]
@@ -476,7 +576,10 @@ fn renew_rejects_expired_acknowledged_zero_overflow_and_revoked_registration() {
         f.run(Action::Authorize { message_id: None }).unwrap(),
         Value::Null
     );
-    assert!(f.run(Action::Claim { lease_seconds: 60 }).is_err());
+    assert_eq!(
+        f.run(Action::Claim { lease_seconds: 60 }).unwrap(),
+        Value::Null
+    );
     let fresh = Fixture::new();
     assert!(fresh.run(Action::Claim { lease_seconds: 0 }).is_err());
     assert!(
@@ -563,7 +666,7 @@ fn reconciliation_requires_current_receipt_scoped_record_and_valid_immutable_dig
         receipt,
         answer_digest: digest("answer"),
     };
-    assert!(f.run(action(d.receipt.clone())).is_err()); // No recorded owner exists yet.
+    assert!(f.run(action(d.receipt.clone())).is_err()); // No Begin is recorded yet.
     let before = f.begin(&d);
     assert!(f.run(action("wrong".into())).is_err());
     for field in ["principal", "session", "profile", "mailbox"] {

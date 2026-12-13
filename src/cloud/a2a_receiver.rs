@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Read,
+    io::{BufReader, Read},
     net::IpAddr,
     path::{Path, PathBuf},
     thread,
@@ -243,10 +243,10 @@ fn endpoint_url(raw: &str) -> Result<Url> {
     Ok(endpoint)
 }
 
-fn request_bytes(
+fn request_response(
     mut request: reqwest::blocking::RequestBuilder,
     token: Option<&str>,
-) -> Result<Vec<u8>> {
+) -> Result<reqwest::blocking::Response> {
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
@@ -254,6 +254,14 @@ fn request_bytes(
     if !response.status().is_success() {
         return Err("a2a_request_rejected");
     }
+    Ok(response)
+}
+
+fn request_bytes(
+    request: reqwest::blocking::RequestBuilder,
+    token: Option<&str>,
+) -> Result<Vec<u8>> {
+    let response = request_response(request, token)?;
     let mut bytes = Vec::new();
     response
         .take(MAX_RESPONSE_BYTES + 1)
@@ -360,19 +368,59 @@ fn merge_event(last: Option<Submission>, event: StreamEvent) -> Result<Submissio
     Ok(Submission::Task(task))
 }
 
-fn stream_result(bytes: &[u8]) -> Result<Submission> {
-    let stream = std::str::from_utf8(bytes).map_err(|_| "invalid_a2a_response")?;
+fn read_stream(reader: impl Read, on_task: impl FnOnce(&str) -> Result<()>) -> Result<Submission> {
+    let mut input = BufReader::new(reader.take(MAX_RESPONSE_BYTES + 1))
+        .bytes()
+        .enumerate();
+    let mut on_task = Some(on_task);
     let mut last = None;
+    let mut first_line = true;
+    let mut after_cr = false;
     let mut frame = String::new();
-    for line in stream.lines().chain(std::iter::once("")) {
+    let mut bytes = Vec::new();
+    loop {
+        match input.next() {
+            Some((offset, Ok(byte))) => {
+                if offset >= MAX_RESPONSE_BYTES as usize {
+                    return Err("a2a_response_too_large");
+                }
+                // CR ends a line immediately. A following LF belongs to the same break.
+                let skip = after_cr && byte == b'\n';
+                after_cr = byte == b'\r';
+                if skip {
+                    continue;
+                }
+                if !matches!(byte, b'\r' | b'\n') {
+                    bytes.push(byte);
+                    continue;
+                }
+            }
+            // Poll a known task if its stream is interrupted or times out.
+            Some((_, Err(_))) if last.is_some() => break,
+            Some((_, Err(_))) => return Err("a2a_transport_uncertain"),
+            None if bytes.is_empty() && frame.is_empty() => break,
+            None => {} // Flush the final line and event on clean EOF.
+        }
+        let mut line = std::str::from_utf8(&bytes).map_err(|_| "invalid_a2a_response")?;
+        if first_line {
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
+            first_line = false;
+        }
         if line.is_empty() && !frame.is_empty() {
             let event: StreamEvent = rpc_result(1, frame.as_bytes())?;
-            last = Some(merge_event(last, event)?);
+            let submission = merge_event(last, event)?;
+            if let Submission::Task(task) = &submission
+                && let Some(save) = on_task.take()
+            {
+                save(&task.id)?;
+            }
+            last = Some(submission);
             frame.clear();
         } else if let Some(data) = line.strip_prefix("data:") {
             frame.push_str(data.strip_prefix(' ').unwrap_or(data));
             frame.push('\n');
         }
+        bytes.clear();
     }
     match last.ok_or("invalid_a2a_response")? {
         Submission::Task(task)
@@ -466,22 +514,28 @@ impl Agent {
             .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
     }
 
-    fn send(&self, message_id: &str, body: &str) -> Result<Submission> {
+    fn send(
+        &self,
+        message_id: &str,
+        body: &str,
+        on_task: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<Submission> {
         let params = json!({
             "message":{"messageId":message_id,"role":"ROLE_USER","parts":[{"text":body}]},
             "configuration":{"returnImmediately":true,"historyLength":0,"acceptedOutputModes":["text/plain"]}
         });
-        let request = if self.stream {
-            self.request(1, "SendStreamingMessage", params)
-                .header("Accept", "text/event-stream")
-        } else {
-            self.request(1, "SendMessage", params)
-        };
-        let bytes = request_bytes(request, self.token.as_deref())?;
         if self.stream {
-            stream_result(&bytes)
+            let request = self
+                .request(1, "SendStreamingMessage", params)
+                .header("Accept", "text/event-stream");
+            read_stream(request_response(request, self.token.as_deref())?, on_task)
         } else {
-            rpc_result(1, &bytes)
+            let request = self.request(1, "SendMessage", params);
+            let result = rpc_result(1, &request_bytes(request, self.token.as_deref())?)?;
+            if let Submission::Task(task) = &result {
+                on_task(&task.id)?;
+            }
+            Ok(result)
         }
     }
 
@@ -567,46 +621,50 @@ impl<'a> Receiver<'a> {
             self.complete(&delivery, None, true)?;
             return Ok(true);
         }
-        let mut task = if delivery.attempt == 1 {
+        let prior = if delivery.attempt == 1 {
+            None
+        } else {
+            Some(
+                self.call::<Record>(Action::Load {
+                    message_id: message.id.clone(),
+                    receipt: delivery.receipt.clone(),
+                })
+                .map_err(|_| "a2a_submission_requires_reconciliation")?,
+            )
+        };
+        let mut task = if let Some(record) = prior.filter(|r| !r.can_begin(delivery.attempt)) {
+            let id = record
+                .admission_id
+                .ok_or("a2a_submission_requires_reconciliation")?;
+            self.renew(&delivery)?;
+            agent.get_task(&id)?
+        } else {
             let mut record = self.call::<Record>(Action::Begin {
                 message_id: message.id.clone(),
                 receipt: delivery.receipt.clone(),
                 payload_digest: digest(&message.envelope.body)?,
             })?;
             self.renew(&delivery)?;
-            let (id, task) = match agent.send(&record.input_id, &message.envelope.body)? {
+            let input_id = record.input_id.clone();
+            match agent.send(&input_id, &message.envelope.body, |id| {
+                record.admission_id = Some(id.into());
+                record.stage = "admitted".into();
+                self.call::<Record>(Action::Update {
+                    receipt: delivery.receipt.clone(),
+                    record: Box::new(record),
+                })?;
+                Ok(())
+            })? {
                 Submission::Message(reply) => {
                     self.complete(&delivery, Some(reply.answer()?), false)?;
                     return Ok(true);
                 }
-                Submission::Task(task) => (task.id.clone(), Some(task)),
-                Submission::Pending(id) => (id, None),
-            };
-            record.admission_id = Some(id.clone());
-            record.stage = "admitted".into();
-            self.call::<Record>(Action::Update {
-                receipt: delivery.receipt.clone(),
-                record: Box::new(record),
-            })?;
-            match task {
-                Some(task) => task,
-                None => {
+                Submission::Task(task) => task,
+                Submission::Pending(id) => {
                     self.renew(&delivery)?;
                     agent.get_task(&id)?
                 }
             }
-        } else {
-            let record = self
-                .call::<Record>(Action::Load {
-                    message_id: message.id.clone(),
-                    receipt: delivery.receipt.clone(),
-                })
-                .map_err(|_| "a2a_submission_requires_reconciliation")?;
-            let id = record
-                .admission_id
-                .ok_or("a2a_submission_requires_reconciliation")?;
-            self.renew(&delivery)?;
-            agent.get_task(&id)?
         };
         loop {
             match task.status.state {
@@ -826,7 +884,8 @@ mod tests {
         config.agent_card_url = Some(format!("{base}/card"));
         config.agent_token_file = Some(token);
         let agent = Agent::new(&config).unwrap();
-        let Submission::Message(message) = agent.send("fixture", "question").unwrap() else {
+        let Submission::Message(message) = agent.send("fixture", "question", |_| Ok(())).unwrap()
+        else {
             panic!("expected message")
         };
         assert_eq!(message.answer(), Ok("ok".into()));
@@ -1013,6 +1072,66 @@ mod tests {
         }
     }
 
+    fn stream_result(bytes: &[u8]) -> Result<Submission> {
+        read_stream(bytes, |_| Ok(()))
+    }
+
+    #[test]
+    fn interrupted_stream_only_polls_a_complete_saved_task() {
+        struct Timeout;
+        impl Read for Timeout {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+
+        let event = rpc_reply(
+            1,
+            json!({"task":{"id":"one","status":{"state":"TASK_STATE_WORKING"}}}),
+        );
+        for (prefix, ending) in [
+            ("", "\n\n"),
+            ("\u{feff}", "\r\n\r\n"),
+            ("", "\r\r"),
+            ("\u{feff}", "\n\r"),
+            ("", "\r\n\n"),
+        ] {
+            let frame = format!("{prefix}data: {event}{ending}");
+            let mut saved = false;
+            let result = read_stream(frame.as_bytes().chain(Timeout), |id| {
+                assert_eq!(id, "one");
+                saved = true;
+                Ok(())
+            });
+            assert!(saved);
+            assert!(matches!(result, Ok(Submission::Pending(id)) if id == "one"));
+        }
+        let frame = format!("data: {event}\n\n");
+        let partial = frame.trim_end().as_bytes().chain(Timeout);
+        assert_eq!(
+            read_stream(partial, |_| panic!()).err(),
+            Some("a2a_transport_uncertain")
+        );
+        assert_eq!(
+            read_stream(frame.as_bytes(), |_| Err("save_failed")).err(),
+            Some("save_failed")
+        );
+    }
+
+    #[test]
+    fn mixed_stream_line_endings_preserve_multiline_data() {
+        let event = rpc_reply(
+            1,
+            json!({"message":{"role":"ROLE_AGENT","parts":[{"text":"answer"}]}}),
+        );
+        let data = event.replacen(',', ",\r\ndata: ", 1);
+        let stream = format!("\u{feff}: heartbeat\rdata: {data}\n\r");
+        let Submission::Message(reply) = stream_result(stream.as_bytes()).unwrap() else {
+            panic!("expected agent message")
+        };
+        assert_eq!(reply.answer(), Ok("answer".into()));
+    }
+
     #[test]
     fn stream_assembles_artifact_chunks_before_completion() {
         let frames = [
@@ -1090,7 +1209,7 @@ mod tests {
         assert_eq!(
             Agent::new(&config)
                 .unwrap()
-                .send("fixture", "question")
+                .send("fixture", "question", |_| Ok(()))
                 .err(),
             Some("a2a_response_too_large")
         );

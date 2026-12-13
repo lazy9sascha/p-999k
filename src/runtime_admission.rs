@@ -22,6 +22,18 @@ pub struct Record {
     pub reason: Option<String>,
     pub revision: i64,
 }
+impl Record {
+    /// Each receiver lease advances the reservation until the first Begin.
+    /// Missing or skipped reservations give no proof about a prior submission.
+    pub fn can_begin(&self, attempt: i64) -> bool {
+        self.stage == "claimed"
+            && self.admission_id.is_none()
+            && self.answer_digest.is_none()
+            && self.payload_digest.is_empty()
+            && attempt > 0
+            && self.revision == attempt - 1
+    }
+}
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -88,6 +100,41 @@ pub(crate) fn read(connection: &Connection, id: &str, recipient: &str) -> Result
         message_id:r.get(0)?, recipient:r.get(1)?, session_id:r.get(2)?, input_id:r.get(3)?, envelope_digest:r.get(4)?, admission_id:r.get(5)?, stage:r.get(6)?, answer_digest:r.get(7)?, reason:r.get(8)?, revision:r.get(9)?,principal_id:r.get(10)?,profile_id:r.get(11)?,payload_digest:r.get(12)?
     })).optional()?.ok_or(Error::Invalid("missing_runtime_admission"))
 }
+/// Save the owner before returning the first lease. The caller holds the queue write lock.
+pub(crate) fn reserve(
+    db: &Connection,
+    id: &str,
+    recipient: &str,
+    session: &str,
+    principal: &str,
+    profile: &str,
+    envelope_digest: &str,
+) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS runtime_admissions (
+            message_id TEXT PRIMARY KEY REFERENCES messages(id), recipient TEXT NOT NULL,
+            session_id TEXT NOT NULL,input_id TEXT NOT NULL,envelope_digest TEXT NOT NULL,
+            principal_id TEXT NOT NULL,profile_id TEXT NOT NULL,payload_digest TEXT NOT NULL,
+            admission_id TEXT,stage TEXT NOT NULL,answer_digest TEXT,reason TEXT,
+            revision INTEGER NOT NULL CHECK(revision>=0));",
+    )?;
+    db.execute(
+        "INSERT INTO runtime_admissions(message_id,recipient,session_id,input_id,envelope_digest,
+            principal_id,profile_id,payload_digest,stage,revision)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,'','claimed',0)",
+        params![
+            id,
+            recipient,
+            session,
+            format!("pigeon-{id}"),
+            envelope_digest,
+            principal,
+            profile
+        ],
+    )?;
+    Ok(())
+}
+
 /// The authenticated host rechecks authority and receipt after acquiring the DB lock.
 pub(crate) fn execute_guarded(
     path: impl AsRef<Path>,
@@ -137,29 +184,36 @@ pub(crate) fn execute_guarded(
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             authorize(&tx)?;
             let now = now_ms()?;
-            let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM messages m WHERE id=?1 AND recipient=?2 AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL AND attempts=1 AND lease_until_ms>?3 AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id))",params![message_id,recipient,now],|r|r.get(0))?;
-            if !eligible {
-                return Err(Error::Invalid("first_live_claim_required_for_admission"));
-            }
-            validate_terminal(&tx, &message_id, &recipient)?;
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS runtime_admissions (
-                message_id TEXT PRIMARY KEY REFERENCES messages(id), recipient TEXT NOT NULL,
-                session_id TEXT NOT NULL,input_id TEXT NOT NULL,envelope_digest TEXT NOT NULL,
-                principal_id TEXT NOT NULL,profile_id TEXT NOT NULL,payload_digest TEXT NOT NULL,
-                admission_id TEXT,stage TEXT NOT NULL,answer_digest TEXT,reason TEXT,
-                revision INTEGER NOT NULL CHECK(revision>=0));",
-            )?;
-            let existing: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE message_id=?1)",
-                [&message_id],
-                |r| r.get(0),
-            )?;
-            if existing {
+            let attempt: i64 = tx.query_row(
+                "SELECT attempts FROM messages m WHERE id=?1 AND recipient=?2
+                 AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL
+                 AND lease_until_ms>?3 AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)",
+                params![message_id,recipient,now], |r| r.get(0),
+            ).optional()?.ok_or(Error::StaleReceipt)?;
+            let prior = match read(&tx, &message_id, &recipient) {
+                // A pre-upgrade hub may have issued this still-live first lease.
+                Err(Error::Invalid("missing_runtime_admission")) if attempt == 1 => {
+                    reserve(
+                        &tx,
+                        &message_id,
+                        &recipient,
+                        &session_id,
+                        &principal_id,
+                        &profile_id,
+                        &envelope_digest,
+                    )?;
+                    read(&tx, &message_id, &recipient)?
+                }
+                record => record?,
+            };
+            if !prior.can_begin(attempt) || prior.envelope_digest != envelope_digest {
                 return Err(Error::Invalid("existing_attempt_requires_reconciliation"));
             }
-            let input_id = format!("pigeon-{message_id}");
-            tx.execute("INSERT INTO runtime_admissions(message_id,recipient,session_id,input_id,envelope_digest,principal_id,profile_id,payload_digest,stage,revision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'before_submit',0)",params![message_id,recipient,session_id,input_id,envelope_digest,principal_id,profile_id,payload_digest])?;
+            tx.execute(
+                "UPDATE runtime_admissions SET payload_digest=?1,stage='before_submit',revision=revision+1
+                 WHERE message_id=?2 AND recipient=?3",
+                params![payload_digest, message_id, recipient],
+            )?;
             let result = read(&tx, &message_id, &recipient)?;
             authorize(&tx)?;
             tx.commit()?;
@@ -169,6 +223,9 @@ pub(crate) fn execute_guarded(
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             authorize(&tx)?;
             let old = read(&tx, &record.message_id, &record.recipient)?;
+            if old.stage == "claimed" {
+                return Err(Error::Invalid("runtime_begin_required"));
+            }
             if record.principal_id != old.principal_id
                 || record.profile_id != old.profile_id
                 || record.payload_digest != old.payload_digest
