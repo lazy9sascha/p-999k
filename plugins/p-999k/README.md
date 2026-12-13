@@ -18,8 +18,9 @@ P-999K runs as a local setup panel in Orca. It requests two permissions:
 - `workspace:read` checks that you are in a local workspace before starting setup.
 - `terminal:send` opens a local terminal in that workspace to run `999k init --orca` for the peer you select.
 
-Your queue, mailbox policies, and Bearer tokens stay on your Mac. P-999K does
-not upload your code or queue to a third-party broker.
+The queue and mailbox policies stay on your Mac. Pairing exchanges a
+single-use code for a reusable Bearer token. The paired app must store that
+token privately. P-999K does not upload your code or queue to a third-party broker.
 
 ## Get started
 

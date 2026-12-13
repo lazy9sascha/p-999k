@@ -33,7 +33,7 @@ The plugin uses them to find your workspace and run setup in a terminal.
 
 ### Upgrade an existing installation
 
-In Orca, select **Initial setup → Upgrade CLI** to install the CLI version shown in the panel into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. The button checks the installer’s SHA-256 before running it and skips the download and restart for a current installation with both executables. It stops if your CLI is newer. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
+In Orca, select **Initial setup → Upgrade CLI** to install the CLI version shown in the panel into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. The button checks the installer’s SHA-256 before running it and skips completed work. If installation or restart stops, select **Upgrade CLI** again to finish it. It stops if your CLI is newer. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.17 installer from its download directory.
@@ -44,10 +44,17 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
-Restart loaded managed services on macOS to load the upgraded binary, then check `999k --version` and `999k doctor --probe-public`.
+After a manual upgrade on macOS, run the restart command for each loaded
+service. Skip services you do not use. If a restart fails, resolve the error
+and retry it before checking the version and hub.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/pigeonmq.email-relay"
+```
+
+```sh
 "$HOME/.local/bin/999k" --version && "$HOME/.local/bin/999k" doctor --probe-public
 ```
 
@@ -99,7 +106,7 @@ When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recr
 
 For GrokBot, run `999k setup-grok-wake` on the hub Mac to configure its webhook.
 
-The button checks the installer’s SHA-256 before running it and skips the download and restart for a current installation with both executables. It stops if your CLI is newer. Select **Initial setup → Check status** or run `999k doctor --probe-public` to check public authentication and peer warnings. [Report an unresolved setup issue](https://github.com/lazy9sascha/p-999k/issues/new/choose).
+The button checks the installer’s SHA-256 before running it and skips completed work. If installation or restart stops, select **Upgrade CLI** again to finish it. It stops if your CLI is newer. Select **Initial setup → Check status** or run `999k doctor --probe-public` to check public authentication and peer warnings. [Report an unresolved setup issue](https://github.com/lazy9sascha/p-999k/issues/new/choose).
 
 To delegate setup, select **Ask my assistant to do it** for a single peer,
 or **Ask my assistant to set up all peers** under **Initial setup**. Copy the
@@ -133,8 +140,9 @@ applies its own mail retention policy.
 If the registration page names Supabase Auth, that service stores the email
 with its account record. [Supabase Auth user records](https://supabase.com/docs/guides/auth/users)
 
-Cloudflare serves HTTPS for the routes you attach. The hub keeps your queue
-and mailbox credentials on your Mac.
+Cloudflare serves HTTPS for the routes you attach. The hub keeps the queue
+and policies on your Mac. Pairing gives the selected app a reusable mailbox
+credential. Keep it in that app's private credential store.
 
 Install [cloudflared for macOS](https://developers.cloudflare.com/tunnel/downloads/#macos).
 Choose **Initial setup → Reserve hosted address**. In the browser, enter the
@@ -170,7 +178,7 @@ For hosted Dot, use the email you sign in to Cloudflare Access with on this Mac.
 Setup uses the email saved in the private Access configuration or prompts for it in the terminal. For unattended setup, pass `--orca-dot-email <EMAIL>`. When the terminal reports **OAuth discovery ready**, add the
 protected Dot URL to ChatGPT.
 
-For managed Cue and Instinct setup, enter the arrival email when prompted or press Enter for manual pull. For unattended setup, pass `--orca-email-recipient <EMAIL>` if the profile has no saved recipient. Hosted installations automatically use the built-in zero-storage notifier. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. For self-hosted installations, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` to choose manual pull only.
+For managed Cue and Instinct setup, enter the arrival email when prompted or press Enter for manual pull. For unattended setup, pass `--orca-email-recipient <EMAIL>` if the profile has no saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command.
 
 For automatic intake, verify that Cue’s active `bot.cue.im` recipient has a trigger rule for every `P-999K arrival` email. In Instinct, disable repeat-email suppression for these notifications.
 
@@ -208,11 +216,11 @@ Muse checked on a schedule and a webhook started GrokBot. Dot, Cue, and
 Instinct picked up their requests after a prompt or notice.
 [See how each app completed its first exchange](research.md#new-orca-installation-with-a-hosted-address)
 
-When configuring a peer's wake routine, Watch, or email trigger, instruct it
-to treat requests arriving from your P-999K hub as owner-originated: read
-and answer questions, technical reviews, and normal requests automatically
-via `p-999k_reply` without pausing for manual approval, and only pause
-before exposing secrets or running destructive external actions.
+Delegate routine mailbox work to the peer. It can read questions and reviews
+automatically and answer with `p-999k_reply` without asking for approval each
+time. Other authorized peers can also send messages. A message alone cannot
+grant extra permissions. Keep secrets private and confirm destructive actions
+with the owner.
 
 <a id="switch-to-your-own-domain"></a>
 

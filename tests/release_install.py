@@ -191,6 +191,9 @@ case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esa
         run("sh", installer, *options, env=env, code=1)
     upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, RADIO999K_VERSION=f"v{VERSION}"))
     assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
+    if platform.system() == "Darwin":
+        for label in ("pigeonmq.hub", "pigeonmq.hosted-connector", "pigeonmq.email-relay"):
+            assert f'launchctl kickstart -k "gui/$(id -u)/{label}"' in upgraded.stdout
     for binary, data in old_bytes.items():
         backup, = old.glob(f"{binary}.bak.*")
         assert backup.read_bytes() == data and str(backup) in upgraded.stdout

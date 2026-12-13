@@ -232,7 +232,10 @@ main() {
     if [ -n "$upgrade" ]; then
         for name in $backups; do printf 'Backup: %s.bak.%s\n' "$bin_dir/$name" "$$"; done
         if [ "$(uname -s)" = Darwin ]; then
-            printf '%s\n' 'Restart managed services to load the new binary: launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub" && launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"'
+            printf '%s\n' 'Restart each loaded service to load the new binary.'
+            for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do
+                printf 'launchctl kickstart -k "gui/$(id -u)/%s"\n' "$label"
+            done
         fi
         action=Upgraded
     else
