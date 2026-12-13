@@ -436,17 +436,58 @@ impl EventDelivery {
 
     /// A reserved callback can be superseded before its transport starts.
     pub fn still_current(&self, attempt: &DeliveryAttempt) -> Result<bool> {
-        let conn = self.connect()?;
         let policy = self.policy()?;
-        Ok(
-            super::subscriptions::generation_owner(&conn, &policy)?.as_deref()
-                == Some(attempt.subscription.stored_owner.as_str())
-                && conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
-                    [&attempt.message_id],
-                    |row| row.get::<_, bool>(0),
-                )?,
-        )
+        let sub = &attempt.subscription;
+        if attempt.database != self.db
+            || policy.mailbox() != attempt.mailbox
+            || policy.principal() != sub.owner
+            || !policy.allowed_senders().contains(&attempt.sender)
+            || !policy.callback_allowed(&sub.url)
+        {
+            return Ok(false);
+        }
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+        if super::subscriptions::generation_owner(&tx, &policy)?.as_deref()
+            != Some(sub.stored_owner.as_str())
+        {
+            return Ok(false);
+        }
+        let now = super::runtime::wall_time();
+        Self::time(now)?;
+        let cutoff = policy
+            .dot_subscription_cutoff()
+            .then(|| super::subscriptions::dot_start_seq(&tx, &sub.id))
+            .transpose()?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM dot_event_subscriptions s
+                LEFT JOIN dot_subscription_generations g ON g.subscription_id=s.id
+                JOIN dot_event_outbox o ON o.subscription_id=s.id
+                JOIN messages m ON m.id=o.message_id
+                WHERE s.id=?1 AND s.owner=?2 AND s.url=?3 AND s.active=1
+                  AND (s.expires>?4 OR (s.expires=0 AND ?5))
+                  AND COALESCE(g.generation,0)=?6
+                  AND o.message_id=?7 AND o.event_id=?8 AND o.attempts=?9 AND o.state='pending'
+                  AND m.recipient=?10 AND m.sender=?11 AND m.attempts=0
+                  AND (?12 IS NULL OR m.seq>?12)
+                  AND m.dead_lettered_at_ms IS NULL AND m.acknowledged_at_ms IS NULL)",
+            params![
+                sub.id,
+                sub.stored_owner,
+                sub.url,
+                now,
+                self.allow_nonexpiring,
+                sub.generation,
+                attempt.message_id,
+                attempt.event_id,
+                attempt.attempt,
+                attempt.mailbox,
+                attempt.sender,
+                cutoff
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     /// Apply a response only to the exact persisted generation and attempt.
