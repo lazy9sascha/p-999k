@@ -4,7 +4,7 @@ Everything lives in one private runtime folder (the "home"). Pass it with `--hom
 
 With no `--home`, `init`, `run`, and `health` use the absolute path in `RADIO999K_HOME`. Older installations can still use `PIGEONMQ_HOME`. Without either setting, the commands look for `~/.999k`, then `~/.pigeonmq`, then a `.local` directory in the working directory that contains an existing hub’s queue, configuration, or credentials. A new installation defaults to `~/.999k`. If you have multiple homes, pass the intended absolute path with `--home`.
 
-An existing hub keeps its queue filenames, LaunchAgent labels, and Keychain service. Keep these names when upgrading. The `pigeonmq-cloud-*` files in this guide are the files the hub opens.
+An existing hub keeps its queue filenames, LaunchAgent labels, and Keychain service. Keep these names when upgrading. The files in this guide are the files the hub opens.
 
 ## Commands
 
@@ -116,7 +116,7 @@ metacharacters.
 To use a custom sender, run this command with your paths.
 
 ```sh
-"$RADIO999K_BIN" init --orca --orca-peer muse --home /absolute/path/to/hub-home \
+"$P999K_BIN" init --orca --orca-peer muse --home /absolute/path/to/hub-home \
 	--orca-sender codex-cloud --orca-bearer-file /absolute/path/to/private-bearer-file
 ```
 

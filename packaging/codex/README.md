@@ -29,7 +29,7 @@ Create the explicit preview marker. Do not create the hub directory yourself.
 umask 077
 mkdir "$HOME/.pmq-codex-preview"
 printf '%s\n' pigeonmq-codex-local-preview-v1 > "$HOME/.pmq-codex-preview/enable"
-export CODEX_HOME="$HOME/pmq-test-codex"
+export CODEX_HOME="$HOME/p999k-test-codex"
 codex plugin marketplace add /absolute/path/to/codex-test-catalog
 codex plugin add radio999k-preview@radio999k-local-test
 ```

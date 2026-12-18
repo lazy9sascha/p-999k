@@ -51,21 +51,21 @@ cargo build --locked --release --bin 999k --bin 999k-dot-resolve &&
 mkdir -p "$(dirname "$source_bin")" &&
 mkdir -m 700 "$source_bin" &&
 install -m 700 target/release/999k target/release/999k-dot-resolve "$source_bin/" &&
-export RADIO999K_BIN="$source_bin/999k"
+export P999K_BIN="$source_bin/999k"
 ```
 
 After either install, run the local check:
 
 ```sh
-export RADIO999K_BIN="${RADIO999K_BIN:-$HOME/.local/bin/999k}"
-export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
-"$RADIO999K_BIN" --version
-"$RADIO999K_BIN" demo
+export P999K_BIN="${P999K_BIN:-$HOME/.local/bin/999k}"
+export PATH="$(dirname "$P999K_BIN"):$PATH"
+"$P999K_BIN" --version
+"$P999K_BIN" demo
 ```
 
 `999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
 
-If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
+If you used another install directory, set `P999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
@@ -80,7 +80,7 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
-For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$RADIO999K_BIN" --version` and `"$RADIO999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
+For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 
 ## Local MCP on macOS
 
@@ -100,9 +100,9 @@ For an existing managed home, run the candidate from the installed service’s e
 ```sh
 export CLOUD_HOME="$HOME/.999k-stdio"
 if [ ! -e "$CLOUD_HOME" ] && [ ! -L "$CLOUD_HOME" ]; then
-	"$RADIO999K_BIN" init --home "$CLOUD_HOME" &&
-	"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" &&
-	"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" --apply --stdio-socket
+	"$P999K_BIN" init --home "$CLOUD_HOME" &&
+	"$P999K_BIN" init instinct --home "$CLOUD_HOME" &&
+	"$P999K_BIN" init instinct --home "$CLOUD_HOME" --apply --stdio-socket
 else
 	printf '%s\n' "Choose a new 999K home." >&2
 fi
@@ -203,7 +203,7 @@ Use the smoke script from the tag you installed.
 version=0.3.18
 curl -q --proto '=https' -fLsS -o 999k-smoke.sh \
 	"https://raw.githubusercontent.com/lazy9sascha/p-999k/v$version/scripts/smoke-release.sh" &&
-sh ./999k-smoke.sh --installed "$(dirname "$RADIO999K_BIN")" "$version"
+sh ./999k-smoke.sh --installed "$(dirname "$P999K_BIN")" "$version"
 ```
 
 In a checkout, use [`scripts/smoke-release.sh`](../scripts/smoke-release.sh) instead of downloading it.
@@ -227,9 +227,9 @@ export CLOUD_HOME="$HOME/.999k-instinct"
 mkdir -m 700 "$CLOUD_HOME" &&
 (umask 077; printf '%s\n' '{"instinct":{"mailbox":"instinct","revoked":false}}' \
 	> "$CLOUD_HOME/pigeonmq-cloud-registration.json") &&
-"$RADIO999K_BIN" init --home "$CLOUD_HOME" &&
-"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" --operational &&
-"$RADIO999K_BIN" run --home "$CLOUD_HOME" --local-only
+"$P999K_BIN" init --home "$CLOUD_HOME" &&
+"$P999K_BIN" init instinct --home "$CLOUD_HOME" --operational &&
+"$P999K_BIN" run --home "$CLOUD_HOME" --local-only
 ```
 
 The running hub serves `http://127.0.0.1:54843/instinct/mcp`.
@@ -254,7 +254,7 @@ The service that handles public TLS can read the Bearer token and message bodies
 For **Muse**, prepare the queue, registration, policy, and Keychain token:
 
 ```sh
-"$RADIO999K_BIN" setup-muse --home "$CLOUD_HOME" --peer my-peer
+"$P999K_BIN" setup-muse --home "$CLOUD_HOME" --peer my-peer
 ```
 
 `--peer` is the mailbox allowed to message Muse. Repeat setup to check what is missing without replacing existing policies.
@@ -282,25 +282,25 @@ For a reverse tunnel on your own domain:
 
 ```sh
 RADIO999K_TUNNEL=external RADIO999K_PUBLIC_URL=https://radio.example.com \
-	"$RADIO999K_BIN" run --home "$CLOUD_HOME"
+	"$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For tunnl.gg testing:
 
 ```sh
-RADIO999K_TUNNEL=tunnl "$RADIO999K_BIN" run --home "$CLOUD_HOME"
+RADIO999K_TUNNEL=tunnl "$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For loopback testing only:
 
 ```sh
-"$RADIO999K_BIN" run --home "$CLOUD_HOME" --local-only
+"$P999K_BIN" run --home "$CLOUD_HOME" --local-only
 ```
 
-In another terminal, set the same `CLOUD_HOME` and `RADIO999K_BIN`. Check the local hub:
+In another terminal, set the same `CLOUD_HOME` and `P999K_BIN`. Check the local hub:
 
 ```sh
-"$RADIO999K_BIN" health --home "$CLOUD_HOME"
+"$P999K_BIN" health --home "$CLOUD_HOME"
 ```
 
 `"local_ready":true` means the loopback hub answered. It does not check the tunnel or agent.
@@ -352,13 +352,13 @@ For tunnl.gg, copy a connector prompt after the runner reports `connected`.
 For your own HTTPS origin, [configure the connector manually](tunnels.md#use-your-own-https-origin).
 
 ```sh
-"$RADIO999K_BIN" handoff --home "$CLOUD_HOME" --app muse        # or grok-bot
+"$P999K_BIN" handoff --home "$CLOUD_HOME" --app muse        # or grok-bot
 ```
 
 Paste it into the app's chat if it accepts setup by prompt. Then copy the token **separately** and paste it only into the app's secure credential field:
 
 ```sh
-"$RADIO999K_BIN" handoff --home "$CLOUD_HOME" --app muse --copy-token
+"$P999K_BIN" handoff --home "$CLOUD_HOME" --app muse --copy-token
 ```
 
 Copy something else afterwards to clear the clipboard. If the app has no secure field for a Bearer token, stop: that app can't use this connection yet.
@@ -374,7 +374,7 @@ Grok Bot can't keep a connection open, so the hub can wake it with a webhook (mo
 3. Restart the hub under the same macOS user. Check `$CLOUD_HOME/grok-wake-status.json`. If Keychain access fails, the wake stops and the hub stays online.
 
 ```sh
-"$RADIO999K_BIN" setup-grok-wake --home "$CLOUD_HOME"
+"$P999K_BIN" setup-grok-wake --home "$CLOUD_HOME"
 ```
 
 If both private credential files already exist, add `--from-private-files HOST`. Specify the HTTPS host that you checked. The command does not print the credentials or change the original files. Add `--stage-only` to store the item without selecting it for the notifier.

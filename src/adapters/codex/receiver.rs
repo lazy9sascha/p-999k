@@ -1,5 +1,5 @@
 //! Lease-first Codex receiver. No native owner creation or automatic resubmission.
-//! Any registered Pigeon sender may send; Pigeon registration decides who can send.
+//! Any registered 999K sender may send; 999K registration decides who can send.
 use crate::{
     Delivery, Message,
     adapters::codex::owner::SubmissionScan,

@@ -76,7 +76,7 @@ When you use **Upgrade CLI** in Orca, it restarts the loaded services.
 If installation or a restart fails, click **Upgrade CLI** again. Orca retries an
 interrupted install before it finishes the remaining restarts.
 
-Use `RADIO999K_BIN` to refer to the new executable when following the quickstart.
+Use `P999K_BIN` to refer to the new executable when following the quickstart.
 The Homebrew formula is named `radio999k` and installs commands named `999k`
 and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 

@@ -1,5 +1,5 @@
 /* Bounded foreground bridge. The host injects official Codex app tools and
- * Pigeon queue I/O; this file does not discover private endpoints or credentials.
+ * 999K queue I/O; this file does not discover private endpoints or credentials.
  * An app-tool host is required. It is not a standalone OS daemon. */
 async function runCodexAppWatcher(io, config) {
   const deadline = Date.now() + config.timeoutMs;

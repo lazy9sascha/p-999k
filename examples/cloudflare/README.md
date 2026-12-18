@@ -1,6 +1,6 @@
 # Cloudflare Tunnel for 999K
 
-Create a named, remotely managed tunnel for an HTTPS hostname in a Cloudflare zone you control. Use the existing 999K hub and queue on the same Mac as `cloudflared`. This example uses the reserved hostname `pigeon.example.com`, port `54843`, and only the Muse MCP route. Replace them with the approved hostname, actual hub port, and selected path. For a private OpenAI app, see [Secure MCP Tunnel](../openai-secure-tunnel/README.md).
+Create a named, remotely managed tunnel for an HTTPS hostname in a Cloudflare zone you control. Use the existing 999K hub and queue on the same Mac as `cloudflared`. This example uses the reserved hostname `p999k.example.com`, port `54843`, and only the Muse MCP route. Replace them with the approved hostname, actual hub port, and selected path. For a private OpenAI app, see [Secure MCP Tunnel](../openai-secure-tunnel/README.md).
 
 ## 1. Create the tunnel and start the connector
 
@@ -20,7 +20,7 @@ In your tunnel's **Routes** tab, add a **Published application**. Use these valu
 
 | Setting | Value |
 | --- | --- |
-| Hostname | `pigeon.example.com` |
+| Hostname | `p999k.example.com` |
 | Path | Only `/muse/mcp` (use `^/muse/mcp$` for an exact ingress regex) |
 | Service URL | `http://127.0.0.1:54843` |
 | Additional application settings → HTTP → [HTTP Host Header](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#httphostheader) | `127.0.0.1:54843` |
@@ -44,7 +44,7 @@ For a **new, dedicated tunnel only**, the configuration request body can be:
   "config": {
     "ingress": [
       {
-        "hostname": "pigeon.example.com",
+        "hostname": "p999k.example.com",
         "path": "^/muse/mcp$",
         "service": "http://127.0.0.1:54843",
         "originRequest": {"httpHostHeader": "127.0.0.1:54843"}
@@ -59,7 +59,7 @@ The configuration PUT replaces ingress. Do not apply this example to an existing
 
 ## 3. Select the external origin in 999K
 
-Follow [Switch the runner](../../docs/tunnels.md#switch-the-runner). Select `external` and set `RADIO999K_PUBLIC_URL` to the HTTPS origin, such as `https://pigeon.example.com`.
+Follow [Switch the runner](../../docs/tunnels.md#switch-the-runner). Select `external` and set `RADIO999K_PUBLIC_URL` to the HTTPS origin, such as `https://p999k.example.com`.
 Keep the hub home, queue, port, and profile settings. Keep all tokens outside the 999K env file.
 Run `cloudflared` separately.
 
@@ -67,6 +67,6 @@ Run `cloudflared` separately.
 
 1. Run `999k health --home "$CLOUD_HOME"` to check the local hub and queue. Separately check that Cloudflare sees the intended connector as healthy. A public MCP call tests the full route.
 2. On the approved public path, send a JSON POST without the 999K Bearer. If the route uses Access, authenticate to Access with an approved client first. HTTP `401` with 999K's JSON `{"error":{"code":"unauthorized"}}` shows the request reached the hub's authentication check. A Cloudflare or Access error does not. Check that the route denies other paths.
-3. In the intended MCP client, set the HTTPS endpoint, for example `https://pigeon.example.com/muse/mcp`, and the matching 999K Bearer in its secure field. Send `initialize` with `Accept: application/json, text/event-stream`. Use the returned version in `MCP-Protocol-Version` on later requests. Make a permitted read-only call such as `p-999k_inbox`. This proves access for that client, not Events or reply delivery.
+3. In the intended MCP client, set the HTTPS endpoint, for example `https://p999k.example.com/muse/mcp`, and the matching 999K Bearer in its secure field. Send `initialize` with `Accept: application/json, text/event-stream`. Use the returned version in `MCP-Protocol-Version` on later requests. Make a permitted read-only call such as `p-999k_inbox`. This proves access for that client, not Events or reply delivery.
 
 If a request fails, compare the same authorized request on loopback. The hub requires a fixed-length JSON POST with one Content-Length at the origin, not chunked framing. Do not relax its checks. Restore the previous runner settings and client URL if the new route fails acceptance. See [tunnel troubleshooting](../../docs/troubleshooting.md#through-the-tunnel).

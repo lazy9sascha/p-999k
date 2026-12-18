@@ -42,14 +42,14 @@ If a private manifest remaps the route, use that path. Keep files in owner-only 
   --auth-policy "$DOT_POLICY" --profiles-file "$PROFILES_FILE"
 ```
 
-Use the existing hub if it serves the selected route. Set `PIGEON_PORT` and `MCP_ROUTE` to its loopback port and mailbox path.
+Use the existing hub if it serves the selected route. Set `P999K_PORT` and `MCP_ROUTE` to its loopback port and mailbox path.
 For a new private Codex hub, follow [Codex Cloud operation](../../docs/configuration.md#codex-cloud-operation).
 
-For a conventional home policy with matching Keychain custody, set `RADIO999K_APP` to the export app in the table:
+For a conventional home policy with matching Keychain custody, set `P999K_APP` to the export app in the table:
 
 ```sh
-999k credentials --home "$CLOUD_HOME" --app "$RADIO999K_APP" export \
-  --token-file "$PIGEON_HEADER_FILE" --format authorization-header
+999k credentials --home "$CLOUD_HOME" --app "$P999K_APP" export \
+  --token-file "$P999K_HEADER_FILE" --format authorization-header
 ```
 
 For a custom policy, use a private file with the matching header value: `Bearer`, one space, then the token, without an `Authorization:` prefix. Do not borrow another mailbox's bearer. This credential authenticates to 999K, not to OpenAI.
@@ -58,15 +58,15 @@ For a custom policy, use a private file with the matching header value: `Bearer`
 
 If the approved client already serves the exact route with the right mailbox header, keep it. Do not start a second client for the same tunnel.
 
-In a separate terminal on the hub machine, use the approved `TUNNEL_ID`, private `RUNTIME_KEY_FILE`, mailbox header file, exact `PIGEON_PORT` and `MCP_ROUTE`, and an unused private path for `HEALTH_URL_FILE`. Disabling OAuth discovery for this static-header setup does not disable the hub's Bearer check.
+In a separate terminal on the hub machine, use the approved `TUNNEL_ID`, private `RUNTIME_KEY_FILE`, mailbox header file, exact `P999K_PORT` and `MCP_ROUTE`, and an unused private path for `HEALTH_URL_FILE`. Disabling OAuth discovery for this static-header setup does not disable the hub's Bearer check.
 
 ```sh
 tunnel-client run \
   --control-plane.tunnel-id "$TUNNEL_ID" \
   --control-plane.api-key "file:$RUNTIME_KEY_FILE" \
-  --mcp.server-url "http://127.0.0.1:$PIGEON_PORT$MCP_ROUTE" \
-  --mcp.extra-headers "Authorization: file:$PIGEON_HEADER_FILE" \
-  --mcp.discovery-extra-headers "Authorization: file:$PIGEON_HEADER_FILE" \
+  --mcp.server-url "http://127.0.0.1:$P999K_PORT$MCP_ROUTE" \
+  --mcp.extra-headers "Authorization: file:$P999K_HEADER_FILE" \
+  --mcp.discovery-extra-headers "Authorization: file:$P999K_HEADER_FILE" \
   --mcp.oauth-discovery disabled \
   --health.listen-addr 127.0.0.1:0 --health.url-file "$HEALTH_URL_FILE"
 ```

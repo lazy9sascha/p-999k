@@ -1,7 +1,7 @@
 //! Process-boundary diagnostics. Protocol stdout is never a log sink.
 use tracing_subscriber::{filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
-/// Install JSON stderr diagnostics for Pigeon-owned events only.
+/// Install JSON stderr diagnostics for 999K-owned events only.
 /// Library callers and protocol-only helper processes do not initialize this.
 pub fn init() {
     let _ = subscriber(std::io::stderr).try_init();
