@@ -96,8 +96,7 @@ struct ExactTargets<'a> {
     dns_id: &'a str,
     tunnel_path: String,
     dns_path: String,
-    tunnel_name: String,
-    dns_marker: String,
+    installation_id: Uuid,
     dns_target: String,
     hostname: &'a str,
 }
@@ -317,8 +316,7 @@ impl CloudflareProvisioner {
             dns_id,
             tunnel_path: format!("accounts/{}/cfd_tunnel/{tunnel_id}", self.account_id),
             dns_path: format!("zones/{}/dns_records/{dns_id}", self.zone_id),
-            tunnel_name: format!("pigeonmq-{}", saved.installation_id),
-            dns_marker: format!("pigeonmq installation {}", saved.installation_id),
+            installation_id: saved.installation_id,
             dns_target: format!("{tunnel_id}.cfargotunnel.com"),
             hostname: saved.hostname,
         })
@@ -345,8 +343,12 @@ impl CloudflareProvisioner {
         else {
             return Ok(None);
         };
+        // The saved ID, tenant and config source must match, and the name must be exactly
+        // one of this installation's two forms. A tunnel keeps the name it was created with.
         if tunnel.identity.id != targets.tunnel_id
-            || !self.owned_tunnel(&tunnel.identity, &targets.tunnel_name)
+            || !ResourceNames::BOTH.into_iter().any(|names| {
+                self.owned_tunnel(&tunnel.identity, &names.tunnel(targets.installation_id))
+            })
         {
             return Err(ProvisionError::Conflict);
         }
@@ -363,7 +365,13 @@ impl CloudflareProvisioner {
             return Ok(false);
         };
         if dns.id != targets.dns_id
-            || !dns.matches(targets.hostname, &targets.dns_target, &targets.dns_marker)
+            || !ResourceNames::BOTH.into_iter().any(|names| {
+                dns.matches(
+                    targets.hostname,
+                    &targets.dns_target,
+                    &names.marker(targets.installation_id),
+                )
+            })
         {
             return Err(ProvisionError::Conflict);
         }

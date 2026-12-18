@@ -114,10 +114,11 @@ fn load(path: &Path) -> Result<Option<Enrollment>, String> {
         .map(|value| UnixOrigin::parse(value).ok_or("invalid hosted Unix origin intent"))
         .transpose()?;
     if let Some(descriptor) = &saved.unix_descriptor {
-        descriptor.validate(
-            unix.as_ref().ok_or("missing hosted Unix origin intent")?,
-            &[],
-        )?;
+        // The descriptor's kind names its layout, which 0.3.18 saved as unix_v1.
+        let origin = descriptor.origin()?;
+        if unix.as_ref().map(UnixOrigin::nonce) != Some(origin.nonce()) {
+            return Err("missing hosted Unix origin intent".into());
+        }
     }
     Ok(Some(saved))
 }
@@ -289,7 +290,11 @@ fn enroll(
         .selected_mcp_path
         .clone()
         .or_else(|| selected_mcp_path.map(str::to_owned));
-    let unix = saved.unix_nonce.as_deref().and_then(UnixOrigin::parse);
+    // A saved descriptor proves the layout. Otherwise ask for the current one.
+    let unix = match saved.unix_descriptor.as_ref() {
+        Some(descriptor) => descriptor.origin().ok(),
+        None => saved.unix_nonce.as_deref().and_then(UnixOrigin::parse),
+    };
 
     // Retry the same begin even if the last call reached the server but lost its response.
     let procedure = (|| -> Result<String, String> {
@@ -721,11 +726,26 @@ pub(crate) fn saved_route_provider(home: &Path, route: &str) -> Result<Option<Ur
     https_origin(&saved.origin).map(Some)
 }
 
+const REGISTRATION_URL_VARIABLES: [&str; 3] = [
+    "P999K_REGISTRATION_URL",
+    "RADIO999K_REGISTRATION_URL",
+    "PIGEONMQ_REGISTRATION_URL",
+];
+
 fn registration_origin() -> Result<Url, String> {
-    let configured = std::env::var_os("RADIO999K_REGISTRATION_URL")
-        .or_else(|| std::env::var_os("PIGEONMQ_REGISTRATION_URL"))
-        .or_else(|| (!RELEASE_ORIGIN.is_empty()).then(|| RELEASE_ORIGIN.into()))
-        .ok_or("This build has no hosted registration provider. Use an operator-configured build or set RADIO999K_REGISTRATION_URL to your operator’s HTTPS origin.")?
+    registration_origin_from(|name| std::env::var_os(name), RELEASE_ORIGIN)
+}
+
+/// The first variable that is set decides. An invalid value is an error, never a reason to try the next name.
+fn registration_origin_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    compiled: &str,
+) -> Result<Url, String> {
+    let configured = REGISTRATION_URL_VARIABLES
+        .iter()
+        .find_map(|name| var(name))
+        .or_else(|| (!compiled.is_empty()).then(|| compiled.into()))
+        .ok_or("This build has no hosted registration provider. Use an operator-configured build or set P999K_REGISTRATION_URL to your operator’s HTTPS origin.")?
         .into_string()
         .map_err(|_| "registration origin must be an HTTPS origin")?;
     https_origin(&configured)
@@ -856,7 +876,7 @@ pub(crate) fn stage_unix_fixture(home: &Path, id: Uuid, port: u16, paths: &[&str
     saved.unix_nonce = Some(nonce.nonce().to_owned());
     saved.unix_descriptor = Some(
         serde_json::from_value(serde_json::json!({
-            "kind":"unix_v1", "nonce":nonce.nonce(), "hub_port":port, "mcp_paths":paths
+            "kind":"unix_v2", "nonce":nonce.nonce(), "hub_port":port, "mcp_paths":paths
         }))
         .unwrap(),
     );
@@ -890,6 +910,62 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         home
+    }
+
+    fn origin_with(set: &[(&str, &str)], compiled: &str) -> Result<Url, String> {
+        registration_origin_from(
+            |name| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).into())
+            },
+            compiled,
+        )
+    }
+
+    #[test]
+    fn the_registration_origin_is_read_in_a_fixed_order_and_the_first_set_name_decides() {
+        let new = ("P999K_REGISTRATION_URL", "https://new.example.test");
+        let radio = ("RADIO999K_REGISTRATION_URL", "https://radio.example.test");
+        let old = ("PIGEONMQ_REGISTRATION_URL", "https://old.example.test");
+        let compiled = "https://compiled.example.test";
+        let host = |url: Result<Url, String>| url.unwrap().host_str().unwrap().to_owned();
+        assert_eq!(
+            host(origin_with(&[old, radio, new], compiled)),
+            "new.example.test"
+        );
+        assert_eq!(
+            host(origin_with(&[old, radio], compiled)),
+            "radio.example.test"
+        );
+        assert_eq!(host(origin_with(&[old], compiled)), "old.example.test");
+        assert_eq!(host(origin_with(&[], compiled)), "compiled.example.test");
+        let error = origin_with(&[], "").unwrap_err();
+        assert!(error.contains("P999K_REGISTRATION_URL"), "{error}");
+    }
+
+    #[test]
+    fn an_invalid_first_value_is_an_error_and_never_falls_through() {
+        let good = [
+            ("RADIO999K_REGISTRATION_URL", "https://radio.example.test"),
+            ("PIGEONMQ_REGISTRATION_URL", "https://old.example.test"),
+        ];
+        for bad in [
+            "http://plain.example.test",
+            "not a url",
+            "https://a.example.test/path?x=1",
+            "",
+        ] {
+            let mut set = vec![("P999K_REGISTRATION_URL", bad)];
+            set.extend(good);
+            assert!(
+                origin_with(&set, "https://compiled.example.test").is_err(),
+                "{bad:?} must not fall through to a later name"
+            );
+        }
+        let mut set = vec![("RADIO999K_REGISTRATION_URL", "http://plain.example.test")];
+        set.push(good[1]);
+        assert!(origin_with(&set, "https://compiled.example.test").is_err());
     }
 
     const ORIGIN: &str = "https://init.example.test";
@@ -1076,6 +1152,7 @@ pub(crate) mod tests {
         listener.set_nonblocking(true).unwrap();
         let server = thread::spawn(move || {
             let mut responses = VecDeque::from(responses);
+            let mut retry_as_unix_v1 = false;
             let deadline = Instant::now() + Duration::from_secs(12);
             while let Some((expected, response)) = responses.pop_front() {
                 let mut stream = loop {
@@ -1108,13 +1185,25 @@ pub(crate) mod tests {
                 }
                 if request.ends_with("/finish-unix HTTP/1.1") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
-                    let mut expected = json!({"kind":"unix_v1", "nonce":saved.unix_nonce});
+                    // An installation saved by 0.3.18 keeps asking in the layout it has.
+                    // After a rejection the client retries once in the older layout.
+                    let kind = saved.unix_descriptor.as_ref().map_or(
+                        if retry_as_unix_v1 {
+                            "unix_v1"
+                        } else {
+                            "unix_v2"
+                        },
+                        |descriptor| descriptor.origin().unwrap().kind(),
+                    );
+                    retry_as_unix_v1 = false;
+                    let mut expected = json!({"kind":kind, "nonce":saved.unix_nonce});
                     if let Some(routes) = &routes {
                         expected["routes"] = json!(routes);
                     }
                     assert_eq!(body, expected);
                 }
                 if let Some((status, value)) = response {
+                    retry_as_unix_v1 = status == 400 && request.ends_with("/finish-unix HTTP/1.1");
                     let body = value.to_string();
                     write!(stream, "HTTP/1.1 {status} fixture\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}", body.len()).unwrap();
                     stream.flush().unwrap();
@@ -1187,7 +1276,7 @@ pub(crate) mod tests {
         let provider = |nonce: &str, route: &str| {
             json!({
                 "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
-                "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":[route]}
+                "origin":{"kind":"unix_v2","nonce":nonce,"hub_port":54843,"mcp_paths":[route]}
             })
         };
         let mut reissued = begin(ORIGIN, ID, None);
@@ -1249,6 +1338,165 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_installation_saved_by_0_3_18_keeps_unix_v1_and_its_pmq_directory() {
+        let home = temp_home();
+        let path = home.path().join(FILE);
+        let origin = https_origin(ORIGIN).unwrap();
+        let nonce = hosted_origin_local::new_origin().unwrap();
+        // This is the state 0.3.18 wrote. It names no layout except the descriptor's kind.
+        let mut saved = new_enrollment(&origin);
+        saved.binding = Some(Binding {
+            installation_id: ID.into(),
+            public_url: PUBLIC.into(),
+            expires_at: "2020-01-01T00:15:00Z".into(),
+        });
+        saved.unix_nonce = Some(nonce.nonce().into());
+        saved.unix_descriptor = Some(
+            serde_json::from_value(json!({
+                "kind":"unix_v1", "nonce":nonce.nonce(), "hub_port":54843, "mcp_paths":["/muse/mcp"]
+            }))
+            .unwrap(),
+        );
+        save(&path, &saved).unwrap();
+        crate::hosted_connector::stage_with_notify(home.path(), PUBLIC, ID, "fixture-token", None)
+            .unwrap();
+        let (_, descriptor, _) = staged_unix(home.path()).unwrap().unwrap();
+        assert_eq!(
+            descriptor.origin().unwrap().socket_path(),
+            format!("/private/tmp/pmq-{}/hub.sock", nonce.nonce())
+        );
+
+        // A resumed request names unix_v1 and the reply must stay in that layout.
+        let finish =
+            "POST /v1/enrollments/11111111-1111-4111-8111-111111111111/finish-unix HTTP/1.1";
+        let reply = |kind: &str| {
+            json!({
+                "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
+                "origin":{"kind":kind,"nonce":nonce.nonce(),"hub_port":54843,"mcp_paths":["/muse/mcp"]}
+            })
+        };
+        let run = |api: &str| {
+            enroll(
+                home.path(),
+                &origin,
+                api,
+                Duration::ZERO,
+                Duration::ZERO,
+                OriginIntent::UnixV1,
+                None,
+                |_| panic!("unexpected opener"),
+                |_, _, _, _| Ok(()),
+            )
+        };
+        let (api, server) = operator_with_intent(
+            home.path(),
+            vec![
+                (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"ready","public_url":PUBLIC}))),
+                ),
+                (finish, Some((200, reply("unix_v1")))),
+                (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"ready","public_url":PUBLIC}))),
+                ),
+                // A registrar must not move the saved installation to another directory.
+                (finish, Some((200, reply("unix_v2")))),
+            ],
+            true,
+        );
+        assert_eq!(run(&api).unwrap(), PUBLIC);
+        assert!(run(&api).is_err());
+        server.join().unwrap();
+        let stored = load(&path).unwrap().unwrap();
+        assert_eq!(
+            stored.unix_descriptor.unwrap().origin().unwrap().kind(),
+            "unix_v1"
+        );
+    }
+
+    #[test]
+    fn a_new_enrollment_that_a_pre_rename_registrar_rejects_falls_back_and_saves_unix_v1() {
+        let home = temp_home();
+        let path = home.path().join(FILE);
+        let origin = https_origin(ORIGIN).unwrap();
+        let run = |api: &str| {
+            enroll(
+                home.path(),
+                &origin,
+                api,
+                Duration::ZERO,
+                Duration::ZERO,
+                OriginIntent::UnixV1,
+                None,
+                |_| panic!("unexpected opener"),
+                |_, _, _, _| Ok(()),
+            )
+        };
+        // Drop the first Begin reply so the journal and its nonce exist.
+        let (dropped, server) = operator_with_intent(home.path(), vec![(BEGIN, None)], true);
+        assert!(run(&dropped).is_err());
+        server.join().unwrap();
+        let saved = load(&path).unwrap().unwrap();
+        let nonce = saved.unix_nonce.clone().unwrap();
+        assert!(saved.unix_descriptor.is_none());
+
+        let finish =
+            "POST /v1/enrollments/11111111-1111-4111-8111-111111111111/finish-unix HTTP/1.1";
+        // The harness asserts that the first finish names unix_v2 and the retry unix_v1.
+        let (api, server) = operator_with_intent(
+            home.path(),
+            vec![
+                (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"approved","public_url":PUBLIC}))),
+                ),
+                (finish, Some((400, json!({"error":"invalid_request"})))),
+                (
+                    finish,
+                    Some((
+                        200,
+                        json!({
+                            "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
+                            "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":["/muse/mcp"]}
+                        }),
+                    )),
+                ),
+                // A later call keeps asking in the saved layout and never tries unix_v2 again.
+                (BEGIN, Some((200, begin(ORIGIN, ID, None)))),
+                (
+                    STATUS,
+                    Some((200, json!({"state":"ready","public_url":PUBLIC}))),
+                ),
+                (
+                    finish,
+                    Some((
+                        200,
+                        json!({
+                            "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
+                            "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":["/muse/mcp"]}
+                        }),
+                    )),
+                ),
+            ],
+            true,
+        );
+        assert_eq!(run(&api).unwrap(), PUBLIC);
+        let stored = load(&path).unwrap().unwrap();
+        let origin_after = stored.unix_descriptor.as_ref().unwrap().origin().unwrap();
+        assert_eq!(origin_after.kind(), "unix_v1");
+        assert_eq!(
+            origin_after.socket_path(),
+            format!("/private/tmp/pmq-{nonce}/hub.sock")
+        );
+        assert_eq!(run(&api).unwrap(), PUBLIC);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn selected_enrollment_never_finalizes_a_wider_provider_scope() {
         check_fixed_route("/muse/mcp");
         check_fixed_route("/dot/mcp");
@@ -1299,7 +1547,7 @@ pub(crate) mod tests {
                         200,
                         json!({
                             "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
-                            "origin":{"kind":"unix_v1","nonce":nonce,"hub_port":54843,"mcp_paths":paths},
+                            "origin":{"kind":"unix_v2","nonce":nonce,"hub_port":54843,"mcp_paths":paths},
                             "dot_oauth":binding
                         }),
                     )),
@@ -1346,7 +1594,7 @@ pub(crate) mod tests {
                     200,
                     json!({
                         "state":"ready", "public_url":PUBLIC, "connector_token":"fixture-token",
-                        "origin":{"kind":"unix_v1","nonce":nonce.nonce(),"hub_port":54843,"mcp_paths":paths}
+                        "origin":{"kind":"unix_v2","nonce":nonce.nonce(),"hub_port":54843,"mcp_paths":paths}
                     }),
                 )),
             ),
@@ -1613,7 +1861,7 @@ pub(crate) mod tests {
             })).unwrap());
             saved.unix_nonce = Some(nonce.nonce().to_owned());
             saved.unix_descriptor = Some(serde_json::from_value(json!({
-                "kind": "unix_v1", "nonce": nonce.nonce(), "hub_port": 54843, "mcp_paths": [cue, muse]
+                "kind": "unix_v2", "nonce": nonce.nonce(), "hub_port": 54843, "mcp_paths": [cue, muse]
             })).unwrap());
             saved.requested_routes = Some(vec![cue.into(), muse.into(), "/instinct/mcp".into()]);
             save(&path, &saved).unwrap();
@@ -1711,7 +1959,7 @@ pub(crate) mod tests {
             })).unwrap());
             saved.unix_nonce = Some(nonce.nonce().to_owned());
             saved.unix_descriptor = Some(serde_json::from_value(json!({
-                "kind":"unix_v1", "nonce":nonce.nonce(), "hub_port":54843, "mcp_paths":old_active
+                "kind":"unix_v2", "nonce":nonce.nonce(), "hub_port":54843, "mcp_paths":old_active
             })).unwrap());
             saved.requested_routes =
                 Some(old_requested.iter().copied().map(String::from).collect());

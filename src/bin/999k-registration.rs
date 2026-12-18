@@ -686,7 +686,7 @@ impl Operator {
         }
         if let Some(unix) = unix {
             response["origin"] = json!({
-                "kind": "unix_v1", "nonce": unix.nonce(),
+                "kind": unix.kind(), "nonce": unix.nonce(),
                 "hub_port": port, "mcp_paths": paths,
             });
         }
@@ -1302,9 +1302,252 @@ mod tests {
             otp.headers()[header::SET_COOKIE]
                 .to_str()
                 .unwrap()
-                .starts_with("__Host-pigeonmq-registration=")
+                .starts_with("__Host-p-999k-registration=")
         );
         upstream.await.unwrap();
+    }
+
+    fn mailed_code(mail: &str) -> String {
+        mail.split_once("verification code is ")
+            .unwrap()
+            .1
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn browser_post(path: String, cookies: &[String], body: String) -> Request<Full<Bytes>> {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, "init.example.com")
+            .header(header::ORIGIN, "https://init.example.com")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        for cookie in cookies {
+            req = req.header(header::COOKIE, cookie);
+        }
+        req.body(Full::new(Bytes::from(body))).unwrap()
+    }
+
+    fn set_cookies(response: &RegistrationResponse) -> Vec<String> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    const NEW_COOKIE: &str = "__Host-p-999k-registration";
+    const OLD_COOKIE: &str = "__Host-pigeonmq-registration";
+
+    fn cleared() -> Vec<String> {
+        [NEW_COOKIE, OLD_COOKIE]
+            .map(|name| format!("{name}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"))
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn an_attempt_begun_before_the_upgrade_finishes_on_the_new_server() {
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha2::{Digest, Sha256};
+        let (home, mut operator) = fixture();
+        let upstream = smtp_fixture(&mut operator, SmtpReply::Accept).await;
+        let proof = URL_SAFE_NO_PAD.encode([5; 32]);
+        let request = Uuid::new_v4();
+        let begin = || {
+            call(
+                &operator,
+                Method::POST,
+                "/v1/enrollments",
+                &proof,
+                Some(json!({"request_id":request.to_string(),"user_code":"A1B2C3D4"})),
+            )
+        };
+        let (status, first) = begin().await;
+        assert_eq!(status, StatusCode::OK);
+        let id: Uuid = first["installation_id"].as_str().unwrap().parse().unwrap();
+
+        // The old server stored a 32-byte generation and computed the old link context.
+        let generation = [9u8; 32];
+        rusqlite::Connection::open(home.path().join("enrollments.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE enrollments SET code_digest = ?2 WHERE id = ?1",
+                rusqlite::params![id.to_string(), generation.as_slice()],
+            )
+            .unwrap();
+        let (_, reopened) = begin().await;
+        let link = Url::parse(reopened["login_url"].as_str().unwrap()).unwrap();
+        let handoff = link.fragment().unwrap().to_owned();
+        let digest = Sha256::digest([5u8; 32]);
+        let mut mac = Hmac::<Sha256>::new_from_slice(&digest).unwrap();
+        mac.update(b"pigeonmq/install-browser-handoff/v1");
+        mac.update(id.as_bytes());
+        mac.update(&generation);
+        assert_eq!(handoff, URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()));
+
+        // The new server accepts that link and issues only the new cookie.
+        let otp_page = operator
+            .dispatch(browser_post(
+                format!("/register/{id}"),
+                &[],
+                format!("handoff={handoff}&email=invited%40example.test"),
+            ))
+            .await
+            .unwrap();
+        let cookies = set_cookies(&otp_page);
+        assert_eq!(cookies.len(), 2);
+        let attempt = cookies[0]
+            .strip_prefix("__Host-p-999k-registration=")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            cookies[0],
+            format!(
+                "{NEW_COOKIE}={attempt}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Strict"
+            )
+        );
+        assert_eq!(
+            cookies[1],
+            format!("{OLD_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+        );
+        let code = mailed_code(&upstream.await.unwrap());
+
+        // The browser still holds the cookie that the old server set for this attempt.
+        let verify = |cookies: &[String]| {
+            browser_post(
+                format!("/register/{id}/verify"),
+                cookies,
+                format!("otp={code}"),
+            )
+        };
+        let old = format!("{OLD_COOKIE}={attempt}");
+        let new = format!("{NEW_COOKIE}={attempt}");
+        // Both names in one request, in one header or two, never pass.
+        for both in [
+            vec![format!("{old}; {new}")],
+            vec![old.clone(), new.clone()],
+            vec![format!("{new}; {new}")],
+        ] {
+            assert!(matches!(
+                operator.dispatch(verify(&both)).await,
+                Err(HttpError::InvalidRequest)
+            ));
+        }
+        let now = epoch_seconds().unwrap();
+        assert_eq!(
+            operator
+                .record(|reg| reg.get(id, &proof, now))
+                .unwrap()
+                .state,
+            EnrollmentState::Pending
+        );
+        let done = operator
+            .dispatch(verify(std::slice::from_ref(&old)))
+            .await
+            .unwrap();
+        assert_eq!(done.status(), StatusCode::OK);
+        assert_eq!(set_cookies(&done), cleared());
+        assert_eq!(
+            operator
+                .record(|reg| reg.get(id, &proof, now))
+                .unwrap()
+                .state,
+            EnrollmentState::Approved
+        );
+        // The code is spent for either name.
+        for cookie in [old, new] {
+            assert!(matches!(
+                operator.dispatch(verify(&[cookie])).await,
+                Err(HttpError::RegistrationNotFound)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_attempt_refuses_missing_foreign_and_expired_cookies() {
+        let (home, mut operator) = fixture();
+        let upstream = smtp_fixture(&mut operator, SmtpReply::Accept).await;
+        let proof = URL_SAFE_NO_PAD.encode([6; 32]);
+        let now = epoch_seconds().unwrap();
+        let id = operator
+            .record(|reg| reg.begin(Uuid::new_v4(), &proof, "A1B2C3D4", now))
+            .unwrap()
+            .id;
+        let handoff = operator
+            .record(|reg| reg.handoff_url_secret(id, &proof, now))
+            .unwrap()
+            .unwrap();
+        let otp_page = operator
+            .dispatch(browser_post(
+                format!("/register/{id}"),
+                &[],
+                format!("handoff={handoff}&email=invited%40example.test"),
+            ))
+            .await
+            .unwrap();
+        let attempt = set_cookies(&otp_page)[0]
+            .split_once('=')
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let code = mailed_code(&upstream.await.unwrap());
+        let verify = |cookies: &[String], code: &str| {
+            browser_post(
+                format!("/register/{id}/verify"),
+                cookies,
+                format!("otp={code}"),
+            )
+        };
+        // No cookie, look-alike names and another attempt's value are refused.
+        for cookies in [
+            vec![],
+            vec![format!("{NEW_COOKIE}x={attempt}")],
+            vec![format!("{OLD_COOKIE}x={attempt}")],
+            vec![format!("__Host-p-999k-registrations={attempt}")],
+            vec![format!("__host-p-999k-registration={attempt}")],
+            vec![format!("p-999k-registration={attempt}")],
+            vec![format!("{NEW_COOKIE}={}", Uuid::new_v4())],
+            vec![format!("{OLD_COOKIE}={}", Uuid::new_v4())],
+        ] {
+            let result = operator.dispatch(verify(&cookies, &code)).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(HttpError::InvalidRequest | HttpError::RegistrationNotFound)
+                ),
+                "{cookies:?}"
+            );
+        }
+        // An attempt past its expiry is refused for either name. The code has no second use.
+        let db = home.path().join("enrollments.sqlite3");
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute("UPDATE browser_attempts SET expires_at = ?1", [now - 1])
+            .unwrap();
+        for name in [NEW_COOKIE, OLD_COOKIE] {
+            assert!(matches!(
+                operator
+                    .dispatch(verify(&[format!("{name}={attempt}")], &code))
+                    .await,
+                Err(HttpError::RegistrationExpired)
+            ));
+        }
+        assert_eq!(
+            operator
+                .record(|reg| reg.get(id, &proof, now))
+                .unwrap()
+                .state,
+            EnrollmentState::Pending
+        );
     }
 
     #[tokio::test]
@@ -1444,6 +1687,7 @@ mod tests {
         let response = operator
             .dispatch(submit(
                 b.id,
+                // A cookie from an attempt that the old server began is still accepted.
                 format!("__Host-pigeonmq-registration={}", second.id),
                 &format!("otp={}", second.code),
             ))

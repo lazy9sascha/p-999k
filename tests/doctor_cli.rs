@@ -302,7 +302,7 @@ fn recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures() {
     let mut staged = enrollment;
     staged["unix_nonce"] = json!(nonce);
     staged["unix_descriptor"] =
-        json!({"kind":"unix_v1","nonce":nonce,"hub_port":port,"mcp_paths":[]});
+        json!({"kind":"unix_v2","nonce":nonce,"hub_port":port,"mcp_paths":[]});
     staged["binding"] =
         json!({"installation_id":id,"public_url":ORIGIN,"expires_at":"2099-01-01T00:00:00Z"});
     let token = home.join("hosted-connector.token");

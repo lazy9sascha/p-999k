@@ -61,6 +61,13 @@ installations) and revoke addresses when needed, while optionally emailing the
 operator the time of each installation's first address issue.
 It uses a keyed email digest to limit each verified address to one hosted
 reservation and checks available capacity before it approves the reservation.
+New hosted addresses use `p-999k` names for the tunnel, the DNS record and the
+Unix socket directory (`unix_v2`). An address reserved earlier keeps the names it
+has, and nothing is renamed in Cloudflare. The registrar and the client read
+both forms. Revoke and idle reclaim work for either form. A tunnel or record
+that only looks similar is refused, and no second resource is created to resolve
+it. An older registrar rejects `unix_v2`, so the client asks once more with
+`unix_v1` and keeps the old directory.
 You can route peers through [your own HTTPS domain](orca.md#use-your-own-https-domain)
 using the same hub and queue.
 

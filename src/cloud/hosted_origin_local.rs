@@ -442,9 +442,68 @@ mod tests {
     fn nonce_path_fits_darwin_without_username_or_hub_home() {
         let origin = new_origin().unwrap();
         let path = origin.socket_path();
-        assert!(path.starts_with("/private/tmp/pmq-"));
+        assert!(path.starts_with("/private/tmp/p999k-"));
         assert!(path.ends_with("/hub.sock"));
         assert!(path.len() <= MAC_SOCKET_MAX);
+        let legacy = origin.legacy().socket_path();
+        assert!(legacy.starts_with("/private/tmp/pmq-"));
+        assert!(legacy.len() <= MAC_SOCKET_MAX);
         let _api_checked_without_touching_system_path = bind_system;
+    }
+
+    #[tokio::test]
+    async fn a_saved_unix_v1_descriptor_keeps_the_pmq_directory_and_unix_v2_uses_the_new_one() {
+        use crate::hosted_registration::OriginDescriptor;
+        let root = fixture();
+        let id = uuid::Uuid::new_v4();
+        let nonce = new_origin().unwrap().nonce().to_owned();
+        let descriptor = |kind: &str| -> OriginDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "kind": kind, "nonce": nonce, "hub_port": 54843, "mcp_paths": ["/dot/mcp"]
+            }))
+            .unwrap()
+        };
+        for (kind, prefix) in [("unix_v1", "pmq-"), ("unix_v2", "p999k-")] {
+            let origin = descriptor(kind).origin().unwrap();
+            // Remote ingress and local custody name the same path.
+            assert_eq!(
+                origin.socket_path(),
+                format!("/private/tmp/{prefix}{nonce}/hub.sock")
+            );
+            let holder = bind_in(root.path(), &origin, id).unwrap();
+            let socket = root
+                .path()
+                .join(format!("{prefix}{nonce}"))
+                .join("hub.sock");
+            assert_eq!(
+                holder.listener.local_addr().unwrap().as_pathname(),
+                Some(socket.as_path())
+            );
+            assert_eq!(diagnose_in(root.path(), &origin, id).await, "ready");
+            drop(holder);
+            fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+        }
+        // An unknown kind never selects a directory.
+        assert!(descriptor("unix_v3").origin().is_err());
+    }
+
+    #[test]
+    fn a_pmq_directory_is_not_taken_over_by_the_new_layout() {
+        let root = fixture();
+        let id = uuid::Uuid::new_v4();
+        let origin = new_origin().unwrap();
+        let legacy = origin.legacy();
+        let holder = bind_in(root.path(), &legacy, id).unwrap();
+        // The same nonce in the new layout is a different, empty location.
+        let other = uuid::Uuid::new_v4();
+        let current = bind_in(root.path(), &origin, other).unwrap();
+        assert_ne!(
+            holder.listener.local_addr().unwrap().as_pathname(),
+            current.listener.local_addr().unwrap().as_pathname()
+        );
+        drop(current);
+        drop(holder);
+        // Another installation still cannot claim the saved pmq- directory.
+        assert!(bind_in(root.path(), &legacy, uuid::Uuid::new_v4()).is_err());
     }
 }
