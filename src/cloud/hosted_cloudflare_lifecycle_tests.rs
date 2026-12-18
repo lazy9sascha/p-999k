@@ -113,8 +113,9 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
     let (home, operator) = crate::tests::fixture();
-    let now = 1_800_000_000;
     let day = 24 * 60 * 60;
+    // Saving resources checks the real clock, so the 30-day-old approvals must not be expired yet.
+    let now = crate::epoch_seconds().unwrap() + 31 * day;
     let proof = URL_SAFE_NO_PAD.encode([7; 32]);
     let issue = |at| {
         let id = operator
