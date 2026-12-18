@@ -463,6 +463,8 @@ pub(crate) const SLUGS: [&str; 6] = [
 /// Move items between service names without access to their secrets.
 pub(crate) trait ItemNames {
     fn exists(&self, item: &Item) -> io::Result<bool>;
+    /// The Keychain is unlocked and lets this program use the item. macOS can ask the person.
+    fn readable(&self, item: &Item) -> io::Result<bool>;
     fn change_service(&self, from: &Item, to: &Item) -> io::Result<()>;
 }
 
@@ -472,6 +474,9 @@ pub(crate) struct SystemItems;
 impl ItemNames for SystemItems {
     fn exists(&self, item: &Item) -> io::Result<bool> {
         keychain::exists(item)
+    }
+    fn readable(&self, item: &Item) -> io::Result<bool> {
+        Ok(keychain::readable(item))
     }
     fn change_service(&self, from: &Item, to: &Item) -> io::Result<()> {
         keychain::change_service(from, to)
@@ -483,9 +488,21 @@ impl ItemNames for SystemItems {
     fn exists(&self, _: &Item) -> io::Result<bool> {
         Ok(false)
     }
+    fn readable(&self, _: &Item) -> io::Result<bool> {
+        Ok(false)
+    }
     fn change_service(&self, _: &Item, _: &Item) -> io::Result<()> {
         Err(io::Error::other("Keychain items require macOS"))
     }
+}
+
+/// Until the result is dropped, a Keychain call of this process fails where macOS would
+/// otherwise ask the person.
+pub(crate) fn without_prompts() -> io::Result<impl Sized> {
+    #[cfg(target_os = "macos")]
+    return keychain::without_prompts();
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
 }
 
 pub(crate) fn run_credentials(options: &CredentialOptions) -> io::Result<()> {

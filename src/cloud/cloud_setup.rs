@@ -177,13 +177,7 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
                 &serde_json::to_vec_pretty(&entries)?,
             )?;
         }
-        create_settings(
-            &policy,
-            &json!({
-                "principal": old_names::DOT_PRINCIPAL, "mailbox": "dot", "registration": registration,
-                "token_sha256": "keychain", "enabled": true
-            }),
-        )?;
+        create_settings(&policy, &dot_policy(home, &registration))?;
     }
 
     cloud_credentials::provision(&policy, App::Dot)?;
@@ -192,6 +186,14 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
     let bearer =
         std::str::from_utf8(&bearer).map_err(|_| io::Error::other("Invalid Cloud bearer"))?;
     probe_dot(queue, policy, bearer)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn dot_policy(home: &Path, registration: &Path) -> Value {
+    json!({
+        "principal": old_names::dot_principal(home), "mailbox": "dot", "registration": registration,
+        "token_sha256": "keychain", "enabled": true
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]

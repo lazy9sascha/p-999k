@@ -1609,7 +1609,7 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
             if digest(&mut open_private(&temporary)?)? != expected {
                 return Err(error("Codex preview binary changed during installation"));
             }
-            crate::lifecycle_service::publish_new(&temporary, &durable)?;
+            private_file::publish_new(&temporary, &durable)?;
             Ok(())
         })();
         // Only remove this attempt's unique staging file.

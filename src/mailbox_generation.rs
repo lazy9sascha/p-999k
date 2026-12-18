@@ -47,7 +47,7 @@ pub(crate) fn schema(version: i64) -> String {
 }
 
 /// Rename the catalog in the live file, in one transaction. Rows and the file identity stay.
-/// Repeating a finished conversion is a no-op.
+/// Repeating a finished conversion changes no row and no name.
 pub fn convert(path: &Path, target: i64) -> Result<()> {
     let mut connection = Connection::open_with_flags(
         path,
@@ -71,8 +71,9 @@ pub fn convert(path: &Path, target: i64) -> Result<()> {
                 indexes(to)
             ))?;
         }
-        tx.pragma_update(None, "user_version", target)?;
     }
+    // Write even without a change. SQLite then removes a journal that a crash left here.
+    tx.pragma_update(None, "user_version", target)?;
     tx.commit()?;
     Ok(())
 }

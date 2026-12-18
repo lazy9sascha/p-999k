@@ -1,6 +1,6 @@
 #[cfg(target_os = "macos")]
 // Use the safe Security.framework wrapper for Keychain access and randomness.
-use security_framework::os::macos::keychain::SecKeychain;
+use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
 use security_framework::os::macos::passwords::find_generic_password;
 use security_framework::random::SecRandom;
 const ITEM_NOT_FOUND: i32 = -25300;
@@ -116,6 +116,16 @@ pub(super) fn exists(item: &Item) -> io::Result<bool> {
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(false),
         Err(error) => Err(keychain_error(error)),
     }
+}
+
+/// Try to read an item and drop its value. A locked Keychain, an item that does not trust this
+/// program, and a question that the person declines all give the same answer.
+pub(super) fn readable(item: &Item) -> bool {
+    find_generic_password(None, item.service, &item.account).is_ok()
+}
+
+pub(super) fn without_prompts() -> io::Result<KeychainUserInteractionLock> {
+    SecKeychain::disable_user_interaction().map_err(keychain_error)
 }
 
 /// Change only the service name of an item. The secret is not read or written, and the

@@ -10,7 +10,7 @@ use crate::{
 use p_999k::{
     mailbox_generation as generation,
     old_names::{self, HOSTED_LABEL, HUB_LABEL, LIFECYCLE, MIGRATION, OLD_LIFECYCLE, QUEUE},
-    private_file::{open_private_file, replace_private},
+    private_file::{exchange, is_unpublished, open_private_file, replace_private},
 };
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -20,7 +20,6 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            ffi::OsStrExt,
             fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
             net::UnixStream,
         },
@@ -43,7 +42,19 @@ pub(crate) struct Options {
 const STEPS: u64 = 6;
 const LOCAL_QUEUE: &str = "local-mailboxes/mailboxes.sqlite3";
 const LABELS: [&str; 3] = [HUB_LABEL, HOSTED_LABEL, old_names::RELAY_LABEL];
+const LOCAL_MAILBOXES: &str = "local-mailboxes";
 const JSON_LIMIT: u64 = 4 << 20;
+/// Room for the rewritten JSON files, the plists, the journal, and the guard.
+const SPARE_BYTES: u64 = 8 << 20;
+/// JSON files at the top of a home that 999K writes under one name in every release.
+const OWN_JSON: [&str; 6] = [
+    "cloudflare-access.json",
+    "grok-wake-state.json",
+    "grok-wake-status.json",
+    "orca-ask-journal.json",
+    "orca-ingress.json",
+    "orca-pending-offers.json",
+];
 
 fn fail(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -54,6 +65,8 @@ struct Outside<'a> {
     agents: Option<&'a Path>,
     service: &'a dyn LaunchControl,
     items: &'a dyn ItemNames,
+    /// Free bytes on the volume of a path.
+    free: &'a dyn Fn(&Path) -> io::Result<u64>,
     /// Runs after each durable change. An error here stands for a crash at that point.
     checkpoint: &'a dyn Fn() -> io::Result<()>,
 }
@@ -65,6 +78,12 @@ struct Move<'a> {
 }
 
 pub(crate) fn run(options: &Options) -> io::Result<()> {
+    // macOS can ask for Keychain access while the changes are only listed. With --apply it
+    // must not: an unanswered question would stop the run between two steps.
+    let _no_prompts = options
+        .apply
+        .then(cloud_credentials::without_prompts)
+        .transpose()?;
     let agents = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -74,6 +93,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         agents: agents.as_deref(),
         service: &SystemLaunchctl,
         items: &SystemItems,
+        free: &free_bytes,
         checkpoint: &|| Ok(()),
     };
     println!(
@@ -138,6 +158,7 @@ fn migrate(home: &Path, reverse: bool, apply: bool, outside: &Outside<'_>) -> io
     };
     // Every lock stays held until the end, so no 999K process can start work in this home.
     let _locks = run.hold_locks()?;
+    run.sweep(complete)?;
     if complete {
         if !reverse {
             run.back_up()?;
@@ -224,7 +245,12 @@ impl Move<'_> {
                 old_names::OLD_SCHEMA_VERSION
             };
             for queue in &queues {
-                let version = generation::inspect(queue).map_err(io::Error::other)?;
+                let version = generation::inspect(queue).map_err(|error| {
+                    fail(format!(
+                        "{} could not be checked ({error}). Nothing was changed. If a hub stopped during a write, start it once, stop it, and repeat the command",
+                        self.shown(queue)
+                    ))
+                })?;
                 if version != expected {
                     return Err(fail(format!(
                         "{} has schema version {version}, not {expected}. Nothing was changed",
@@ -238,9 +264,13 @@ impl Move<'_> {
                 json!({"change": "convert_schema", "queue": self.shown(queue),
                 "to": self.schema()}),
             );
-            if self.reverse {
+            // An unfinished run already checked this, and the home was closed since then.
+            if self.reverse && fresh {
                 blocked.extend(unfinished_work(queue)?);
             }
+        }
+        if fresh {
+            blocked.extend(self.missing_space(&queues)?);
         }
         let (from, to) = self.services()?;
         for (from, to) in from.iter().zip(&to) {
@@ -252,14 +282,24 @@ impl Move<'_> {
                     "Keychain holds an item for {} under both service names",
                     slug(from)
                 )),
-                (true, false) => changes.push(json!({"change": "rename_keychain_service",
-                    "item": slug(from), "from": from.service, "to": to.service})),
+                (true, false) => {
+                    changes.push(json!({"change": "rename_keychain_service",
+                        "item": slug(from), "from": from.service, "to": to.service}));
+                    if !self.outside.items.readable(from)? {
+                        blocked.push(format!(
+                            "The Keychain is locked, or this program may not use its item for {}. Unlock the login Keychain, run this command without --apply, and answer the macOS question with Always Allow",
+                            slug(from)
+                        ));
+                    }
+                }
                 _ => {}
             }
         }
-        for (path, _) in self.json_changes()? {
-            changes.push(json!({"change": "rewrite_paths", "file": self.shown(&path)}));
+        let json = self.json_files()?;
+        for (path, _) in &json.changes {
+            changes.push(json!({"change": "rewrite_paths", "file": self.shown(path)}));
         }
+        blocked.extend(json.unread_reason(self));
         for (from, to) in self.renames()? {
             if to.symlink_metadata().is_ok() && !old_names::is_guard(&to) {
                 blocked.push(format!(
@@ -271,7 +311,7 @@ impl Move<'_> {
             changes.push(json!({"change": "rename", "from": self.shown(&from),
                 "to": self.shown(&to)}));
         }
-        for (from, to, args) in self.agents()? {
+        for (from, to, _) in self.agents()? {
             let directory = self.outside.agents.expect("an installed agent");
             let path = |label: &str| directory.join(format!("{label}.plist"));
             if self.outside.service.loaded(from, &path(from))? {
@@ -282,12 +322,19 @@ impl Move<'_> {
                 blocked.push(format!("A LaunchAgent plist for {to} already exists"));
             }
             changes.push(json!({"change": "replace_launch_agent", "from": from, "to": to}));
-            start.push(format!(
-                "launchctl bootstrap gui/{} '{}'",
-                euid(),
-                path(to).display()
-            ));
-            drop(args);
+            start.push(bootstrap(directory, to));
+        }
+        // A repeated run lists the jobs that the interrupted one already replaced.
+        if let Some(directory) = self.outside.agents.filter(|_| !fresh) {
+            for label in LABELS {
+                let old = old_names::old_label(label).expect("every label has an old spelling");
+                let (from, to) = self.pair(old, label);
+                let replaced = installed_args(directory, from)?.is_none()
+                    && installed_args(directory, to)?.is_some_and(|args| self.owns(&args));
+                if replaced {
+                    start.push(bootstrap(directory, to));
+                }
+            }
         }
         self.check_entries()?;
         for lock in self.walk(&|name| name.ends_with(".lock"))? {
@@ -311,7 +358,7 @@ impl Move<'_> {
             "home": self.home,
             "direction": if self.reverse { "to_0.3.18_names" } else { "to_current_names" },
             "changes": changes,
-            "not_changed": self.not_changed()?,
+            "not_changed": self.not_changed(&json.others)?,
             "blocked": blocked,
             "stop_first": stop,
             "start_after": start,
@@ -326,7 +373,7 @@ impl Move<'_> {
     }
 
     /// Entries that carry an old name but belong to a person or to a stored identity.
-    fn not_changed(&self) -> io::Result<Vec<String>> {
+    fn not_changed(&self, unread: &[PathBuf]) -> io::Result<Vec<String>> {
         let mut kept: Vec<_> = self
             .walk(&|name| {
                 ["pigeonmq", "radio999k"]
@@ -337,6 +384,11 @@ impl Move<'_> {
             .iter()
             .map(|path| self.shown(path))
             .collect();
+        kept.extend(
+            unread
+                .iter()
+                .map(|path| format!("{} (could not be read as JSON)", self.shown(path))),
+        );
         kept.push("queue storage identities and the Dot event owner".into());
         Ok(kept)
     }
@@ -577,29 +629,51 @@ impl Move<'_> {
         }
     }
 
-    fn json_changes(&self) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
-        let mut changes = Vec::new();
+    /// A JSON file that 999K writes, as opposed to one that a person keeps in the home.
+    fn writes_json(&self, path: &Path) -> bool {
+        let inside = path.strip_prefix(&self.home).unwrap_or(path);
+        let mut names = inside.components().map(|part| part.as_os_str().to_str());
+        let first = inside.components().next().map(|part| part.as_os_str());
+        first.is_some_and(|name| name == LOCAL_MAILBOXES)
+            || inside.components().count() == 1
+                && OWN_JSON.iter().any(|name| inside == Path::new(name))
+            || names.any(|name| {
+                name.is_some_and(|name| {
+                    old_names::old_name(name).is_some() || old_names::current_name(name).is_some()
+                })
+            })
+    }
+
+    fn json_files(&self) -> io::Result<JsonFiles> {
+        let mut found = JsonFiles::default();
         // The hosted connection files hold a proof and no path of this home.
         let ours = |name: &str| name.ends_with(".json") && !name.starts_with("hosted-");
         for path in self.walk(&ours)? {
-            let Ok(file) = open_private_file(&path) else {
+            if path.symlink_metadata()?.is_dir() {
                 continue;
-            };
-            let mut bytes = Vec::new();
-            file.take(JSON_LIMIT).read_to_end(&mut bytes)?;
-            let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+            }
+            let Some(mut value) = read_json(&path) else {
+                if self.writes_json(&path) {
+                    found.unread.push(path);
+                } else {
+                    found.others.push(path);
+                }
                 continue;
             };
             if self.rewrite(&mut value, "") {
                 // Compact output keeps the file within the size limit of its reader.
-                changes.push((path, serde_json::to_vec(&value)?));
+                found.changes.push((path, serde_json::to_vec(&value)?));
             }
         }
-        Ok(changes)
+        Ok(found)
     }
 
     fn rewrite_json(&self) -> io::Result<()> {
-        for (path, bytes) in self.json_changes()? {
+        let json = self.json_files()?;
+        if let Some(reason) = json.unread_reason(self).first() {
+            return Err(fail(reason.clone()));
+        }
+        for (path, bytes) in json.changes {
             replace_private(&path, &bytes)?;
             self.checkpoint()?;
         }
@@ -680,6 +754,13 @@ impl Move<'_> {
 
     // ---- Step 6: LaunchAgents ----
 
+    /// A job belongs to this home when one of its arguments is in it.
+    fn owns(&self, args: &[String]) -> bool {
+        args.iter().map(Path::new).any(|arg| {
+            arg.starts_with(&self.home) || arg.canonicalize().is_ok_and(|real| real == self.home)
+        })
+    }
+
     /// Installed jobs of this home, with their arguments under the target names.
     fn agents(&self) -> io::Result<Vec<(&'static str, &'static str, Vec<String>)>> {
         let mut found = Vec::new();
@@ -692,15 +773,7 @@ impl Move<'_> {
             let Some(args) = installed_args(directory, from)? else {
                 continue;
             };
-            let home = self.home.to_string_lossy();
-            let ours = args.iter().any(|arg| {
-                *arg == *home
-                    || Path::new(arg).starts_with(&self.home)
-                    || Path::new(arg)
-                        .canonicalize()
-                        .is_ok_and(|real| real == self.home)
-            });
-            if ours {
+            if self.owns(&args) {
                 let args = args
                     .into_iter()
                     .map(|arg| {
@@ -731,6 +804,44 @@ impl Move<'_> {
     }
 
     // ---- Backup ----
+
+    /// The backup and the rollback journal of the schema change can each be as large as the
+    /// queues. A reversal makes no backup.
+    fn missing_space(&self, queues: &[PathBuf]) -> io::Result<Option<String>> {
+        let mut size = 0;
+        for queue in queues {
+            size += queue.metadata()?.len();
+        }
+        let needed = size * if self.reverse { 1 } else { 2 } + SPARE_BYTES;
+        let free = (self.outside.free)(&self.home)?;
+        Ok((free < needed).then(|| {
+            format!("The volume of this home has {free} bytes free, and the migration needs {needed}. Free some space first")
+        }))
+    }
+
+    /// Remove what an interrupted run staged and did not publish. While the journal is
+    /// unfinished, no other 999K command writes in this home. Otherwise only the migration
+    /// directory is cleaned.
+    fn sweep(&self, fresh: bool) -> io::Result<()> {
+        let mut staged = Vec::new();
+        let records = self.home.join(MIGRATION);
+        if records.symlink_metadata().is_ok() {
+            for entry in fs::read_dir(cloud_setup::private_home(&records)?)? {
+                staged.push(entry?.path());
+            }
+        }
+        if !fresh {
+            staged.extend(self.walk(&|name| name.ends_with(".tmp"))?);
+        }
+        for path in staged {
+            let guard = path.parent() == Some(&self.home) && old_names::is_staged_guard(&path);
+            if guard || is_unpublished(&path) {
+                fs::remove_file(&path)?;
+                sync_directory(&path)?;
+            }
+        }
+        Ok(())
+    }
 
     /// Copy what the steps rewrite. Credential files only change their names, so they are not
     /// copied.
@@ -769,7 +880,7 @@ impl Move<'_> {
             generation::inspect(&target).map_err(io::Error::other)?;
             File::open(&target)?.sync_all()?;
         }
-        for (path, _) in self.json_changes()? {
+        for (path, _) in self.json_files()?.changes {
             replace_private(&copy(self.shown(&path))?, &fs::read(&path)?)?;
         }
         if let Some(directory) = self.outside.agents {
@@ -782,6 +893,59 @@ impl Move<'_> {
         File::open(&self.home)?.sync_all()?;
         self.checkpoint()
     }
+}
+
+#[derive(Default)]
+struct JsonFiles {
+    /// Files with a name to rewrite, and their new content.
+    changes: Vec<(PathBuf, Vec<u8>)>,
+    /// Files of 999K that could not be read. They can hold a name, so they stop the migration.
+    unread: Vec<PathBuf>,
+    /// The same for files that 999K does not write. They are only listed.
+    others: Vec<PathBuf>,
+}
+
+impl JsonFiles {
+    fn unread_reason(&self, run: &Move<'_>) -> Vec<String> {
+        self.unread
+            .iter()
+            .map(|path| {
+                format!(
+                    "{} is not an owner-private JSON file. Repair it or move it out of the home",
+                    run.shown(path)
+                )
+            })
+            .collect()
+    }
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    let mut bytes = Vec::new();
+    open_private_file(path)
+        .ok()?
+        .take(JSON_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn bootstrap(agents: &Path, label: &str) -> String {
+    let plist = agents.join(format!("{label}.plist"));
+    format!("launchctl bootstrap gui/{} '{}'", euid(), plist.display())
+}
+
+fn free_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: an all-zero statvfs is a valid value for the call to fill.
+    let mut volume: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is NUL-terminated and both pointers live for the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut volume) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The field types differ between platforms.
+    #[allow(clippy::unnecessary_cast)]
+    Ok(volume.f_bavail as u64 * volume.f_frsize as u64)
 }
 
 fn slug(item: &Item) -> &str {
@@ -836,30 +1000,6 @@ fn try_lock(path: &Path) -> io::Result<Option<File>> {
 
 fn sync_directory(entry: &Path) -> io::Result<()> {
     File::open(entry.parent().unwrap_or(Path::new(".")))?.sync_all()
-}
-
-/// Swap two directory entries in one file-system operation.
-fn exchange(left: &Path, right: &Path) -> io::Result<()> {
-    let left = std::ffi::CString::new(left.as_os_str().as_bytes())?;
-    let right = std::ffi::CString::new(right.as_os_str().as_bytes())?;
-    #[cfg(target_os = "macos")]
-    // SAFETY: both strings are NUL-terminated and live for the call.
-    let result = unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
-    #[cfg(target_os = "linux")]
-    // SAFETY: both strings are NUL-terminated and live for the call.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            left.as_ptr(),
-            libc::AT_FDCWD,
-            right.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

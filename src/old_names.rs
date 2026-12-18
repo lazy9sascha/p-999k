@@ -5,10 +5,13 @@
 //!
 //! Some old spellings are stored identities and never change: the storage prefix and the Dot
 //! principal below. A Dot subscription ID is a hash that includes them.
-use crate::{mailbox_catalog as catalog, private_file::open_private_file};
+use crate::{
+    mailbox_catalog as catalog,
+    private_file::{open_private_file, publish_new, staged_name},
+};
 use std::{
     fs, io,
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -158,20 +161,43 @@ pub fn write_guard(target: &Path) -> io::Result<()> {
         .mode(0o600)
         .open(&staged)?;
     let written = (|| {
+        // One transaction without a journal file. The first write holds the whole header, so a
+        // crash leaves an empty file or one that `is_staged_guard` recognizes.
         rusqlite::Connection::open(&staged)
             .and_then(|connection| {
                 connection.execute_batch(&format!(
-                    "PRAGMA application_id={GUARD_APPLICATION}; PRAGMA user_version={};
-                     CREATE TABLE moved(to_name TEXT NOT NULL); INSERT INTO moved VALUES('{QUEUE}');",
+                    "PRAGMA journal_mode=OFF; BEGIN;
+                     PRAGMA application_id={GUARD_APPLICATION}; PRAGMA user_version={};
+                     CREATE TABLE moved(to_name TEXT NOT NULL); INSERT INTO moved VALUES('{QUEUE}');
+                     COMMIT;",
                     crate::SCHEMA_VERSION
                 ))
             })
             .map_err(io::Error::other)?;
         fs::File::open(&staged)?.sync_all()?;
-        fs::hard_link(&staged, target)
+        publish_new(&staged, target)
     })();
-    let removed = fs::remove_file(&staged);
-    written.and(removed)
+    if written.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    written
+}
+
+/// A guard that a crash left under its staged name. The name, owner, mode, and link count must
+/// match, and the file must be a guard or still empty.
+pub fn is_staged_guard(path: &Path) -> bool {
+    let stem = QUEUE.trim_end_matches("sqlite3");
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(stem))
+        .is_some_and(staged_name);
+    named
+        && open_private_file(path)
+            .ok()
+            .and_then(|file| file.metadata().ok())
+            .is_some_and(|metadata| metadata.mode() & 0o7777 == 0o600)
+        && (is_guard(path) || fs::metadata(path).is_ok_and(|metadata| metadata.len() == 0))
 }
 
 pub fn old_queue() -> String {
@@ -294,9 +320,10 @@ pub fn same_command(left: &str, right: &str) -> bool {
 
 /// Stop before a home with two sets of names, or with an unfinished migration, is used.
 pub fn check(home: &Path) -> io::Result<()> {
-    if let Some(step) = unfinished(home)? {
+    if let Some(stopped) = stopped(home)? {
         return Err(io::Error::other(format!(
-            "The name migration of this home stopped at step {step}. Finish it with `999k migrate-names --home <home> --apply`, or undo it with `--reverse --apply`"
+            "The name migration of this home is not finished. Resume it with `{}`, or go back with `{}`",
+            stopped.resume, stopped.go_back
         )));
     }
     // The guard proves that the migration finished, so a later stray file changes nothing.
@@ -341,19 +368,64 @@ pub fn journal_path(home: &Path) -> PathBuf {
     home.join(MIGRATION).join(MIGRATION_JOURNAL)
 }
 
-pub(crate) fn unfinished(home: &Path) -> io::Result<Option<u64>> {
+/// A migration that stopped before its end, and the two commands that leave this state.
+pub struct Stopped {
+    pub reverse: bool,
+    /// How many forward steps apply to the home.
+    pub done: u64,
+    pub resume: String,
+    pub go_back: String,
+}
+
+pub fn stopped(home: &Path) -> io::Result<Option<Stopped>> {
     Ok(journal(home)?
         .filter(|journal| journal["complete"] != true)
-        .map(|journal| journal["done"].as_u64().unwrap_or_default()))
+        .map(|journal| {
+            let reverse = journal["reverse"] == true;
+            let [resume, go_back] = [reverse, !reverse].map(|reverse| {
+                let flag = if reverse { " --reverse" } else { "" };
+                format!("{}{flag} --apply", migrate_command(home))
+            });
+            Stopped {
+                reverse,
+                done: journal["done"].as_u64().unwrap_or_default(),
+                resume,
+                go_back,
+            }
+        }))
+}
+
+/// The command that lists the changes for this home, quoted for a shell.
+pub fn migrate_command(home: &Path) -> String {
+    let home = home.display().to_string().replace('\'', "'\\''");
+    format!("999k migrate-names --home '{home}'")
+}
+
+/// A home that 0.3.18 wrote, or that can still return to it. The queues of added mailboxes and
+/// the lifecycle records are in directories below the hub home.
+fn keeps_old_identities(home: &Path) -> bool {
+    is_old(home)
+        || home
+            .ancestors()
+            .take(3)
+            .any(|home| home.join(MIGRATION).symlink_metadata().is_ok())
 }
 
 /// New storage identities in a home that can still return to 0.3.18 keep the old prefix.
 pub fn storage_prefix(home: &Path) -> &'static str {
-    let migrated = home.join(MIGRATION).symlink_metadata().is_ok();
-    if migrated || is_old(home) {
+    if keeps_old_identities(home) {
         OLD_STORAGE_PREFIX
     } else {
         STORAGE_PREFIX
+    }
+}
+
+/// The owner of new Dot subscriptions. 0.3.18 looks only for the old one.
+pub fn dot_principal(home: &Path) -> &'static str {
+    if keeps_old_identities(home) {
+        OLD_DOT_PRINCIPAL
+    } else {
+        DOT_PRINCIPAL
     }
 }
 
