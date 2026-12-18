@@ -315,7 +315,7 @@ fn legacy_relay_still_reads_a_catalogless_queue() {
     fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
     Connection::open(&database)
         .unwrap()
-        .execute_batch("DROP TABLE pigeonmq_mailbox_generations")
+        .execute_batch("DROP TABLE p999k_mailbox_generations")
         .unwrap();
 
     let registration = dir.join("registration.json");
@@ -468,7 +468,7 @@ fn invalid_static_mailboxes_are_rejected_before_starting_any_relay() {
         assert!(!result.status.success());
         assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), expected);
         assert!(!state.exists());
-        assert!(!home.join("pigeonmq-cloud-run.lock").exists());
+        assert!(!home.join("999k-cloud-run.lock").exists());
     };
     let valid = vec![String::from("peer"), "-peer_0.x:y".into()];
     assert!(validate_static_mailboxes(&valid).is_ok());

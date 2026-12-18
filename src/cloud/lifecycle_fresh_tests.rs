@@ -1,4 +1,5 @@
 use super::*;
+use crate::lifecycle_service::HUB_LABEL;
 use std::{cell::RefCell, collections::BTreeSet, os::unix::fs::PermissionsExt};
 
 #[derive(Default)]
@@ -513,7 +514,7 @@ fn orca_fresh_home_resumes_after_partial_activation_with_sender_only() {
         Err(error("simulated interruption"))
     });
     assert_eq!(result.unwrap_err().to_string(), "simulated interruption");
-    let token = fs::read(home.join("pigeonmq-cloud-codex-cloud-token")).unwrap();
+    let token = fs::read(home.join("999k-cloud-codex-cloud-token")).unwrap();
     let file = orca_sender_file_with(&home, |home, name, options| {
         init_with(home, name, options, Some(&jobs))
     })

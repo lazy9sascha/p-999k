@@ -1,5 +1,6 @@
 //! Owner-private queue fixtures and fake launchctl only.
 use super::*;
+use crate::lifecycle_service::HUB_LABEL;
 use p_999k::{Envelope, Queue, dot_profile, grok_mailbox, muse_mailbox};
 use std::{
     cell::{Cell, RefCell},
@@ -166,7 +167,7 @@ impl Fixture {
         if legacy {
             Connection::open(&db)
                 .unwrap()
-                .execute_batch("DROP TABLE pigeonmq_mailbox_generations")
+                .execute_batch("DROP TABLE p999k_mailbox_generations")
                 .unwrap();
         }
 

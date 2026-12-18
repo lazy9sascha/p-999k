@@ -1,16 +1,13 @@
 //! Transport selection and public-origin metadata. This module never probes an origin.
+use p_999k::old_names::{variable_suffix, variables};
 use serde_json::Value;
 use std::{ffi::OsStr, io::Read, path::Path};
 #[path = "cloud_tunnel_providers.rs"]
 mod providers;
 pub(crate) use providers::Provider;
 
-const TUNNEL_ENV: &str = "RADIO999K_TUNNEL";
-const LEGACY_TUNNEL_ENV: &str = "PIGEONMQ_TUNNEL";
-const PUBLIC_URL_ENV: &str = "RADIO999K_PUBLIC_URL";
-const LEGACY_PUBLIC_URL_ENV: &str = "PIGEONMQ_PUBLIC_URL";
 const MAX_ENV_FILE_BYTES: usize = 4096;
-pub(crate) const TUNNEL_MODE_REQUIRED: &str = "tunnel_mode_required. Set RADIO999K_TUNNEL=external and RADIO999K_PUBLIC_URL for a reverse tunnel on your own domain, for example Cloudflare Tunnel. This is the recommended option. For testing without a domain, set RADIO999K_TUNNEL=tunnl. tunnl.gg can read your traffic. Its free URLs expire. For loopback testing only, pass --local-only.";
+pub(crate) const TUNNEL_MODE_REQUIRED: &str = "tunnel_mode_required. Set P999K_TUNNEL=external and P999K_PUBLIC_URL for a reverse tunnel on your own domain, for example Cloudflare Tunnel. This is the recommended option. For testing without a domain, set P999K_TUNNEL=tunnl. tunnl.gg can read your traffic. Its free URLs expire. For loopback testing only, pass --local-only.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Transport {
@@ -29,11 +26,13 @@ impl Transport {
             return Self::from_env_file(path);
         }
         Self::from_config(
-            std::env::var_os(TUNNEL_ENV)
-                .or_else(|| std::env::var_os(LEGACY_TUNNEL_ENV))
+            variables("TUNNEL")
+                .iter()
+                .find_map(std::env::var_os)
                 .as_deref(),
-            std::env::var_os(PUBLIC_URL_ENV)
-                .or_else(|| std::env::var_os(LEGACY_PUBLIC_URL_ENV))
+            variables("PUBLIC_URL")
+                .iter()
+                .find_map(std::env::var_os)
                 .as_deref(),
         )
     }
@@ -55,9 +54,10 @@ impl Transport {
                 continue;
             }
             let (key, value) = line.split_once('=').ok_or("invalid_tunnel_env_file")?;
-            let slot = match key.trim() {
-                TUNNEL_ENV | LEGACY_TUNNEL_ENV => &mut mode,
-                PUBLIC_URL_ENV | LEGACY_PUBLIC_URL_ENV => &mut public_url,
+            // Two spellings of one setting are a duplicate, even with equal values.
+            let slot = match variable_suffix(key.trim()) {
+                Some("TUNNEL") => &mut mode,
+                Some("PUBLIC_URL") => &mut public_url,
                 _ => return Err("invalid_tunnel_env_file"),
             };
             let value = value.trim();

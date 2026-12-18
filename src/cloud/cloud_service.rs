@@ -2,7 +2,7 @@
 use crate::{
     cloud_credentials::{self, App},
     cloud_transport::{Provider, Transport},
-    mailbox_startup::{self, Manifest, QUEUE},
+    mailbox_startup::{self, Manifest, QUEUE, file},
 };
 #[path = "cloud_health.rs"]
 mod diagnostics;
@@ -53,9 +53,9 @@ pub(crate) struct RunOptions {
     /// For loopback testing only. Ignore tunnel variables and any env file.
     #[arg(long)]
     local_only: bool,
-    /// Serve GET /health on pigeonmq-cloud-health.sock in the private hub home.
+    /// Serve GET /health on 999k-cloud-health.sock in the private hub home.
     ///
-    /// Use curl --unix-socket <home>/pigeonmq-cloud-health.sock http://localhost/health.
+    /// Use curl --unix-socket <home>/999k-cloud-health.sock http://localhost/health.
     #[arg(long)]
     operator_health: bool,
 }
@@ -75,7 +75,7 @@ struct Args {
 }
 
 fn queue_identity(a: &Args) -> Result<(u64, u64), &'static str> {
-    let queue = private(&a.home.join(QUEUE))?
+    let queue = private(&file(&a.home, QUEUE))?
         .metadata()
         .map_err(|_| "queue_identity_unavailable")?;
     Ok((queue.dev(), queue.ino()))
@@ -94,14 +94,15 @@ fn private_home(home: &Path) -> std::io::Result<fs::File> {
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
         return Err(std::io::Error::other("owner-private hub home required"));
     }
+    p_999k::old_names::check(home)?;
     Ok(directory)
 }
-const RUN_LOCK: &str = "pigeonmq-cloud-run.lock";
-const STATE_FILE: &str = "pigeonmq-cloud-state.json";
+const RUN_LOCK: &str = "999k-cloud-run.lock";
+const STATE_FILE: &str = "999k-cloud-state.json";
 
 fn runner_lock(home: &Path) -> std::io::Result<fs::File> {
     private_home(home)?;
-    let path = home.join(RUN_LOCK);
+    let path = file(home, RUN_LOCK);
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -125,6 +126,7 @@ fn record(home: &Path, mut value: Value) -> Result<(), &'static str> {
     value["updated_at_utc"] =
         json!(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339());
     let p = home.join(format!(".p999k-cloud-state-{}", uuid::Uuid::new_v4()));
+    let target = file(home, STATE_FILE);
     let result = (|| {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -133,7 +135,7 @@ fn record(home: &Path, mut value: Value) -> Result<(), &'static str> {
             .open(&p)?;
         file.write_all(serde_json::to_string(&value)?.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&p, home.join(STATE_FILE))?;
+        fs::rename(&p, target)?;
         Ok::<_, std::io::Error>(())
     })();
     let _ = fs::remove_file(&p);
@@ -150,7 +152,7 @@ fn host_command(a: &Args) -> Command {
     let mut c = Command::new(&a.binary);
     c.arg("serve-hub")
         .arg("--queue")
-        .arg(a.home.join(QUEUE))
+        .arg(file(&a.home, QUEUE))
         .args(["--port", &a.port.to_string(), "--continuous"]);
     if let Some(manifest) = &a.manifest {
         c.arg("--profiles-file")
@@ -233,7 +235,7 @@ fn host_exited(host: &mut Child, stage: &'static str) -> bool {
 }
 
 async fn preflight(a: &Args) -> Result<(), &'static str> {
-    let queue = a.home.join(QUEUE);
+    let queue = file(&a.home, QUEUE);
     private(&queue)?;
     let bindings = mailbox_startup::bindings(&a.home, a.manifest.as_ref());
     if bindings.is_empty() {
@@ -315,7 +317,7 @@ async fn preflight(a: &Args) -> Result<(), &'static str> {
     let mut c = Command::new(&a.binary);
     c.arg("muse-check")
         .arg("--queue")
-        .arg(a.home.join(QUEUE))
+        .arg(file(&a.home, QUEUE))
         .arg("--auth-policy")
         .arg(muse)
         .stdin(Stdio::null())

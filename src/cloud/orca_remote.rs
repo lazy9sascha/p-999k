@@ -355,7 +355,7 @@ pub(crate) fn configure_hosted_dot(
     settings.insert("email".into(), json!(email));
     settings.insert(
         "dot".into(),
-        json!({"audience":oauth.audience,"bearer_file":crate::lifecycle::HOSTED_DOT_BEARER}),
+        json!({"audience":oauth.audience,"bearer_file":crate::lifecycle::hosted_dot_bearer_name(home)}),
     );
     let inventory = home.join(INVENTORY);
     let mut entries = ingress_entries(home)?;

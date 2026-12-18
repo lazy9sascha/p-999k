@@ -1109,7 +1109,7 @@ mod tests {
             receiver.set_aside("native_transport_disconnected").unwrap()
         };
         let listener = tokio::net::UnixListener::bind(&binding.endpoint).unwrap();
-        let client = format!("pigeon-{id}");
+        let client = format!("p999k-{id}");
         let server = tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
                 .await

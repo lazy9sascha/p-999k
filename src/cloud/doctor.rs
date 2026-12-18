@@ -1,5 +1,6 @@
 use super::{QUEUE, report, tunnel_health};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
+use p_999k::old_names::{self, file};
 use p_999k::{
     DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
     mailbox_generation, mcp_request, private_file, registration,
@@ -75,7 +76,7 @@ fn present(path: &Path) -> Result<bool, ()> {
 }
 
 fn load_relay_profiles(home: &Path) -> Result<Option<RelayConfig>, ()> {
-    let dir = home.join(".pigeonmq-lifecycle");
+    let dir = file(home, ".999k-lifecycle");
     if !present(&dir)? {
         return Ok(None);
     }
@@ -145,7 +146,7 @@ fn load_grok_wake_status(home: &Path) -> Result<Option<GrokWakeStatus>, ()> {
 }
 
 fn load_relay_state_after(home: &Path) -> Result<BTreeMap<String, i64>, ()> {
-    let dir = home.join(".pigeonmq-lifecycle");
+    let dir = file(home, ".999k-lifecycle");
     if !present(&dir)? {
         return Ok(BTreeMap::new());
     }
@@ -176,7 +177,7 @@ fn file_warning(peer: &str, filename: &str) -> PeerWarning {
 }
 
 fn load_mailboxes(home: &Path) -> Result<Option<registration::Registrations>, ()> {
-    let path = home.join(crate::mailbox_startup::REGISTRATION);
+    let path = file(home, crate::mailbox_startup::REGISTRATION);
     if !present(&path)? {
         return Ok(None);
     }
@@ -404,7 +405,7 @@ fn evaluate_peer(
                     (
                         PeerLiveness::Degraded,
                         Some(format!(
-                            "The relay has no recorded progress past the unclaimed request for {peer}. Check the pigeonmq.email-relay service."
+                            "The relay has no recorded progress past the unclaimed request for {peer}. Check the 999K email-relay service."
                         )),
                     )
                 }
@@ -444,15 +445,12 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
     }
     let relay_after = load_relay_state_after(home);
     if relay_after.is_err() {
-        warnings.push(file_warning(
-            "relay",
-            ".pigeonmq-lifecycle/relay-state.json",
-        ));
+        warnings.push(file_warning("relay", "relay-state.json"));
     }
     if configured.is_empty() {
         return (by_peer, warnings);
     }
-    let Ok(activity) = Queue::inspect_peer_activity(&home.join(QUEUE)) else {
+    let Ok(activity) = Queue::inspect_peer_activity(&file(home, QUEUE)) else {
         warnings.push(PeerWarning {
             peer: "queue".to_owned(),
             state: PeerLiveness::Degraded,
@@ -664,7 +662,7 @@ fn evaluate_cli_update(
                 peer: "cli".to_owned(),
                 state: PeerLiveness::Attention,
                 hint: format!(
-                    "999k {current} is behind latest release {latest_str}. Download the v{latest_str} install.sh, run `sh ./install.sh --upgrade`, restart loaded managed services (pigeonmq.hub, pigeonmq.hosted-connector, pigeonmq.email-relay), then verify `999k --version` and `999k doctor --probe-public`."
+                    "999k {current} is behind latest release {latest_str}. Download the v{latest_str} install.sh, run `sh ./install.sh --upgrade`, restart the loaded 999K services (hub, hosted-connector, email-relay), then verify `999k --version` and `999k doctor --probe-public`."
                 ),
             }),
         );
@@ -677,6 +675,23 @@ fn evaluate_cli_update(
         }),
         None,
     )
+}
+
+/// Information only. A home with the old names is healthy.
+fn names(home: &Path) -> Value {
+    if !old_names::is_old(home) {
+        let strays = old_names::strays(home);
+        return if strays.is_empty() {
+            json!({"state": "current"})
+        } else {
+            json!({"state": "current", "unused_old_files": strays})
+        };
+    }
+    json!({
+        "state": "old",
+        "hint": "This home uses the file and service names from 0.3.18 and earlier. They keep working. To change them, stop the 999K services and use the command.",
+        "command": format!("999k migrate-names --home '{}'", home.display().to_string().replace('\'', "'\\''")),
+    })
 }
 
 pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
@@ -694,6 +709,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
             .enable_all()
             .build()
     {
+        result["names"] = names(&home);
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
@@ -719,7 +735,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         result["warnings"] = json!(warnings);
         result["queue"] = health["queue"].clone();
         let readable = health["queue"]["state"] == "readable"
-            && Queue::check_readable(&home.join(QUEUE)).is_ok();
+            && Queue::check_readable(&file(&home, QUEUE)).is_ok();
         if !readable {
             result["queue"]["state"] = json!("unavailable");
         }
@@ -823,6 +839,21 @@ mod tests {
     }
 
     #[test]
+    fn old_names_are_information_with_the_command_to_use() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(names(dir.path()), json!({"state": "current"}));
+        let state = dir
+            .path()
+            .join(old_names::old_name("999k-cloud-state.json").unwrap());
+        std::fs::write(&state, b"{}").unwrap();
+        let report = names(dir.path());
+        assert_eq!(report["state"], "old");
+        let command = report["command"].as_str().unwrap();
+        assert!(command.starts_with("999k migrate-names --home '"));
+        assert!(evaluate_peers(dir.path()).1.is_empty());
+    }
+
+    #[test]
     fn retired_legacy_warning_flags_only_pre_cutover_files() {
         let dir = tempfile::tempdir().unwrap();
         assert!(retired_legacy_warning(dir.path()).is_none());
@@ -859,13 +890,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let lifecycle = home.join(".pigeonmq-lifecycle");
+        let lifecycle = home.join(".999k-lifecycle");
         std::fs::create_dir(&lifecycle).unwrap();
         std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(evaluate_peers(home).1.is_empty());
         let files = [
             ("grok-bot", grok_wake::STATUS_FILE),
-            ("relay", ".pigeonmq-lifecycle/relay-state.json"),
+            ("relay", ".999k-lifecycle/relay-state.json"),
             ("mailboxes", crate::mailbox_startup::REGISTRATION),
         ];
         for (_, file) in files {
@@ -875,7 +906,7 @@ mod tests {
         for (peer, file) in files {
             assert!(warnings.iter().any(|w| w.peer == peer
                 && w.state == PeerLiveness::Degraded
-                && w.hint.contains(file)));
+                && w.hint.contains(file.rsplit('/').next().unwrap())));
         }
     }
 
@@ -1068,7 +1099,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let lifecycle = home.join(".pigeonmq-lifecycle");
+        let lifecycle = home.join(".999k-lifecycle");
         std::fs::create_dir(&lifecycle).unwrap();
         std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
         let registry = json!({
@@ -1137,8 +1168,8 @@ mod tests {
         for outcome in ["rejected", "accepted", "expired", "skipped"] {
             let dir = peer_home("cue");
             let home = dir.path();
-            let config = home.join(".pigeonmq-lifecycle/relay-profiles.json");
-            let state = home.join(".pigeonmq-lifecycle/relay-state.json");
+            let config = home.join(".999k-lifecycle/relay-profiles.json");
+            let state = home.join(".999k-lifecycle/relay-state.json");
             private_file::replace_private(
                 &config,
                 br#"{"cue":{"recipient":"cue@example.invalid","generation":"cue","after":0}}"#,
@@ -1214,7 +1245,7 @@ mod tests {
                                "policy":policy,"phase":"active"}}
         });
         private_file::replace_private(
-            &home.join(".pigeonmq-lifecycle/profiles.json"),
+            &home.join(".999k-lifecycle/profiles.json"),
             &serde_json::to_vec(&registry).unwrap(),
         )
         .unwrap();
@@ -1365,7 +1396,7 @@ mod tests {
             assert_eq!(warning.peer, "cli");
             assert_eq!(warning.state, PeerLiveness::Attention);
             assert!(warning.hint.contains("install.sh --upgrade"));
-            assert!(warning.hint.contains("pigeonmq.hub"));
+            assert!(warning.hint.contains("hosted-connector"));
             assert!(warning.hint.contains("999k --version"));
             assert!(warning.hint.contains("999k doctor --probe-public"));
         }

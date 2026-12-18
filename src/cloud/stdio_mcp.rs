@@ -1,5 +1,7 @@
 //! Local MCP client adapter. The hub alone authorizes and accesses the queue.
-use p_999k::{arrival_notify::lock_state, mailbox_catalog, mcp_request::strict_json, private_file};
+use p_999k::{
+    arrival_notify::lock_state, mailbox_catalog, mcp_request::strict_json, old_names, private_file,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +15,7 @@ use std::{
         },
     },
     path::Path,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -217,7 +220,10 @@ fn verified_socket_peer(path: &Path, stream: &UnixStream, owner: &Owner) -> bool
         && peer_matches(stream, owner.pid)
 }
 
-fn connect(home: &Path, route: &str) -> io::Result<UnixStream> {
+/// The device, inode, and process of one hub socket.
+type Hub = (u64, u64, u32);
+
+fn connect(home: &Path, route: &str) -> io::Result<(UnixStream, Hub)> {
     let owner: Owner = serde_json::from_slice(&read_private(&home.join(OWNER))?)
         .map_err(|_| fail("invalid local MCP socket owner"))?;
     if !owner.routes.iter().any(|candidate| candidate == route) {
@@ -235,7 +241,7 @@ fn connect(home: &Path, route: &str) -> io::Result<UnixStream> {
     if !verified_socket_peer(&socket, &stream, &owner) {
         return Err(fail("local MCP socket peer does not match the hub"));
     }
-    Ok(stream)
+    Ok((stream, (owner.device, owner.inode, owner.pid)))
 }
 
 pub(crate) fn named_route(route: &str) -> bool {
@@ -253,24 +259,55 @@ fn route_for(mailbox: &str) -> io::Result<String> {
     }
 }
 
-fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Result<Value> {
-    use p_999k::mailbox_tools::{canonical_tool_name, legacy_tool_name, translate_tool_list};
+/// Whether the hub behind a socket lists the current tool names. A restarted hub has another
+/// identity, so its answer is read again.
+static CURRENT_NAMES: Mutex<Option<(Hub, bool)>> = Mutex::new(None);
 
-    // Every hub that supports the private socket can handle the legacy call
-    // names, including older hubs without the 999K wire aliases.
-    let legacy_request = request["params"]["name"]
-        .as_str()
-        .filter(|_| request["method"] == "tools/call")
-        .and_then(|name| match legacy_tool_name(name) {
-            std::borrow::Cow::Owned(name) => {
-                let mut request = request.clone();
-                request["params"]["name"] = Value::String(name);
-                Some(request)
+fn uses_current_names(hub: Hub) -> Option<bool> {
+    let known = CURRENT_NAMES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    known
+        .filter(|(known, _)| *known == hub)
+        .map(|(_, current)| current)
+}
+
+fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Result<Value> {
+    use p_999k::mailbox_tools::legacy_tool_name;
+
+    let connection = connect(home, route)?;
+    if request["method"] != "tools/call" {
+        return exchange_on(connection, route, token, request);
+    }
+    // Choose the spelling from a read-only list before the call. The call itself is sent once.
+    let hub = connection.1;
+    let (connection, current) = match uses_current_names(hub) {
+        Some(current) => (connection, current),
+        None => {
+            let list = json!({"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}});
+            exchange_on(connection, route, token, &list)?;
+            let connection = connect(home, route)?;
+            if connection.1 != hub {
+                return Err(fail("local MCP hub restarted; try again"));
             }
-            std::borrow::Cow::Borrowed(_) => None,
-        });
-    let request = legacy_request.as_ref().unwrap_or(request);
-    let mut stream = connect(home, route)?;
+            (connection, uses_current_names(hub).unwrap_or_default())
+        }
+    };
+    let mut request = request.clone();
+    if !current && let Some(name) = request["params"]["name"].as_str() {
+        request["params"]["name"] = Value::String(legacy_tool_name(name).into_owned());
+    }
+    exchange_on(connection, route, token, &request)
+}
+
+fn exchange_on(
+    (mut stream, hub): (UnixStream, Hub),
+    route: &str,
+    token: &str,
+    request: &Value,
+) -> io::Result<Value> {
+    use p_999k::mailbox_tools::{CURRENT_NAMES_HEADER, canonical_tool_name, translate_tool_list};
+
     let body = serde_json::to_vec(request)?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     // Set this before publishing the request. Darwin can reject changing a
@@ -278,7 +315,7 @@ fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Resul
     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
     write!(
         stream,
-        "POST {route} HTTP/1.1\r\nHost: {AUTHORITY}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: {PROTOCOL}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        "POST {route} HTTP/1.1\r\nHost: {AUTHORITY}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: {PROTOCOL}\r\n{CURRENT_NAMES_HEADER}: 1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
         body.len(),
     )?;
     stream.write_all(&body)?;
@@ -336,6 +373,16 @@ fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Resul
         return Err(fail("invalid local MCP response"));
     }
     if request["method"] == "tools/list" {
+        let current = reply["result"]["tools"].as_array().is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("p-999k_"))
+            })
+        });
+        *CURRENT_NAMES
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((hub, current));
         translate_tool_list(&mut reply, canonical_tool_name);
     }
     Ok(reply)
@@ -464,7 +511,7 @@ fn serve(
 }
 
 pub(crate) fn bearer(path: &Path) -> io::Result<String> {
-    let bytes = read_private(path)?;
+    let bytes = read_private(&old_names::moved(path))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| fail("invalid MCP bearer file"))?
         .trim();
@@ -717,7 +764,12 @@ mod tests {
         private_file::replace_private(&bearer_file, b"Bearer fixture-stdio-token\n").unwrap();
         let socket = bind(home.path(), &["/codex/mcp".into()]).unwrap();
         let server = std::thread::spawn(move || {
-            for (id, method) in [(1, "initialize"), (2, "tools/call"), (1, "initialize")] {
+            for (id, method) in [
+                (1, "initialize"),
+                (0, "tools/list"),
+                (2, "tools/call"),
+                (1, "initialize"),
+            ] {
                 let (mut stream, _) = socket.listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
@@ -764,6 +816,8 @@ mod tests {
                 let result = if method == "initialize" {
                     assert_eq!(request["params"]["protocolVersion"], PROTOCOL);
                     json!({"protocolVersion": PROTOCOL})
+                } else if method == "tools/list" {
+                    json!({"tools":[{"name":"pigeonmq_recipients"}]})
                 } else {
                     assert_eq!(request["params"]["name"], "pigeonmq_recipients");
                     json!({"isError":false,"content":[{"type":"text","text":"{\"recipients\":[\"dot\",\"cue\"]}"}]})

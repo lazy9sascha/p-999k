@@ -69,11 +69,9 @@ mod runtime_profiles;
 mod stdio_mcp;
 
 use clap::{Parser, Subcommand};
-use p_999k::Queue;
+use p_999k::{Queue, old_names};
 use std::path::PathBuf;
 use std::time::Duration;
-
-const CODEX_MAILBOX: &str = "pigeonmq-cloud-codex";
 
 #[derive(Subcommand)]
 enum CodexQueueCommand {
@@ -147,9 +145,9 @@ enum Command {
     /// Supervise the hub until stopped.
     ///
     /// A tunnel mode is required. There is no default.
-    /// Set RADIO999K_TUNNEL=external and RADIO999K_PUBLIC_URL to record an
+    /// Set P999K_TUNNEL=external and P999K_PUBLIC_URL to record an
     /// externally managed HTTPS origin. This is the recommended option.
-    /// Set RADIO999K_TUNNEL=tunnl to start the built-in SSH reverse tunnel for testing.
+    /// Set P999K_TUNNEL=tunnl to start the built-in SSH reverse tunnel for testing.
     /// Pass --env-file to read these settings from a private file instead.
     /// Use --local-only for loopback testing only. It ignores both sources.
     Run(cloud_service::RunOptions),
@@ -448,8 +446,9 @@ enum Command {
     },
     /// Local queue handoff for a bound Codex app bridge.
     CodexQueue {
-        #[arg(long, default_value = "pigeonmq-cloud-queue.sqlite3")]
-        db: PathBuf,
+        /// Queue database. The default is the hub queue in the current directory.
+        #[arg(long)]
+        db: Option<PathBuf>,
         #[arg(long)]
         id: String,
         #[arg(long)]
@@ -759,9 +758,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Trace { home, queue, id } => {
             let queue_path = match queue {
                 Some(path) => path.clone(),
-                None => {
-                    cloud_setup::resolve_home(home.clone()).join("pigeonmq-cloud-queue.sqlite3")
-                }
+                None => old_names::file(cloud_setup::resolve_home(home.clone()), old_names::QUEUE),
             };
             let result = Queue::trace_message(&queue_path, id).map_err(|error| match error {
                 p_999k::Error::Database(_) => p_999k::Error::Invalid("queue_read_unavailable"),
@@ -926,28 +923,36 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             sender,
             action,
         } => {
+            let db = db
+                .clone()
+                .unwrap_or_else(|| old_names::file(".", old_names::QUEUE));
             let mut queue = Queue::open(std::fs::canonicalize(db)?)?;
+            // A request names its own recipient. Read that name, then write once with it.
+            let mailbox = [old_names::CODEX_MAILBOX, old_names::OLD_CODEX_MAILBOX]
+                .into_iter()
+                .find(|mailbox| queue.observe_ordinary(id, mailbox).is_ok())
+                .unwrap_or(old_names::CODEX_MAILBOX);
             let result = match action {
                 CodexQueueCommand::Claim => serde_json::to_value(queue.receive_first_exact(
-                    CODEX_MAILBOX,
+                    mailbox,
                     id,
                     sender,
                     Duration::from_secs(600),
                 )?)?,
                 CodexQueueCommand::Complete => {
                     let input: CodexFinal = serde_json::from_reader(std::io::stdin().lock())?;
-                    let message = queue.observe_ordinary(id, CODEX_MAILBOX)?;
+                    let message = queue.observe_ordinary(id, mailbox)?;
                     if message.envelope.sender != *sender || message.envelope.in_reply_to.is_some()
                     {
                         return Err("Codex queue binding mismatch".into());
                     }
                     serde_json::to_value(
                         queue.reply_and_ack(
-                            CODEX_MAILBOX,
+                            mailbox,
                             id,
                             &input.receipt,
                             p_999k::Envelope {
-                                sender: CODEX_MAILBOX.into(),
+                                sender: mailbox.into(),
                                 recipient: sender.clone(),
                                 body: input.body,
                                 correlation_id: Some(

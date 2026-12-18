@@ -20,7 +20,7 @@ fn trace_json(queue: &std::path::Path, id: &str) -> (bool, String) {
 fn trace_reports_lifecycle_states_without_leaking_bodies() {
     let dir = TempDir::new().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let queue_path = dir.path().join("pigeonmq-cloud-queue.sqlite3");
+    let queue_path = dir.path().join("999k-cloud-queue.sqlite3");
     let mut queue = Queue::open(&queue_path).unwrap();
     std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 

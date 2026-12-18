@@ -7,9 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const HUB_LABEL: &str = "pigeonmq.hub";
-pub(crate) const RELAY_LABEL: &str = "pigeonmq.email-relay";
-pub(crate) const HOSTED_LABEL: &str = "pigeonmq.hosted-connector";
+pub(crate) use p_999k::old_names::{HOSTED_LABEL, HUB_LABEL, RELAY_LABEL};
 const PLIST_LIMIT: u64 = 32 * 1024;
 
 pub(crate) trait LaunchControl {
@@ -72,10 +70,19 @@ fn fail(message: &'static str) -> io::Error {
 }
 
 fn check_label(label: &str) -> io::Result<()> {
-    if matches!(label, HUB_LABEL | RELAY_LABEL | HOSTED_LABEL) {
+    if p_999k::old_names::valid_label(label) {
         return Ok(());
     }
     Err(fail("invalid 999K service label"))
+}
+
+#[cfg(target_os = "macos")]
+fn plist_label(path: &Path) -> io::Result<&str> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".plist"))
+        .filter(|label| p_999k::old_names::valid_label(label))
+        .ok_or_else(|| fail("invalid 999K LaunchAgent path"))
 }
 
 fn expected_job(directory: &Path, label: &str, args: &[String]) -> io::Result<(PathBuf, Job)> {
@@ -116,13 +123,33 @@ fn check_directory(directory: &Path) -> io::Result<bool> {
 }
 
 fn verify_expected(path: &Path, expected: &Job) -> io::Result<bool> {
+    match read_job(path)? {
+        None => Ok(false),
+        Some(actual) if actual == *expected => Ok(true),
+        Some(_) => Err(fail("existing 999K LaunchAgent plist conflicts")),
+    }
+}
+
+/// The arguments of an installed job, whatever home it belongs to.
+pub(crate) fn installed_args(directory: &Path, label: &str) -> io::Result<Option<Vec<String>>> {
+    check_label(label)?;
+    if !check_directory(directory)? {
+        return Ok(None);
+    }
+    match read_job(&directory.join(format!("{label}.plist")))? {
+        Some(job) if job.label != label => Err(fail("existing 999K LaunchAgent plist conflicts")),
+        job => Ok(job.map(|job| job.program_arguments)),
+    }
+}
+
+fn read_job(path: &Path) -> io::Result<Option<Job>> {
     let mut file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let metadata = file.metadata()?;
@@ -141,12 +168,9 @@ fn verify_expected(path: &Path, expected: &Job) -> io::Result<bool> {
     if bytes.len() as u64 > PLIST_LIMIT {
         return Err(fail("existing 999K LaunchAgent plist is too large"));
     }
-    let actual: Job =
-        plist::from_bytes(&bytes).map_err(|_| fail("invalid existing 999K LaunchAgent plist"))?;
-    if actual != *expected {
-        return Err(fail("existing 999K LaunchAgent plist conflicts"));
-    }
-    Ok(true)
+    plist::from_bytes(&bytes)
+        .map(Some)
+        .map_err(|_| fail("invalid existing 999K LaunchAgent plist"))
 }
 
 /// Check existing configuration without creating or rewriting anything.
@@ -471,7 +495,7 @@ async fn wait_for_hub(
 ) -> io::Result<Vec<String>> {
     use std::time::{Duration, Instant};
     let end = Instant::now() + Duration::from_secs(12);
-    let target = format!("gui/{}/{HUB_LABEL}", euid());
+    let target = format!("gui/{}/{}", euid(), plist_label(plist)?);
     let print = ["print".as_ref(), target.as_ref()];
     let inspection_budget = || {
         end.saturating_duration_since(Instant::now())
@@ -583,7 +607,7 @@ async fn wait_for_private_socket(
         return Err(fail("invalid hosted socket readiness plan"));
     }
     let end = Instant::now() + Duration::from_secs(12);
-    let target = format!("gui/{}/{HUB_LABEL}", euid());
+    let target = format!("gui/{}/{}", euid(), plist_label(plist)?);
     let print = ["print".as_ref(), target.as_ref()];
     while Instant::now() < end {
         let budget = || {
@@ -651,16 +675,7 @@ impl LaunchControl for SystemLaunchctl {
     }
 
     fn bootstrap(&self, path: &Path) -> io::Result<()> {
-        if !path.is_absolute()
-            || !matches!(
-                path.file_name().and_then(|name| name.to_str()),
-                Some(
-                    "pigeonmq.hub.plist"
-                        | "pigeonmq.email-relay.plist"
-                        | "pigeonmq.hosted-connector.plist"
-                )
-            )
-        {
+        if !path.is_absolute() || plist_label(path).is_err() {
             return Err(fail("invalid 999K LaunchAgent path"));
         }
         let domain = format!("gui/{}", euid());
@@ -947,10 +962,10 @@ mod tests {
 
     #[test]
     fn fake_launchctl_output_never_treats_conflict_or_access_denial_as_absence() {
-        let expected = Path::new("/isolated/Launch Agents/pigeonmq.hub.plist");
+        let expected = Path::new("/isolated/Launch Agents/p-999k.hub.plist");
         let running = captured(
             0,
-            "gui/12/pigeonmq.hub = {\n\tpath = /isolated/Launch Agents/pigeonmq.hub.plist\n\tpid = 32\n}\n",
+            "gui/12/p-999k.hub = {\n\tpath = /isolated/Launch Agents/p-999k.hub.plist\n\tpid = 32\n}\n",
             "",
         );
         assert_eq!(
@@ -959,7 +974,7 @@ mod tests {
         );
         assert!(
             inspect_from_print(
-                &captured(113, "", "Could not find service \"pigeonmq.hub\""),
+                &captured(113, "", "Could not find service \"p-999k.hub\""),
                 expected,
             )
             .unwrap()
@@ -971,12 +986,12 @@ mod tests {
             captured(0, "path = /somewhere/else.plist", ""),
             captured(
                 0,
-                "path = /isolated/Launch Agents/pigeonmq.hub.plist\npath = /second.plist",
+                "path = /isolated/Launch Agents/p-999k.hub.plist\npath = /second.plist",
                 "",
             ),
             captured(
                 0,
-                "path = /isolated/Launch Agents/pigeonmq.hub.plist\npid = 32\npid = 33",
+                "path = /isolated/Launch Agents/p-999k.hub.plist\npid = 32\npid = 33",
                 "",
             ),
         ] {

@@ -350,7 +350,7 @@ fn old_receipts_and_rpc_results_cannot_cross_a_generation_boundary() {
     let schema: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(schema, 4);
+    assert_eq!(schema, p_999k::SCHEMA_VERSION);
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn legacy_queue_remains_usable_and_refuses_unsafe_retirement() {
     drop(queue);
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection
-        .execute_batch("DROP TABLE pigeonmq_mailbox_generations")
+        .execute_batch("DROP TABLE p999k_mailbox_generations")
         .unwrap();
     drop(connection);
     let mut queue = p_999k::Queue::open_existing(&db).unwrap();

@@ -27,7 +27,10 @@ pub struct Options {
 
 pub fn run(options: &Options) -> Result<i32, &'static str> {
     let path = options.queue.clone().unwrap_or_else(|| {
-        crate::cloud_setup::resolve_home(options.home.clone()).join("pigeonmq-cloud-queue.sqlite3")
+        p_999k::old_names::file(
+            crate::cloud_setup::resolve_home(options.home.clone()),
+            p_999k::old_names::QUEUE,
+        )
     });
     let start = Instant::now();
     let timeout = Duration::from_secs(options.timeout_secs);

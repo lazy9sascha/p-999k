@@ -1,6 +1,6 @@
 //! A mailbox's public name remains stable across replacement of its storage identity.
 //! The owner-controlled lifecycle owns credentials and must retire the former binding.
-use crate::{Error, Result, validate_queue_journal, validate_schema};
+use crate::{Error, Result, old_names, validate_queue_journal, validate_schema};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -15,31 +15,107 @@ use std::{
     time::Duration,
 };
 
-const RESERVED: &str = "pigeonmq-generation:";
-pub(crate) const SCHEMA: &str = "
-    CREATE TABLE pigeonmq_mailbox_generations (
-        storage TEXT PRIMARY KEY,
-        mailbox TEXT NOT NULL,
-        active INTEGER NOT NULL CHECK(active IN (0, 1))
-    ) STRICT;
-    CREATE UNIQUE INDEX pigeonmq_one_active_generation
-        ON pigeonmq_mailbox_generations(mailbox) WHERE active = 1;
-    CREATE INDEX pigeonmq_past_generations ON pigeonmq_mailbox_generations(mailbox);";
+/// The catalog table and its two indexes in a queue of this schema version.
+fn catalog(version: i64) -> &'static str {
+    if version == old_names::OLD_SCHEMA_VERSION {
+        old_names::OLD_CATALOG
+    } else {
+        old_names::CATALOG
+    }
+}
 
-fn prepared(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-          WHERE type='table' AND name='pigeonmq_mailbox_generations')",
-        [],
-        |row| row.get(0),
+fn indexes(prefix: &str) -> String {
+    let table = format!("{prefix}_mailbox_generations");
+    format!(
+        "CREATE UNIQUE INDEX {prefix}_one_active_generation
+            ON {table}(mailbox) WHERE active = 1;
+         CREATE INDEX {prefix}_past_generations ON {table}(mailbox);"
     )
+}
+
+pub(crate) fn schema(version: i64) -> String {
+    let prefix = catalog(version);
+    format!(
+        "CREATE TABLE {prefix}_mailbox_generations (
+            storage TEXT PRIMARY KEY,
+            mailbox TEXT NOT NULL,
+            active INTEGER NOT NULL CHECK(active IN (0, 1))
+        ) STRICT;
+        {}",
+        indexes(prefix)
+    )
+}
+
+/// Rename the catalog in the live file, in one transaction. Rows and the file identity stay.
+/// Repeating a finished conversion is a no-op.
+pub fn convert(path: &Path, target: i64) -> Result<()> {
+    let mut connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    crate::validate_version(&connection)?;
+    validate_queue_journal(&connection)?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != target {
+        let (from, to) = (catalog(version), catalog(target));
+        // A queue from before the catalog has nothing to rename.
+        if prepared(&tx)?.is_some() {
+            tx.execute_batch(&format!(
+                "DROP INDEX {from}_one_active_generation;
+                 DROP INDEX {from}_past_generations;
+                 ALTER TABLE {from}_mailbox_generations RENAME TO {to}_mailbox_generations;
+                 {}",
+                indexes(to)
+            ))?;
+        }
+        tx.pragma_update(None, "user_version", target)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Check a closed queue without a change and return its schema version.
+pub fn inspect(path: &Path) -> Result<i64> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(Duration::from_secs(2))?;
+    crate::validate_version(&connection)?;
+    validate_queue_journal(&connection)?;
+    let state: String = connection.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+    if state != "ok" {
+        return Err(Error::Invalid("queue_integrity_check_failed"));
+    }
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// Return the catalog table. None means that the queue predates it.
+fn prepared(connection: &Connection) -> rusqlite::Result<Option<String>> {
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let table = format!("{}_mailbox_generations", catalog(version));
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)",
+        [&table],
+        |row| row.get(0),
+    )?;
+    Ok(exists.then_some(table))
+}
+
+fn reserved(name: &str) -> Option<&str> {
+    [old_names::STORAGE_PREFIX, old_names::OLD_STORAGE_PREFIX]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
 }
 
 /// Install the same logical projection on every application message connection.
 /// A database created before the generation catalog uses its original table.
 pub fn scope_connection(connection: &Connection) -> rusqlite::Result<()> {
-    if prepared(connection)? {
-        connection.execute_batch(
+    if let Some(table) = prepared(connection)? {
+        connection.execute_batch(&format!(
             "CREATE TEMP VIEW IF NOT EXISTS messages AS
              SELECT m.seq, m.id, m.conversation_id,
                     COALESCE(s.mailbox, m.sender) AS sender,
@@ -48,26 +124,28 @@ pub fn scope_connection(connection: &Connection) -> rusqlite::Result<()> {
                     m.created_at_ms, m.receipt, m.lease_until_ms, m.attempts,
                     m.acknowledged_at_ms, m.dead_lettered_at_ms
              FROM main.messages m
-             LEFT JOIN main.pigeonmq_mailbox_generations s ON s.storage = m.sender
-             LEFT JOIN main.pigeonmq_mailbox_generations r ON r.storage = m.recipient
-             WHERE COALESCE(s.active, 1) = 1 AND COALESCE(r.active, 1) = 1;",
-        )?;
+             LEFT JOIN main.{table} s ON s.storage = m.sender
+             LEFT JOIN main.{table} r ON r.storage = m.recipient
+             WHERE COALESCE(s.active, 1) = 1 AND COALESCE(r.active, 1) = 1;"
+        ))?;
     }
     Ok(())
 }
 
 /// Return None for a deliberately retired name or a raw storage identity.
 pub fn current_storage(connection: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
-    if !prepared(connection)? {
+    let Some(table) = prepared(connection)? else {
         return Ok(Some(name.into()));
-    }
-    if name.starts_with(RESERVED) {
+    };
+    if reserved(name).is_some() {
         return Ok(None);
     }
     let state: Option<(String, bool)> = connection
         .query_row(
-            "SELECT storage,active FROM main.pigeonmq_mailbox_generations
-             WHERE mailbox = ?1 ORDER BY active DESC LIMIT 1",
+            &format!(
+                "SELECT storage,active FROM main.{table}
+                 WHERE mailbox = ?1 ORDER BY active DESC LIMIT 1"
+            ),
             [name],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -87,7 +165,7 @@ pub fn supports(path: &Path) -> Result<bool> {
     )?;
     connection.busy_timeout(Duration::from_secs(2))?;
     validate_schema(&connection)?;
-    Ok(prepared(&connection)?)
+    Ok(prepared(&connection)?.is_some())
 }
 
 /// Inspect the active storage identity using an existing queue only.
@@ -102,12 +180,13 @@ pub fn active_storage(path: &Path, mailbox: &str) -> Result<Option<String>> {
 }
 
 /// Allocate an opaque identity for a staged replacement. This does not activate it.
-pub fn new_storage() -> String {
-    format!("{RESERVED}{}", uuid::Uuid::new_v4().simple())
+pub fn new_storage(home: &Path) -> String {
+    let prefix = old_names::storage_prefix(home);
+    format!("{prefix}{}", uuid::Uuid::new_v4().simple())
 }
 
 pub fn valid_storage(storage: &str) -> bool {
-    storage.strip_prefix(RESERVED).is_some_and(|suffix| {
+    reserved(storage).is_some_and(|suffix| {
         uuid::Uuid::parse_str(suffix).is_ok_and(|uuid| uuid.simple().to_string() == suffix)
     })
 }
@@ -162,7 +241,7 @@ pub fn lock_dispatch(path: &Path) -> io::Result<Option<File>> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(io::Error::other)?;
-    if prepared(&connection).map_err(io::Error::other)? {
+    if prepared(&connection).map_err(io::Error::other)?.is_some() {
         guard(path, libc::LOCK_SH).map(Some)
     } else {
         Ok(None)
@@ -172,10 +251,10 @@ pub fn lock_dispatch(path: &Path) -> io::Result<Option<File>> {
 fn owner_transaction(
     path: &Path,
     mailbox: &str,
-    action: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    action: impl FnOnce(&Transaction<'_>, &str) -> Result<()>,
 ) -> Result<()> {
     crate::deferred_mailbox::identifier(mailbox).map_err(|_| Error::Invalid("invalid_mailbox"))?;
-    if mailbox.starts_with(RESERVED) {
+    if reserved(mailbox).is_some() {
         return Err(Error::Invalid("invalid_mailbox"));
     }
     let mut connection = Connection::open_with_flags(
@@ -185,14 +264,14 @@ fn owner_transaction(
     connection.busy_timeout(Duration::from_secs(5))?;
     validate_schema(&connection)?;
     validate_queue_journal(&connection)?;
-    if !prepared(&connection)? {
+    let Some(table) = prepared(&connection)? else {
         // A legacy process may have opened the original table directly.
         return Err(Error::Invalid("mailbox_generation_catalog_missing"));
-    }
+    };
     let _guard = guard(path, libc::LOCK_EX)
         .map_err(|_| Error::Invalid("mailbox_generation_dispatch_in_progress"))?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    action(&tx)?;
+    action(&tx, &table)?;
     tx.commit()?;
     Ok(())
 }
@@ -200,15 +279,17 @@ fn owner_transaction(
 /// Retire the current storage identity. Repeating this operation is a no-op.
 /// This is a storage operation. The caller must separately revoke the old credential.
 pub fn retire(path: &Path, mailbox: &str) -> Result<()> {
-    owner_transaction(path, mailbox, |tx| {
+    owner_transaction(path, mailbox, |tx, table| {
         tx.execute(
-            "INSERT INTO main.pigeonmq_mailbox_generations(storage,mailbox,active)
-             SELECT ?1,?1,0
-             WHERE NOT EXISTS(SELECT 1 FROM main.pigeonmq_mailbox_generations WHERE mailbox=?1)",
+            &format!(
+                "INSERT INTO main.{table}(storage,mailbox,active)
+                 SELECT ?1,?1,0
+                 WHERE NOT EXISTS(SELECT 1 FROM main.{table} WHERE mailbox=?1)"
+            ),
             [mailbox],
         )?;
         tx.execute(
-            "UPDATE main.pigeonmq_mailbox_generations SET active=0 WHERE mailbox=?1 AND active=1",
+            &format!("UPDATE main.{table} SET active=0 WHERE mailbox=?1 AND active=1"),
             [mailbox],
         )?;
         Ok(())
@@ -230,7 +311,7 @@ pub fn activate_staged(path: &Path, mailbox: &str, storage: &str) -> Result<()> 
 }
 
 fn activate(path: &Path, mailbox: &str, staged: Option<&str>) -> Result<()> {
-    owner_transaction(path, mailbox, |tx| {
+    owner_transaction(path, mailbox, |tx, table| {
         match current_storage(tx, mailbox)? {
             Some(storage) if storage == mailbox => {
                 return Err(Error::Invalid("mailbox_not_retired"));
@@ -239,9 +320,10 @@ fn activate(path: &Path, mailbox: &str, staged: Option<&str>) -> Result<()> {
             Some(_) => return Err(Error::Invalid("mailbox_generation_conflict")),
             None => {}
         }
-        let storage = staged.map_or_else(new_storage, str::to_owned);
+        let home = path.parent().unwrap_or(Path::new("."));
+        let storage = staged.map_or_else(|| new_storage(home), str::to_owned);
         tx.execute(
-            "INSERT INTO main.pigeonmq_mailbox_generations(storage,mailbox,active) VALUES(?1,?2,1)",
+            &format!("INSERT INTO main.{table}(storage,mailbox,active) VALUES(?1,?2,1)"),
             params![storage, mailbox],
         )?;
         Ok(())

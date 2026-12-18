@@ -3,8 +3,9 @@ use crate::{
     lifecycle_service::{
         HOSTED_LABEL, HUB_LABEL, LaunchControl, RELAY_LABEL, ensure_plist, verify_plist,
     },
-    mailbox_startup::QUEUE,
+    mailbox_startup::{QUEUE, file},
 };
+use p_999k::old_names;
 use std::{
     io,
     os::unix::fs::MetadataExt,
@@ -40,6 +41,15 @@ impl Job {
         if loaded && !exists {
             return Err(error("launchd label is already occupied"));
         }
+        // One login runs one hub. A job under the other spelling belongs to another home.
+        if let Some(twin) = old_names::twin_label(label) {
+            let other = jobs.directory.join(format!("{twin}.plist"));
+            if !absent(&other)? || jobs.service.loaded(twin, &other)? {
+                return Err(error(
+                    "another 999K home in this login already uses this service",
+                ));
+            }
+        }
         Ok(Self {
             label,
             args,
@@ -64,7 +74,7 @@ fn path_arg(path: &Path) -> io::Result<String> {
 pub(super) fn hosted_job(jobs: &Jobs<'_>, home: &Path) -> io::Result<Job> {
     Job::inspect(
         jobs,
-        HOSTED_LABEL,
+        old_names::label(home, HOSTED_LABEL),
         vec![
             "serve-hosted-connector".into(),
             "--home".into(),
@@ -76,7 +86,7 @@ pub(super) fn hosted_job(jobs: &Jobs<'_>, home: &Path) -> io::Result<Job> {
 pub(super) fn managed_hub_job(jobs: &Jobs<'_>, home: &Path) -> io::Result<Job> {
     Job::inspect(
         jobs,
-        HUB_LABEL,
+        old_names::label(home, HUB_LABEL),
         vec!["serve-managed".into(), "--home".into(), path_arg(home)?],
     )
 }
@@ -87,13 +97,14 @@ pub(super) fn schedule_jobs(
     state: &Registry,
     hosted_relay: bool,
 ) -> io::Result<(Job, Option<Job>)> {
-    let dir = home.join(DIRECTORY);
+    let dir = file(home, DIRECTORY);
     let hub = Job::inspect(
         jobs,
-        HUB_LABEL,
+        old_names::label(home, HUB_LABEL),
         vec!["serve-managed".into(), "--home".into(), path_arg(home)?],
     )?;
-    let relay_path = jobs.directory.join(format!("{RELAY_LABEL}.plist"));
+    let relay_label = old_names::label(home, RELAY_LABEL);
+    let relay_path = jobs.directory.join(format!("{relay_label}.plist"));
     let enrollment = home.join(crate::hosted_enrollment::FILE);
     let provider = if let Some(command) = &state.relay_command {
         Some(("--command", command))
@@ -107,11 +118,11 @@ pub(super) fn schedule_jobs(
     let relay = if let Some((flag, command)) = provider {
         Some(Job::inspect(
             jobs,
-            RELAY_LABEL,
+            relay_label,
             vec![
                 "notify-arrivals".into(),
                 "--queue".into(),
-                path_arg(&home.join(QUEUE))?,
+                path_arg(&file(home, QUEUE))?,
                 "--registration".into(),
                 path_arg(&state.registration)?,
                 "--state".into(),
@@ -125,7 +136,7 @@ pub(super) fn schedule_jobs(
             ],
         )?)
     } else {
-        if !absent(&relay_path)? || jobs.service.loaded(RELAY_LABEL, &relay_path)? {
+        if !absent(&relay_path)? || jobs.service.loaded(relay_label, &relay_path)? {
             return Err(error(
                 "unmanaged relay conflicts with the requested lifecycle",
             ));

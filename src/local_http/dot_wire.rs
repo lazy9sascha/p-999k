@@ -23,7 +23,7 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
             "test-peer":{"mailbox":"test-peer","revoked":false}
         }),
     );
-    let policy = temp.path().join("pigeonmq-cloud-dot-policy.json");
+    let policy = temp.path().join("999k-cloud-dot-policy.json");
     let digest: String = Sha256::digest(TOKEN)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -97,8 +97,8 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
     drop(Queue::open(&db).unwrap());
     fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
     let local = "test-local-cue";
-    let policy = home.path().join("pigeonmq-cloud-cue-policy.json");
-    let registration = home.path().join("pigeonmq-cloud-registration.json");
+    let policy = home.path().join("999k-cloud-cue-policy.json");
+    let registration = home.path().join("999k-cloud-registration.json");
     let digest: String = Sha256::digest(local)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -127,7 +127,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
         .unwrap()
         .port();
     let installation = uuid::Uuid::new_v4();
-    let life = home.path().join(".pigeonmq-lifecycle");
+    let life = home.path().join(".999k-lifecycle");
     fs::create_dir(&life).unwrap();
     fs::set_permissions(&life, fs::Permissions::from_mode(0o700)).unwrap();
     let state = life.join("profiles.json");
@@ -301,7 +301,7 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
 #[test]
 fn hosted_unix_serves_dot_after_instinct_retires() {
     check_hosted_dot(|home, mut scope| {
-        let lifecycle = home.join(".pigeonmq-lifecycle");
+        let lifecycle = home.join(".999k-lifecycle");
         fs::create_dir(&lifecycle).unwrap();
         fs::set_permissions(&lifecycle, fs::Permissions::from_mode(0o700)).unwrap();
         let profile = |name: &str, phase: &str| {
@@ -349,7 +349,7 @@ fn check_hosted_dot(
     let scope = select(home.path(), scope);
     let dot = Binding::bundled(
         catalog::by_adapter(catalog::Adapter::Dot),
-        home.path().join("pigeonmq-cloud-dot-policy.json"),
+        home.path().join("999k-cloud-dot-policy.json"),
         home.path(),
     );
     let database = state.db.clone();

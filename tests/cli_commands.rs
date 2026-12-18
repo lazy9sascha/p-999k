@@ -64,14 +64,14 @@ fn run_loads_only_the_explicit_tunnel_env_file() {
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let path = dir.path().join(".env");
-    fs::write(&path, "PIGEONMQ_TUNNEL=bad\n").unwrap();
+    fs::write(&path, "P999K_TUNNEL=bad\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let missing_home = dir.path().join("missing-home");
     let run = |args: &[&str], process_mode: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_999k"));
-        command.env_clear().env("PIGEONMQ_TUNNEL", process_mode);
+        command.env_clear().env("P999K_TUNNEL", process_mode);
         if process_mode == "external" {
-            command.env("PIGEONMQ_PUBLIC_URL", "https://process.example");
+            command.env("P999K_PUBLIC_URL", "https://process.example");
         }
         let output = command
             .current_dir(dir.path())
@@ -88,8 +88,8 @@ fn run_loads_only_the_explicit_tunnel_env_file() {
     let unset = |extra: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_999k"))
             .env_clear()
-            .env_remove("PIGEONMQ_TUNNEL")
-            .env_remove("PIGEONMQ_PUBLIC_URL")
+            .env_remove("P999K_TUNNEL")
+            .env_remove("P999K_PUBLIC_URL")
             .current_dir(dir.path())
             .args(["run", "--home"])
             .arg(&missing_home)
@@ -106,25 +106,32 @@ fn run_loads_only_the_explicit_tunnel_env_file() {
         "{default_text}"
     );
     assert!(
-        default_text.contains("RADIO999K_TUNNEL=external"),
+        default_text.contains("P999K_TUNNEL=external"),
         "{default_text}"
     );
     assert!(!default_text.contains(home_error), "{default_text}");
     assert!(unset(&["--local-only"]).contains(home_error));
     assert!(run(&[], "tunnl").contains(home_error));
     assert!(run(&["--env-file", ".env"], "tunnl").contains("invalid_tunnel_mode"));
-    fs::write(&path, "PIGEONMQ_TUNNEL=external\n").unwrap();
+    fs::write(&path, "P999K_TUNNEL=external\n").unwrap();
     assert!(
         run(&["--env-file", ".env"], "external").contains("external_tunnel_requires_public_url")
     );
 
     fs::write(
         &path,
-        "PIGEONMQ_TUNNEL=external\nPIGEONMQ_PUBLIC_URL=https://p999k.example\n",
+        "P999K_TUNNEL=external\nP999K_PUBLIC_URL=https://p999k.example\n",
     )
     .unwrap();
     assert!(run(&["--env-file", ".env"], "bad").contains(home_error));
     assert!(run(&["--env-file", "nonexistent", "--local-only"], "bad").contains(home_error));
+    // A settings file from an older release keeps its variable names.
+    for prefix in ["RADIO999K", "PIGEONMQ"] {
+        fs::write(&path, format!("{prefix}_TUNNEL=external\n")).unwrap();
+        assert!(
+            run(&["--env-file", ".env"], "bad").contains("external_tunnel_requires_public_url")
+        );
+    }
     assert!(!missing_home.exists());
 }
 
@@ -219,7 +226,7 @@ fn built_in_init_uses_the_default_user_home_and_refuses_unsafe_homes() {
     assert_eq!(staged["state"], "staged");
     let token_file = std::path::Path::new(staged["token_file"].as_str().unwrap());
     assert!(token_file.starts_with(home.canonicalize().unwrap()));
-    assert!(home.join("pigeonmq-cloud-queue.sqlite3").is_file());
+    assert!(home.join("999k-cloud-queue.sqlite3").is_file());
     let before = fs::read(token_file).unwrap();
     let repeated = init(Some("./.999k/."));
     assert!(repeated.status.success(), "{:?}", repeated.stderr);
@@ -278,13 +285,20 @@ fn home_resolution_prefers_the_canonical_setting_and_preserves_legacy_homes() {
     };
     let legacy = user.join(".pigeonmq");
     let fresh = user.join(".999k");
-    let queue = "pigeonmq-cloud-queue.sqlite3";
+    let queue = "999k-cloud-queue.sqlite3";
     let old_env = parent.join("old-env");
     let new_env = parent.join("new-env");
     run(&[("PIGEONMQ_HOME", &old_env)]);
     assert!(old_env.join(queue).is_file());
     run(&[("RADIO999K_HOME", &new_env), ("PIGEONMQ_HOME", &old_env)]);
     assert!(new_env.join(queue).is_file());
+    let current_env = parent.join("current-env");
+    run(&[
+        ("P999K_HOME", &current_env),
+        ("RADIO999K_HOME", &new_env),
+        ("PIGEONMQ_HOME", &old_env),
+    ]);
+    assert!(current_env.join(queue).is_file());
     run(&[("PIGEONMQ_HOME", &legacy)]);
     run(&[]);
     assert!(legacy.join(queue).is_file());
@@ -294,10 +308,14 @@ fn home_resolution_prefers_the_canonical_setting_and_preserves_legacy_homes() {
     use std::io::Write as _;
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     std::fs::remove_dir(&local).unwrap();
-    for marker in [
-        "pigeonmq-cloud-registration.json",
-        ".pigeonmq-lifecycle",
-        "pigeonmq-cloud-codex-header",
+    let old_queue = "pigeonmq-cloud-queue.sqlite3";
+    for (marker, queue) in [
+        ("999k-cloud-registration.json", queue),
+        (".999k-lifecycle", queue),
+        ("999k-cloud-codex-header", queue),
+        ("pigeonmq-cloud-registration.json", old_queue),
+        (".pigeonmq-lifecycle", old_queue),
+        ("pigeonmq-cloud-codex-header", old_queue),
     ] {
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -344,9 +362,9 @@ fn pair_offer_prints_origin_and_code_in_piped_orca_session() {
             .status
             .success()
     );
-    let registry = home.join("pigeonmq-cloud-registration.json");
+    let registry = home.join("999k-cloud-registration.json");
     let bearer = home.join("fixture.bearer");
-    let policy = home.join("pigeonmq-cloud-muse-policy.json");
+    let policy = home.join("999k-cloud-muse-policy.json");
     let token = uuid::Uuid::new_v4().simple().to_string();
     let digest: String = Sha256::digest(&token)
         .iter()
@@ -364,7 +382,7 @@ fn pair_offer_prints_origin_and_code_in_piped_orca_session() {
     assert!(
         Command::new(binary)
             .args(["muse-prepare", "--queue"])
-            .arg(home.join("pigeonmq-cloud-queue.sqlite3"))
+            .arg(home.join("999k-cloud-queue.sqlite3"))
             .arg("--auth-policy")
             .arg(policy)
             .output()
@@ -380,7 +398,7 @@ fn pair_offer_prints_origin_and_code_in_piped_orca_session() {
         .to_string();
     let mut hub = Command::new(binary)
         .args(["serve-hub", "--queue"])
-        .arg(home.join("pigeonmq-cloud-queue.sqlite3"))
+        .arg(home.join("999k-cloud-queue.sqlite3"))
         .arg("--profiles-file")
         .arg(home.join("profiles.json"))
         .args(["--port", &port, "--seconds", "15", "--stdio-socket"])
@@ -543,4 +561,46 @@ fn orca_panel_commands_parse_with_cli() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn a_fresh_home_holds_no_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("hub");
+    for args in [&["quickstart"][..], &["init", "cue", "--operational"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_999k"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .args(args)
+            .arg("--home")
+            .arg(&home)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!text.to_lowercase().contains("pigeon"), "{text}");
+    }
+    // A replaced mailbox writes a storage identity into the queue.
+    let queue = home.join("999k-cloud-queue.sqlite3");
+    p_999k::mailbox_generation::retire(&queue, "cue").unwrap();
+    p_999k::mailbox_generation::reactivate(&queue, "cue").unwrap();
+    let mut pending = vec![dir.path().to_path_buf()];
+    let mut files = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let mut text = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files += 1;
+                text.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+            }
+            let text = text.to_lowercase();
+            for old in ["pigeon", "radio999k", "pmq"] {
+                assert!(!text.contains(old), "{old} in a fresh home");
+            }
+        }
+    }
+    assert!(files > 4);
 }

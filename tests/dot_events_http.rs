@@ -55,7 +55,7 @@ fn dot_events_run_only_on_authenticated_dot_route_with_explicit_preparation() {
     for (path, value) in [
         (
             &policy,
-            json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,"token_sha256":Sha256::digest(b"fixture").iter().map(|b|format!("{b:02x}")).collect::<String>(),"registration":registration,"events":{"callback_hosts":["callback.example.com"],"resolver":env!("CARGO_BIN_EXE_999k-dot-resolve")}}),
+            json!({"principal":"999k-cloud-dot","mailbox":"dot","enabled":true,"token_sha256":Sha256::digest(b"fixture").iter().map(|b|format!("{b:02x}")).collect::<String>(),"registration":registration,"events":{"callback_hosts":["callback.example.com"],"resolver":env!("CARGO_BIN_EXE_999k-dot-resolve")}}),
         ),
         (
             &registration,
@@ -208,7 +208,7 @@ fn dot_prepare_adds_only_its_binding_to_an_existing_shared_manifest() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     };
-    let dot_policy = json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,
+    let dot_policy = json!({"principal":"999k-cloud-dot","mailbox":"dot","enabled":true,
         "token_sha256":digest("dot-test-only"),"registration":registration});
     let muse_policy = json!({"principal":"muse","mailbox":"muse","enabled":true,
         "token_sha256":digest("muse-test-only"),"registration":registration,

@@ -852,7 +852,7 @@ fn handle_hub_routes(
     state: &HubState,
     allowed: Option<&[String]>,
     hosted: Option<HostedIngress<'_>>,
-    legacy_tool_listing: bool,
+    private_socket: bool,
 ) {
     let dot_oauth_only =
         |path: &str| path == DOT_MCP_PATH && hosted.is_some_and(|ingress| ingress.dot_oauth_only);
@@ -863,7 +863,7 @@ fn handle_hub_routes(
         |path| {
             let pairing = crate::pairing::by_path(path);
             let mcp = pairing.map_or(path, |(_, mcp)| mcp);
-            if (legacy_tool_listing && pairing.is_some())
+            if (private_socket && pairing.is_some())
                 || (allowed.is_some_and(|allowed| !allowed.iter().any(|route| route == mcp))
                     && !dot_oauth_only(mcp))
             {
@@ -895,7 +895,8 @@ fn handle_hub_routes(
             }
             let mut response =
                 dispatch_hub_request(state, authority, input, body, peer_closed, hosted);
-            if legacy_tool_listing
+            if private_socket
+                && !input.current_tool_names
                 && let transport::WireResponse::Sdk(sdk) = &mut response
                 && sdk.status().is_success()
                 && let Ok(mut value) = serde_json::from_slice(sdk.body())

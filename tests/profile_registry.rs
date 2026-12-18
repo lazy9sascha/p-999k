@@ -14,8 +14,8 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_999k");
-const DB: &str = "pigeonmq-cloud-queue.sqlite3";
-const REG: &str = "pigeonmq-cloud-registration.json";
+const DB: &str = "999k-cloud-queue.sqlite3";
+const REG: &str = "999k-cloud-registration.json";
 static ROLES: LazyLock<[(&catalog::HttpProfile, &str, &str); 5]> = LazyLock::new(|| {
     [
         (
@@ -105,7 +105,7 @@ impl Fixture {
                         } else { vec!["read", "wait", "reply", "send"] },
                         "send_to":[],"mailboxes":[role.id],"revoked":false}]})
                 }
-                catalog::Adapter::Dot => json!({"principal":"pigeonmq-cloud-dot",
+                catalog::Adapter::Dot => json!({"principal":"999k-cloud-dot",
                     "mailbox":"dot","token_sha256":hash,"enabled":true,"registration":registry}),
                 _ => json!({"principal":role.id,"mailbox":role.id,"token_sha256":hash,
                     "operations":["read","wait","reply","send"],"enabled":true,
@@ -240,7 +240,7 @@ fn managed_restart_serves_cue_while_muse_policy_is_broken() {
             "send_to":[],"mailboxes":["cue"],"revoked":false
         }]}),
     );
-    let dir = home.join(".pigeonmq-lifecycle");
+    let dir = home.join(".999k-lifecycle");
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let row = |route: &str, policy: &Path| {

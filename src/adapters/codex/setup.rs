@@ -1,5 +1,6 @@
 //! Explicit Codex Cloud mailbox preparation. Transport and platform subscription stay separate.
 use p_999k::mailbox_catalog as catalog;
+use p_999k::old_names::file;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,8 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const REGISTRY: &str = "pigeonmq-cloud-registration.json";
-const QUEUE: &str = "pigeonmq-cloud-queue.sqlite3";
+const REGISTRY: &str = "999k-cloud-registration.json";
+use p_999k::old_names::QUEUE;
 
 #[derive(clap::Args)]
 pub(crate) struct SetupOptions {
@@ -70,7 +71,7 @@ fn validate(options: &SetupOptions) -> io::Result<()> {
 }
 
 fn existing_policy(home: &Path, options: &SetupOptions) -> io::Result<Option<Value>> {
-    let path = home.join(catalog::codex_http().policy_file);
+    let path = file(home, catalog::codex_http().policy_file);
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -102,7 +103,7 @@ fn principal(value: &Value) -> io::Result<&Value> {
 }
 
 fn registration(home: &Path, peer: &str) -> io::Result<Option<Value>> {
-    let path = home.join(REGISTRY);
+    let path = file(home, REGISTRY);
     let entries = match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
         Err(error) => return Err(error),
@@ -158,9 +159,9 @@ fn setup_with(
     mut token: impl FnMut(&Path, bool) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<Value> {
     validate(options)?;
-    let policy_before = snapshot(&options.home.join(catalog::codex_http().policy_file))?;
+    let policy_before = snapshot(&file(&options.home, catalog::codex_http().policy_file))?;
     let existing = existing_policy(&options.home, options)?;
-    let registry_before = snapshot(&options.home.join(REGISTRY))?;
+    let registry_before = snapshot(&file(&options.home, REGISTRY))?;
     let registration = registration(&options.home, &options.peer)?;
     let (home, queue_created) = crate::cloud_setup::initialize_home(&options.home)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -176,7 +177,7 @@ fn setup_with(
         .map(|b| format!("{b:02x}"))
         .collect();
     if let Some(value) = &existing {
-        if snapshot(&home.join(catalog::codex_http().policy_file))? != policy_before {
+        if snapshot(&file(&home, catalog::codex_http().policy_file))? != policy_before {
             return Err(io::Error::other(
                 "Codex policy changed during token lookup. Recheck it before retrying.",
             ));
@@ -196,7 +197,7 @@ fn setup_with(
             value["events"] = json!({"callback_hosts":options.callback_host,"resolver":resolver});
         }
         if !crate::cloud_setup::create_settings(
-            &home.join(catalog::codex_http().policy_file),
+            &file(&home, catalog::codex_http().policy_file),
             &value,
         )? {
             return Err(io::Error::other(
@@ -205,22 +206,22 @@ fn setup_with(
         }
     }
     if let Some(value) = registration {
-        if snapshot(&home.join(REGISTRY))? != registry_before {
+        if snapshot(&file(&home, REGISTRY))? != registry_before {
             return Err(io::Error::other(
                 "Registration changed during token lookup. No registration was replaced. Retry setup.",
             ));
         }
         p_999k::private_file::replace_private(
-            &home.join(REGISTRY),
+            &file(&home, REGISTRY),
             &serde_json::to_vec_pretty(&value)?,
         )?;
     }
     let profile = crate::codex_mcp::Profile {
         hosted: None,
         identity: crate::codex_mcp::Identity::BuiltIn(p_999k::mailbox_catalog::codex().mailbox),
-        db: home.join(QUEUE),
-        policy: home.join(catalog::codex_http().policy_file),
-        registration: home.join(REGISTRY),
+        db: file(&home, QUEUE),
+        policy: file(&home, catalog::codex_http().policy_file),
+        registration: file(&home, REGISTRY),
     };
     profile
         .validate()
@@ -244,7 +245,7 @@ fn setup_with(
         ));
     }
     p_999k::registration::validate_registration(
-        &home.join(REGISTRY),
+        &file(&home, REGISTRY),
         &options.peer,
         catalog::codex().mailbox,
     )

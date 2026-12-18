@@ -403,7 +403,7 @@ pub(crate) fn init(home: &Path, name: &str, apply: bool) -> io::Result<Value> {
             // Publish the binding last. An interrupted partial setup never enables a route.
             let mut manifest = json!({"mailbox":name,"capability":capability});
             if before.is_none() {
-                manifest["generation"] = json!(generation::new_storage());
+                manifest["generation"] = json!(generation::new_storage(&root));
             }
             create(&dir.join(MANIFEST), &serde_json::to_vec(&manifest)?)?;
             true

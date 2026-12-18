@@ -68,7 +68,7 @@ fn legacy_queue_binding_stays_valid_without_a_generation_lock() {
     drop(Queue::open(&db).unwrap());
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute("DROP TABLE pigeonmq_mailbox_generations", [])
+        .execute("DROP TABLE p999k_mailbox_generations", [])
         .unwrap();
     let binding = Binding::bundled(
         catalog::by_adapter(Adapter::Dot),

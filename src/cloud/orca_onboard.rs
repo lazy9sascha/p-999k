@@ -2,6 +2,7 @@
 use crate::{cloud_setup, stdio_mcp};
 #[path = "orca_remote.rs"]
 mod remote;
+use p_999k::old_names::{self, file};
 use p_999k::private_file;
 pub(crate) use remote::{
     Options as RemoteOptions, configure_hosted_dot, dot_oauth_endpoint, hosted_dot_resolver,
@@ -24,13 +25,13 @@ pub(crate) const PEERS: [(&str, &str); 6] = [
     (crate::a2a_receiver::MAILBOX, "A2A"),
 ];
 const TOOL: &str = "p-999k";
-const PREVIOUS_TOOL: &str = "radio999k";
-const LEGACY_TOOL: &str = "pigeonmq";
+const PREVIOUS_TOOL: &str = old_names::PREVIOUS_COMMAND;
+const LEGACY_TOOL: &str = old_names::OLD_COMMAND;
 const BOT_CHAT_REQUIRED: &str = "Orca requires a bot-owned chat to propose new bots";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn resolve_bearer_file(home: &Path, sender: &str) -> Result<PathBuf> {
-    let state = home.join(".pigeonmq-lifecycle/profiles.json");
+    let state = file(home, ".999k-lifecycle/profiles.json");
     if let Some(state) = read_private_json::<Value>(&state)?
         && let Some(file) = state["profiles"][sender]["token_file"].as_str()
     {
@@ -38,12 +39,12 @@ pub(crate) fn resolve_bearer_file(home: &Path, sender: &str) -> Result<PathBuf> 
     }
     if sender == "codex-cloud" {
         // Existing installations can use a header exported from Keychain.
-        let file = home.join("pigeonmq-cloud-codex-header");
-        if file.is_file() {
-            return Ok(file);
+        let header = file(home, "999k-cloud-codex-header");
+        if header.is_file() {
+            return Ok(header);
         }
-        let token = home.join("pigeonmq-cloud-codex-cloud-token");
-        if home.join(".pigeonmq-lifecycle/profiles.json").is_file() && token.try_exists()? {
+        let token = file(home, "999k-cloud-codex-cloud-token");
+        if file(home, ".999k-lifecycle/profiles.json").is_file() && token.try_exists()? {
             private_file::open_private_file(&token)
                 .map_err(|_| "Invalid private sender credential")?;
             return Ok(token);
@@ -199,7 +200,7 @@ fn short_legacy_manual_purpose(peer: &str) -> String {
 fn relay_matches(bot: &Bot, peer: &str) -> bool {
     let description = bot.specialty.as_deref().unwrap_or_default().to_lowercase();
     let identity = description.split('.').next().unwrap_or_default().trim();
-    ["999k", "p-999k", "pigeonmq"]
+    ["999k", "p-999k", old_names::OLD_COMMAND]
         .iter()
         .any(|brand| identity == format!("{brand} relay for {peer}"))
 }
@@ -277,7 +278,7 @@ fn attach(
     let legacy_command = command.split_once(' ').and_then(|(path, args)| {
         let path = Path::new(path);
         (path.file_name()? == "999k").then(|| {
-            let alias = path.with_file_name("pigeonmq");
+            let alias = path.with_file_name(old_names::OLD_COMMAND);
             format!("{} {args}", alias.display())
         })
     });
@@ -294,10 +295,12 @@ fn attach(
             .filter(|entry| matches!(entry.name.as_str(), TOOL | PREVIOUS_TOOL | LEGACY_TOOL));
         ours.next().is_some_and(|entry| {
             let expected = match entry.name.as_str() {
-                TOOL | PREVIOUS_TOOL => entry.detail == command,
+                TOOL | PREVIOUS_TOOL => old_names::same_command(&entry.detail, command),
                 LEGACY_TOOL => {
-                    entry.detail == command
-                        || legacy_command.as_deref() == Some(entry.detail.as_str())
+                    old_names::same_command(&entry.detail, command)
+                        || legacy_command
+                            .as_deref()
+                            .is_some_and(|legacy| old_names::same_command(&entry.detail, legacy))
                 }
                 _ => false,
             };
@@ -740,7 +743,7 @@ fn print_email_status(home: &Path, peer: &str) {
     if !matches!(peer, "cue" | "instinct") {
         return;
     }
-    let path = home.join(".pigeonmq-lifecycle/relay-profiles.json");
+    let path = file(home, ".999k-lifecycle/relay-profiles.json");
     match read_private_json::<p_999k::arrival_notify::RelayConfig>(&path) {
         Ok(Some(config)) if config.contains_key(peer) => {
             println!("Email arrivals for {peer}: configured. Provider delivery unverified.");

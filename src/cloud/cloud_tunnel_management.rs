@@ -8,10 +8,15 @@ use std::{
     process::{Command, Stdio},
 };
 
-const NAME: &str = "pigeonmq-cloud-dot";
+const NAME: &str = "999k-cloud-dot";
 const DESCRIPTION: &str = "999K Dot MCP";
 const PENDING: &str = "dot-tunnel-create-attempted";
 const PLATFORM: &str = "Check the selected organization and workspace at https://platform.openai.com/settings/organization/tunnels.";
+
+/// A tunnel that an earlier release created keeps its name.
+fn known_name(name: &str) -> bool {
+    name == NAME || name == p_999k::old_names::OLD_DOT_PRINCIPAL
+}
 
 #[derive(Deserialize)]
 struct Tunnel {
@@ -52,7 +57,7 @@ impl Scope<'_> {
         }
     }
     fn matches(&self, t: &Tunnel) -> bool {
-        t.name == NAME
+        known_name(&t.name)
             && t.organization_ids.len() == 1
             && t.organization_ids[0] == self.organization
             && t.workspace_ids.len() == 1
@@ -184,7 +189,7 @@ pub(crate) fn verify_existing(
 }
 
 fn select(list: TunnelList, scope: &Scope<'_>) -> io::Result<Option<String>> {
-    let mut matches = list.tunnels.into_iter().filter(|t| t.name == NAME);
+    let mut matches = list.tunnels.into_iter().filter(|t| known_name(&t.name));
     match (matches.next(), matches.next()) {
         (None, None) => Ok(None),
         (Some(t), None) if scope.matches(&t) => Ok(Some(t.id)),

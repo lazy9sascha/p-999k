@@ -83,8 +83,8 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        let queue_path = home.join("pigeonmq-cloud-queue.sqlite3");
-        let registration = home.join("pigeonmq-cloud-registration.json");
+        let queue_path = home.join("999k-cloud-queue.sqlite3");
+        let registration = home.join("999k-cloud-registration.json");
         let dot_policy = home.join(catalog::by_adapter(catalog::Adapter::Dot).policy_file);
         let codex_policy = home.join(catalog::codex_http().policy_file);
         let mut queue = Queue::open(&queue_path).unwrap();
@@ -118,7 +118,7 @@ impl Fixture {
             ),
             (
                 &dot_policy,
-                json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,
+                json!({"principal":"999k-cloud-dot","mailbox":"dot","enabled":true,
                 "token_sha256":digest,"registration":registration}),
             ),
             (
@@ -232,7 +232,7 @@ printf '%s %s\n' "$1" "$2" >> "$0.out"
     }
 
     fn managed_command(&self, port: u16) -> Command {
-        let registry_dir = self.home.join(".pigeonmq-lifecycle");
+        let registry_dir = self.home.join(".999k-lifecycle");
         if !registry_dir.exists() {
             fs::create_dir(&registry_dir).unwrap();
             fs::set_permissions(&registry_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -241,7 +241,7 @@ printf '%s %s\n' "$1" "$2" >> "$0.out"
             &registry_dir.join("profiles.json"),
             json!({
                 "port":port,
-                "registration":self.home.join("pigeonmq-cloud-registration.json"),
+                "registration":self.home.join("999k-cloud-registration.json"),
                 "relay_command":null,"profiles":{}
             })
             .to_string(),
@@ -263,7 +263,7 @@ printf '%s %s\n' "$1" "$2" >> "$0.out"
     }
 
     fn state(&self) -> Value {
-        fs::read(self.home.join("pigeonmq-cloud-state.json"))
+        fs::read(self.home.join("999k-cloud-state.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(Value::Null)
@@ -330,7 +330,7 @@ printf '%s %s\n' "$1" "$2" >> "$0.out"
     }
 
     fn assert_redaction(&self) {
-        for name in ["stdout", "stderr", "pigeonmq-cloud-state.json"] {
+        for name in ["stdout", "stderr", "999k-cloud-state.json"] {
             let content = fs::read_to_string(self.home.join(name)).unwrap();
             for marker in [BODY, TOKEN, CHILD_TEXT, &self.id] {
                 assert!(!content.contains(marker));
@@ -381,7 +381,7 @@ fn hub_modes_exclude_the_same_queue_on_other_ports_and_allow_distinct_queues() {
     independent.assert_marker();
     other.stop(false);
     primary.stop(false);
-    let lock = fixture.home.join("pigeonmq-cloud-queue.sqlite3.hub.lock");
+    let lock = fixture.home.join("999k-cloud-queue.sqlite3.hub.lock");
     let metadata = fs::metadata(&lock).unwrap();
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 
@@ -410,7 +410,7 @@ fn hub_modes_exclude_the_same_queue_on_other_ports_and_allow_distinct_queues() {
 #[test]
 fn unsafe_hub_lock_is_not_followed_or_replaced() {
     let fixture = Fixture::new(listener().local_addr().unwrap().port());
-    let lock = fixture.home.join("pigeonmq-cloud-queue.sqlite3.hub.lock");
+    let lock = fixture.home.join("999k-cloud-queue.sqlite3.hub.lock");
     let victim = fixture.home.join("unrelated-file");
     write(&victim, "keep this file", 0o600);
     std::os::unix::fs::symlink(&victim, &lock).unwrap();
@@ -534,7 +534,7 @@ fn a_hard_runner_exit_releases_hub_and_owned_groups_before_restart() {
 fn a_foreign_local_http_listener_and_stale_state_cannot_start_companions() {
     let foreign = listener();
     let fixture = Fixture::new(foreign.local_addr().unwrap().port());
-    let state = fixture.home.join("pigeonmq-cloud-state.json");
+    let state = fixture.home.join("999k-cloud-state.json");
     let mut runner = fixture.runner();
     wait("blocked hub startup", || {
         (fixture.state()["state"] == "recovering").then_some(())
@@ -710,6 +710,6 @@ fn malformed_and_non_private_manifests_fail_without_starting_children() {
         let output = fixture.command().output().unwrap();
         assert!(!output.status.success());
         assert!(!String::from_utf8_lossy(&output.stderr).contains(CHILD_TEXT));
-        assert!(!fixture.home.join("pigeonmq-cloud-run.lock").exists());
+        assert!(!fixture.home.join("999k-cloud-run.lock").exists());
     }
 }

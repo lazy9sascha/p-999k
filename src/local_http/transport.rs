@@ -114,6 +114,8 @@ pub(super) struct Input {
     pub(super) authorization: Vec<Vec<u8>>,
     pub(super) access_assertions: Vec<Vec<u8>>,
     pub(super) sdk_headers: Vec<(String, Vec<u8>)>,
+    /// This private-socket client understands the current tool names in a list.
+    pub(super) current_tool_names: bool,
 }
 pub(super) fn mcp_probe_input(authority: &str, path: &str, bearer: &str) -> Input {
     Input {
@@ -121,6 +123,7 @@ pub(super) fn mcp_probe_input(authority: &str, path: &str, bearer: &str) -> Inpu
         length: 0,
         authorization: vec![format!("Bearer {bearer}").into_bytes()],
         access_assertions: Vec::new(),
+        current_tool_names: false,
         sdk_headers: [
             ("Host", authority),
             ("Content-Type", "application/json"),
@@ -184,6 +187,7 @@ pub(super) fn parse_head(
             authorization: Vec::new(),
             access_assertions: Vec::new(),
             sdk_headers: Vec::new(),
+            current_tool_names: false,
         });
     }
     // This bearer-authenticated server does not publish OAuth metadata. Return
@@ -249,6 +253,10 @@ pub(super) fn parse_head(
         .collect();
     Ok(Input {
         sdk_headers,
+        current_tool_names: matches!(
+            values(p_999k::mailbox_tools::CURRENT_NAMES_HEADER).as_slice(),
+            [b"1"]
+        ),
         path: path.to_owned(),
         length,
         authorization: values("authorization")

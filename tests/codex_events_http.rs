@@ -85,7 +85,7 @@ fn prepared_codex_events_are_exposed_only_on_the_existing_authenticated_hub_rout
     let policy = dir
         .path()
         .join(p_999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+    let registration = dir.path().join("999k-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     for (path, value) in [
@@ -259,7 +259,7 @@ fn codex_mailbox_without_events_serves_manual_tools_without_preparation() {
     let policy = dir
         .path()
         .join(p_999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+    let registration = dir.path().join("999k-cloud-registration.json");
     let mut queue = Queue::open(&db).unwrap();
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     let token = "synthetic-mailbox-without-events";
@@ -460,7 +460,7 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     let policy = dir
         .path()
         .join(p_999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+    let registration = dir.path().join("999k-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     let token = "synthetic-shared-policy";
@@ -614,18 +614,14 @@ mod ask {
             let queue = Queue::open(&db).unwrap();
             std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
             replace_private(&dir.join("question"), QUESTION.as_bytes()).unwrap();
-            replace_private(
-                &dir.join("pigeonmq-cloud-codex-header"),
-                b"Bearer ask-fixture",
-            )
-            .unwrap();
+            replace_private(&dir.join("999k-cloud-codex-header"), b"Bearer ask-fixture").unwrap();
             let registered = json!({
                 "codex-cloud":{"mailbox":"codex-cloud","revoked":false},
                 "dot":{"mailbox":"dot","revoked":false},
                 PEER:{"mailbox":PEER,"revoked":false}
             });
             replace_private(
-                &dir.join("pigeonmq-cloud-registration.json"),
+                &dir.join("999k-cloud-registration.json"),
                 registered.to_string().as_bytes(),
             )
             .unwrap();
@@ -816,7 +812,7 @@ mod ask {
         let resume = ["--original-id", &id];
         assert_eq!(hub.ask(PEER, &resume, 0)["body"], ANSWER);
         replace_private(
-            &hub.home.path().join("pigeonmq-cloud-codex-header"),
+            &hub.home.path().join("999k-cloud-codex-header"),
             b"wrong-ask-fixture",
         )
         .unwrap();

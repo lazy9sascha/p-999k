@@ -92,7 +92,7 @@ pub(super) fn mount(
                     .map_err(|_| invalid())?;
             let bearer_file = if hosted_dot
                 && path == "/dot/mcp"
-                && binding.bearer_file == Path::new(crate::lifecycle::HOSTED_DOT_BEARER)
+                && binding.bearer_file == Path::new(&crate::lifecycle::hosted_dot_bearer_name(home))
             {
                 crate::lifecycle::hosted_dot_bearer_file(home)?
             } else {

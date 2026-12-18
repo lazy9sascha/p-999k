@@ -1,5 +1,6 @@
 //! The optional private launchd companions.
 use super::{Args, QUEUE};
+use p_999k::old_names::file;
 use p_999k::{mailbox_catalog as catalog, private_file::MAX_PRIVATE_CONFIG_BYTES};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -159,7 +160,7 @@ impl Manifest {
             let mut args = vec![
                 "notify-arrivals".into(),
                 "--queue".into(),
-                a.home.join(QUEUE).into(),
+                file(&a.home, QUEUE).into(),
                 "--registration".into(),
                 relay.registration.clone().into(),
                 "--state".into(),

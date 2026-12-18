@@ -2,6 +2,7 @@
 use crate::{
     MAX_ORDINARY_REQUEST_BYTES, deferred_mailbox,
     mailbox_catalog::{self, Adapter},
+    old_names,
 };
 use serde_json::{Value, json};
 
@@ -24,21 +25,25 @@ pub fn inbox_tool() -> Value {
 /// Old MCP clients can keep calling tools by the names they already discovered.
 pub fn canonical_tool_name(name: &str) -> std::borrow::Cow<'_, str> {
     match name
-        .strip_prefix("pigeonmq_")
-        .or_else(|| name.strip_prefix("radio999k_"))
+        .strip_prefix(old_names::OLD_TOOL)
+        .or_else(|| name.strip_prefix(old_names::PREVIOUS_TOOL))
     {
         Some(suffix) => std::borrow::Cow::Owned(format!("p-999k_{suffix}")),
         None => std::borrow::Cow::Borrowed(name),
     }
 }
 
-/// The private socket uses names understood by installed stdio clients of either brand.
+/// A private-socket client asks for the current tool names with this header. The hub lists
+/// the old names to a client that does not send it.
+pub const CURRENT_NAMES_HEADER: &str = "p999k-tool-names";
+
+/// The names that every stdio client up to 0.3.18 understands.
 pub fn legacy_tool_name(name: &str) -> std::borrow::Cow<'_, str> {
     match name
         .strip_prefix("p-999k_")
-        .or_else(|| name.strip_prefix("radio999k_"))
+        .or_else(|| name.strip_prefix(old_names::PREVIOUS_TOOL))
     {
-        Some(suffix) => std::borrow::Cow::Owned(format!("pigeonmq_{suffix}")),
+        Some(suffix) => std::borrow::Cow::Owned(format!("{}{suffix}", old_names::OLD_TOOL)),
         None => std::borrow::Cow::Borrowed(name),
     }
 }

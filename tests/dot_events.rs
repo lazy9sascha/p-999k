@@ -89,7 +89,7 @@ impl Fixture {
         );
         put(
             &policy,
-            &json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,"token_sha256":Sha256::digest(TOKEN).iter().map(|b| format!("{b:02x}")).collect::<String>(),"registration":registry,"events":{"callback_hosts":["callback.example.com"],"resolver":std::env::current_exe().unwrap()}}),
+            &json!({"principal":"999k-cloud-dot","mailbox":"dot","enabled":true,"token_sha256":Sha256::digest(TOKEN).iter().map(|b| format!("{b:02x}")).collect::<String>(),"registration":registry,"events":{"callback_hosts":["callback.example.com"],"resolver":std::env::current_exe().unwrap()}}),
         );
         Self {
             _dir: dir,
@@ -282,11 +282,11 @@ fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(owner, "pigeonmq-cloud-dot");
+    assert_eq!(owner, "999k-cloud-dot");
     let expires: f64 = f
         .conn()
         .query_row(
-            "SELECT expires FROM dot_event_subscriptions WHERE owner='pigeonmq-cloud-dot'",
+            "SELECT expires FROM dot_event_subscriptions WHERE owner='999k-cloud-dot'",
             [],
             |r| r.get(0),
         )
@@ -453,7 +453,7 @@ fn events_are_opt_in_expiring_and_use_a_separate_dot_lock() {
     p["principal"] = json!("codex-cloud");
     put(&f.policy, &p);
     assert!(Runtime::new(&f.db, &f.policy).is_err());
-    p["principal"] = json!("pigeonmq-cloud-dot");
+    p["principal"] = json!("999k-cloud-dot");
     p.as_object_mut().unwrap().remove("events");
     put(&f.policy, &p);
     assert!(Runtime::new(&f.db, &f.policy).unwrap().is_none());

@@ -1,4 +1,5 @@
 //! Stage a dedicated reply bearer without changing the active mailbox registration.
+use p_999k::old_names::file;
 use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,8 +11,8 @@ use std::{
 };
 
 const MAILBOX: &str = "instinct";
-const POLICY: &str = "pigeonmq-cloud-instinct-policy.json";
-const TOKEN: &str = "pigeonmq-cloud-instinct-token";
+const POLICY: &str = "999k-cloud-instinct-policy.json";
+const TOKEN: &str = "999k-cloud-instinct-token";
 const TOKEN_LEN: u64 = 64;
 
 fn read_private(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
@@ -58,8 +59,8 @@ pub(crate) fn stage(home: &Path) -> io::Result<Value> {
         ));
     }
     let home = home.canonicalize()?;
-    let policy_path = home.join(POLICY);
-    let token_path = home.join(TOKEN);
+    let policy_path = file(&home, POLICY);
+    let token_path = file(&home, TOKEN);
     let policy = read_private(&policy_path, MAX_PRIVATE_CONFIG_BYTES)?;
     let created = policy.is_none();
     let token = match read_private(&token_path, TOKEN_LEN)? {

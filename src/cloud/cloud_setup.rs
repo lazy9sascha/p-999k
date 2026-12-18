@@ -1,9 +1,12 @@
 //! Set up an independent checkout and detect installed app bundles without enabling access.
 use crate::{
-    cloud_credentials::{self, App, KEYCHAIN_SERVICE},
+    cloud_credentials::{self, App},
     mailbox_startup::{QUEUE, REGISTRATION as REGISTRY},
 };
-use p_999k::mailbox_catalog as catalog;
+use p_999k::{
+    mailbox_catalog as catalog,
+    old_names::{self, file},
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -13,6 +16,13 @@ use std::{
 };
 
 pub(crate) fn require_home(path: &Path) -> io::Result<PathBuf> {
+    let home = private_home(path)?;
+    old_names::check(&home)?;
+    Ok(home)
+}
+
+/// The directory checks alone. The name migration works on a home that `require_home` refuses.
+pub(crate) fn private_home(path: &Path) -> io::Result<PathBuf> {
     // Strip trailing separators and dot components before the no-follow open.
     let path: PathBuf = path.components().collect();
     let directory = fs::OpenOptions::new()
@@ -67,7 +77,7 @@ pub(crate) fn create_settings(path: &Path, value: &Value) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-const DOT_TUNNEL_DIR: &str = "pigeonmq-cloud-dot-secure-tunnel";
+const DOT_TUNNEL_DIR: &str = "999k-cloud-dot-secure-tunnel";
 
 // Do not replace authenticated account admission with a plan, app, or user assertion.
 // The public Dot and tunnel APIs reviewed for this command do not supply that signal.
@@ -82,7 +92,7 @@ pub(crate) fn dot_tunnel_setup() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 pub(crate) fn dot_tunnel_status(path: &Path) -> io::Result<()> {
     let home = require_home(path)?;
-    let dir = home.join(DOT_TUNNEL_DIR);
+    let dir = file(&home, DOT_TUNNEL_DIR);
     if !existing_dot_tunnel_inputs(&dir)? {
         println!("not-configured");
         return Ok(());
@@ -137,9 +147,9 @@ fn existing_dot_tunnel_inputs(dir: &Path) -> io::Result<bool> {
     reason = "dot-tunnel-setup needs authenticated workspace admission before preparing its mailbox"
 )]
 fn prepare_dot(home: &Path) -> io::Result<()> {
-    let queue = home.join(QUEUE);
+    let queue = file(home, QUEUE);
     check_private(&queue)?;
-    let registration = home.join(REGISTRY);
+    let registration = file(home, REGISTRY);
     let registrations = p_999k::registration::load_registrations(&registration)
         .map_err(|(_, reason)| io::Error::other(reason))?;
     let policy = cloud_credentials::policy_path(home, App::Dot);
@@ -170,7 +180,7 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
         create_settings(
             &policy,
             &json!({
-                "principal": "pigeonmq-cloud-dot", "mailbox": "dot", "registration": registration,
+                "principal": old_names::DOT_PRINCIPAL, "mailbox": "dot", "registration": registration,
                 "token_sha256": "keychain", "enabled": true
             }),
         )?;
@@ -221,7 +231,7 @@ fn probe_dot(queue: PathBuf, policy: PathBuf, bearer: &str) -> io::Result<()> {
     let initialize = dispatch(&serde_json::to_vec(&request)?)?;
     if !matches!(
         initialize["result"]["serverInfo"]["name"].as_str(),
-        Some("999k-dot" | "pigeonmq-cloud-dot")
+        Some("999k-dot" | old_names::OLD_DOT_PRINCIPAL)
     ) {
         return Err(io::Error::other("Local Dot MCP initialize failed"));
     }
@@ -277,7 +287,7 @@ fn app_bundle(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
 }
 
 fn discover_at(home: &Path, app_roots: &[PathBuf]) -> io::Result<Vec<Value>> {
-    let registry = home.join(REGISTRY);
+    let registry = file(home, REGISTRY);
     let mut apps = vec![];
     let chatgpt = app_bundle(app_roots, "ChatGPT");
     for app in catalog::http_profiles().iter().filter_map(App::for_profile) {
@@ -305,26 +315,27 @@ fn discover_at(home: &Path, app_roots: &[PathBuf]) -> io::Result<Vec<Value>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
         };
-        let settings_path = home.join(format!("pigeonmq-cloud-{}-settings.json", app.slug()));
+        let settings_path = file(home, &format!("999k-cloud-{}-settings.json", app.slug()));
         let credential_field = match app {
             App::Muse => "Custom Connector: enter the bearer in the Secure Credentials Store.",
             App::Dot | App::GrokBot => {
                 "Use an app-provided secure Bearer field if available. This setup does not verify one."
             }
         };
+        let item = cloud_credentials::account(home, app)?;
         let settings = json!({
             "connector": {
                 "name": format!("999k-{}", app.slug()),
                 "endpoint": {
-                    "state_file": home.join("pigeonmq-cloud-state.json"),
+                    "state_file": file(home, "999k-cloud-state.json"),
                     "required_state": "connected",
                     "origin_field": "public_origin",
                     "route": app.http_profile().route,
                 },
                 "auth": {
                     "type": "bearer",
-                    "keychain_service": KEYCHAIN_SERVICE,
-                    "keychain_account": cloud_credentials::account(home, app)?,
+                    "keychain_service": item.service,
+                    "keychain_account": item.account,
                     "credential_field": credential_field,
                 },
             },
@@ -363,8 +374,8 @@ fn discover_at(home: &Path, app_roots: &[PathBuf]) -> io::Result<Vec<Value>> {
             "mailbox": catalog::codex().mailbox,
             "events": "p-999k.message.created",
         },
-        "queue": home.join(QUEUE),
-        "server_policy": home.join(catalog::codex_http().policy_file),
+        "queue": file(home, QUEUE),
+        "server_policy": file(home, catalog::codex_http().policy_file),
         "registration": registry,
         "events_prepare_command": "codex-prepare",
         "subscription_requirement": "Bind an authorized platform Events subscription to the selected Cloud conversation.",
@@ -373,7 +384,7 @@ fn discover_at(home: &Path, app_roots: &[PathBuf]) -> io::Result<Vec<Value>> {
         catalog::codex().mailbox,
         bundle,
         detection,
-        &home.join("pigeonmq-cloud-codex-settings.json"),
+        &file(home, "999k-cloud-codex-settings.json"),
         &codex,
     )?);
     Ok(apps)
@@ -400,8 +411,8 @@ pub(crate) fn resolve_home(home: Option<PathBuf>) -> PathBuf {
     if let Some(h) = home {
         return h;
     }
-    if let Some(path) = ["RADIO999K_HOME", "PIGEONMQ_HOME"]
-        .into_iter()
+    if let Some(path) = old_names::variables("HOME")
+        .iter()
         .filter_map(std::env::var_os)
         .map(PathBuf::from)
         .find(|path| path.is_absolute())
@@ -412,7 +423,7 @@ pub(crate) fn resolve_home(home: Option<PathBuf>) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_default();
     let new_default = user_home.join(".999k");
-    let legacy_user_home = user_home.join(".pigeonmq");
+    let legacy_user_home = user_home.join(old_names::OLD_USER_HOME);
     for path in [&new_default, &legacy_user_home] {
         // Treat invalid or inaccessible entries as present. Setup must surface a
         // bad existing home rather than silently starting a second queue.
@@ -423,24 +434,28 @@ pub(crate) fn resolve_home(home: Option<PathBuf>) -> PathBuf {
     // An unrelated project .local directory must not become a 999K home.
     let legacy_checkout_home = Path::new(".local");
     if legacy_checkout_home.exists() {
-        let staged = |name: &str| legacy_checkout_home.join(name).symlink_metadata().is_ok();
+        let staged = |name: &str| {
+            [Some(name.to_owned()), old_names::old_name(name)]
+                .into_iter()
+                .flatten()
+                .any(|name| legacy_checkout_home.join(name).symlink_metadata().is_ok())
+        };
         if [
             QUEUE,
             REGISTRY,
-            "pigeonmq-cloud-state.json",
-            ".pigeonmq-lifecycle",
+            "999k-cloud-state.json",
+            ".999k-lifecycle",
             "local-mailboxes",
             "hosted-enrollment.json",
             "hosted-connection.json",
             "hosted-connector.token",
-            "pigeonmq-cloud-codex-header",
+            "999k-cloud-codex-header",
             "grok-webhook-keychain",
         ]
         .into_iter()
         .any(staged)
             || catalog::http_profiles().iter().any(|profile| {
-                staged(profile.policy_file)
-                    || staged(&format!("pigeonmq-cloud-{}-header", profile.id))
+                staged(profile.policy_file) || staged(&format!("999k-cloud-{}-header", profile.id))
             })
         {
             return legacy_checkout_home.to_path_buf();
@@ -454,7 +469,7 @@ pub(crate) fn quickstart(home: &Path) -> Result<(), Box<dyn std::error::Error>> 
     }
     let (home, _) = initialize_home(home)?;
     p_999k::private_file::replace_private(
-        &home.join(REGISTRY),
+        &file(&home, REGISTRY),
         br#"{"instinct":{"mailbox":"instinct","revoked":false}}"#,
     )?;
     let result = crate::reply_mailbox_setup::stage(&home, "instinct")?;
@@ -471,7 +486,7 @@ pub(crate) fn initialize_home(path: &Path) -> Result<(PathBuf, bool), Box<dyn st
         Err(error) => return Err(error.into()),
     }
     let home = require_home(path)?;
-    let queue = home.join(QUEUE);
+    let queue = file(&home, QUEUE);
     let created = if create_private(&queue)?.is_some() {
         p_999k::Queue::open(&queue)?;
         true
@@ -485,7 +500,7 @@ pub(crate) fn initialize_home(path: &Path) -> Result<(PathBuf, bool), Box<dyn st
 
 fn muse_settings(home: &Path, peer: &str) -> io::Result<PathBuf> {
     use std::io::Read;
-    let registry = home.join(REGISTRY);
+    let registry = file(home, REGISTRY);
     let policy = cloud_credentials::policy_path(home, App::Muse);
     let policy_exists = match policy.symlink_metadata() {
         Ok(_) => {
@@ -584,21 +599,22 @@ fn setup_muse_with(
     if custody["matches_policy"] != true {
         return Err(format!("Muse matches_policy=false. Check local custody:\n  999k credentials --home {home_arg} --app muse status\nIf Keychain is authoritative, explicitly select its existing token:\n  999k credentials --home {home_arg} --app muse reissue --token-file /ABSOLUTE_PRIVATE_TOKEN_FILE --use-stored-token\nUpdate the connector after repair.").into());
     }
-    crate::local_http::prepare_muse(&home.join(QUEUE), &policy)?;
-    if !crate::local_http::check_muse(&home.join(QUEUE), &policy)? {
+    crate::local_http::prepare_muse(&file(&home, QUEUE), &policy)?;
+    if !crate::local_http::check_muse(&file(&home, QUEUE), &policy)? {
         return Err("Muse storage remains unprepared".into());
     }
     let mut missing_tunnel_inputs = Vec::new();
-    for name in [
-        "pigeonmq-cloud-tunnel-ed25519",
-        "pigeonmq-cloud-tunnel-known_hosts",
-    ] {
-        match home.join(name).symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                missing_tunnel_inputs.push(name)
-            }
+    for name in ["999k-cloud-tunnel-ed25519", "999k-cloud-tunnel-known_hosts"] {
+        let path = file(&home, name);
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing_tunnel_inputs.push(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             Err(error) => return Err(error.into()),
-            Ok(_) => check_private(&home.join(name))?,
+            Ok(_) => check_private(&path)?,
         }
     }
     Ok(json!({"state": "ready_local_only", "home": home,
@@ -645,7 +661,7 @@ fn setup_grok_config(path: &Path, token_sha256: &str) -> io::Result<Value> {
         ));
     }
     let home = require_home(path)?;
-    let registration = home.join(REGISTRY);
+    let registration = file(&home, REGISTRY);
     let registration_text = registration
         .to_str()
         .ok_or_else(|| io::Error::other("Hub home path must be UTF-8"))?;
@@ -847,7 +863,7 @@ mod tests {
         }
         assert_eq!(fs::read(&policy).unwrap(), before_policy);
         assert_eq!(fs::read(home.join(REGISTRY)).unwrap(), before_registry);
-        for file in [QUEUE, REGISTRY, "pigeonmq-cloud-muse-policy.json"] {
+        for file in [QUEUE, REGISTRY, "999k-cloud-muse-policy.json"] {
             assert_eq!(fs::metadata(home.join(file)).unwrap().mode() & 0o777, 0o600);
         }
         value["operations"] = json!(["read", "reply"]);
@@ -1018,7 +1034,7 @@ mod tests {
             assert_eq!(dot["status"], status);
             assert_eq!(
                 dot["settings"],
-                json!(home.join("pigeonmq-cloud-dot-settings.json"))
+                json!(home.join("999k-cloud-dot-settings.json"))
             );
         };
 
@@ -1026,7 +1042,7 @@ mod tests {
         assert_eq!(initial["queue_created"], true);
         assert_dot(&initial, &roots[0], "created_settings");
 
-        let settings = home.join("pigeonmq-cloud-dot-settings.json");
+        let settings = home.join("999k-cloud-dot-settings.json");
         let dot_draft: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
         assert_eq!(dot_draft["connector"]["endpoint"]["route"], "/dot/mcp");
         assert_eq!(fs::metadata(&settings).unwrap().mode() & 0o777, 0o600);
@@ -1088,10 +1104,9 @@ mod tests {
         assert_eq!(result[2]["status"], "created_settings");
         assert_eq!(result[3]["detection"], "not_found");
         assert_eq!(result[3]["status"], "created_settings");
-        let codex: Value = serde_json::from_slice(
-            &fs::read(home.join("pigeonmq-cloud-codex-settings.json")).unwrap(),
-        )
-        .unwrap();
+        let codex: Value =
+            serde_json::from_slice(&fs::read(home.join("999k-cloud-codex-settings.json")).unwrap())
+                .unwrap();
         assert_eq!(codex["queue"], json!(home.join(QUEUE)));
         assert_eq!(codex["connector"]["route"], "/codex/mcp");
         assert_eq!(codex["connector"]["transport"], "openai_secure_mcp_tunnel");
@@ -1100,7 +1115,7 @@ mod tests {
         assert!(codex.get("run_arguments").is_none());
         assert_eq!(codex["events_prepare_command"], "codex-prepare");
         assert!(codex.get("bridge").is_none());
-        let settings = home.join("pigeonmq-cloud-muse-settings.json");
+        let settings = home.join("999k-cloud-muse-settings.json");
         let registry = home.join(REGISTRY);
         assert_eq!(fs::metadata(&settings).unwrap().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(&registry).unwrap().mode() & 0o777, 0o600);
@@ -1109,9 +1124,9 @@ mod tests {
         assert_eq!(draft["connector"]["endpoint"]["route"], "/muse/mcp");
         assert_eq!(
             draft["connector"]["auth"]["keychain_service"],
-            KEYCHAIN_SERVICE
+            old_names::KEYCHAIN_SERVICE
         );
-        assert!(!home.join("pigeonmq-cloud-muse-policy.json").exists());
+        assert!(!home.join("999k-cloud-muse-policy.json").exists());
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&registry).unwrap()).unwrap(),
             json!({})

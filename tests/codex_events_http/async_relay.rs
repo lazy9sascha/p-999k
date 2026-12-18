@@ -35,7 +35,7 @@ impl Harness {
         let db = home.path().join("queue.db");
         let queue = Queue::open(&db).unwrap();
         fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-        let bearer = home.path().join("pigeonmq-cloud-codex-header");
+        let bearer = home.path().join("999k-cloud-codex-header");
         replace_private(&bearer, format!("Bearer {TOKEN}").as_bytes()).unwrap();
         let digest = Sha256::digest(TOKEN.as_bytes())
             .iter()
@@ -65,7 +65,7 @@ impl Harness {
             PEER:{"mailbox":PEER,"revoked":false}
         });
         replace_private(
-            &home.path().join("pigeonmq-cloud-registration.json"),
+            &home.path().join("999k-cloud-registration.json"),
             registration.to_string().as_bytes(),
         )
         .unwrap();
@@ -117,7 +117,7 @@ impl Harness {
                 "--bearer-file",
                 self.home
                     .path()
-                    .join("pigeonmq-cloud-codex-header")
+                    .join("999k-cloud-codex-header")
                     .to_str()
                     .unwrap(),
                 "--peer",

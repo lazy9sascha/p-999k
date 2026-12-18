@@ -1,4 +1,5 @@
 //! Registered SSH tunnel providers and their trusted hostnames.
+use p_999k::old_names::file;
 use serde_json::Value;
 use std::path::Path;
 use tokio::process::Command;
@@ -17,8 +18,8 @@ impl Provider {
         name: "tunnl",
         domain_suffix: ".tunnl.gg",
         destination: "stable@proxy.tunnl.gg",
-        identity_file: "pigeonmq-cloud-tunnel-ed25519",
-        known_hosts_file: "pigeonmq-cloud-tunnel-known_hosts",
+        identity_file: "999k-cloud-tunnel-ed25519",
+        known_hosts_file: "999k-cloud-tunnel-known_hosts",
     };
 
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -69,10 +70,10 @@ impl Provider {
         let mut command = Command::new("/usr/bin/ssh");
         command
             .args(["-F", "/dev/null", "-n", "-T", "-i"])
-            .arg(home.join(self.identity_file));
+            .arg(file(home, self.identity_file));
         command.arg("-o").arg(format!(
             "UserKnownHostsFile={}",
-            home.join(self.known_hosts_file).display()
+            file(home, self.known_hosts_file).display()
         ));
         for option in [
             "GlobalKnownHostsFile=/dev/null",

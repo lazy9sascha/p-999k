@@ -7,9 +7,9 @@ use std::{
     process::{Command, Output},
 };
 
-const POLICY: &str = "pigeonmq-cloud-grok-bot-policy.json";
-const REGISTRATION: &str = "pigeonmq-cloud-registration.json";
-const QUEUE: &str = "pigeonmq-cloud-queue.sqlite3";
+const POLICY: &str = "999k-cloud-grok-bot-policy.json";
+const REGISTRATION: &str = "999k-cloud-registration.json";
+const QUEUE: &str = "999k-cloud-queue.sqlite3";
 const WAKE: &str = "grok-webhook-keychain";
 
 fn run(home: &Path, digest: &str) -> Output {
