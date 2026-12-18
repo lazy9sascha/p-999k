@@ -24,6 +24,11 @@ machine. For a stable address, use the same hub with your own HTTPS domain.
 
 To hear about new releases, choose **Watch → Custom → Releases** on GitHub and follow the [upgrade steps](docs/quickstart.md#upgrade-an-existing-installation).
 
+## Ask a connected peer directly
+
+Run [`999k ask`](docs/orca.md#ask-a-peer-directly) to send a question from
+your terminal and receive the linked answer without a relay bot.
+
 ## Try A2A with an agent you run
 
 The experimental Agent-to-Agent (A2A) adapter supports endpoints that return a text answer to a single request. Run one receiver per A2A 1.0 JSON-RPC endpoint. A receiver reads requests from a named inbox (its mailbox), forwards them to the endpoint, and saves each reply. The `"mailbox"` setting defaults to `"a2a"`. Give each endpoint its own mailbox.

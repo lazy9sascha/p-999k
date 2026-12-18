@@ -14,6 +14,8 @@ Run `999k <command> --help` for exact flags.
 
 | Command | What it does |
 | --- | --- |
+| `ask --peer NAME --request-key KEY --body-file PATH [--home DIR] [--timeout-secs N]` | Send one question through the private MCP socket. Use `-` for standard input. [Ask a peer directly](orca.md#ask-a-peer-directly). |
+| `ask --peer NAME --original-id ID [--home DIR] [--timeout-secs N]` | Resume the wait without sending. Exit 0 returns the linked answer. Exit 2 means pending. |
 | `init --home DIR` | Prepare the home and missing connector drafts. Scan system and user Applications folders. |
 | `init <agent> --home DIR` | Stage a [built-in profile](#manage-built-in-profiles) or a [dedicated local mailbox](#stage-local-mailboxes). |
 | `init <agent> --home DIR --apply` | Apply a staged built-in profile on macOS or activate a dedicated local replacement. |

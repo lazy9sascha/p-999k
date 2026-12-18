@@ -43,6 +43,10 @@ skills/                   One setup skill per agent: skills/999k-<agent>/SKILL.m
 schemas/                  Triage record schema and examples
 ```
 
+## Direct peer requests
+
+When the owner requests a direct, model-free relay, use [`999k ask`](docs/orca.md#ask-a-peer-directly) from the project. Use one request key per question and send the approved text unchanged. Resume a pending wait with the same peer and original ID. Keep IDs private. Return the linked answer to the caller. Do not send the question through a relay bot as well. If the installed CLI lacks `ask`, use the binary from this checkout.
+
 ## Build and test
 
 ```sh

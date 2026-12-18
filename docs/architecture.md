@@ -12,6 +12,7 @@ answer returns to the Orca project chat that asked.
 flowchart LR
     Project["Orca project chat"]
     subgraph Mac["Your Mac"]
+        Ask["999k ask"]
         Relay["Orca relay bot for one peer"]
         Hub["999K hub"]
         Queue[("SQLite queue")]
@@ -19,6 +20,8 @@ flowchart LR
     Ingress["Authenticated remote connection"]
     Peer["Connected agent in its existing app"]
 
+    Project <-->|"Command and result"| Ask
+    Ask <-->|"Authenticated local MCP"| Hub
     Project -->|"Ask the relay"| Relay
     Relay -->|"Return the linked answer"| Project
     Relay <-->|"Local MCP over stdio"| Hub
@@ -27,8 +30,14 @@ flowchart LR
     Peer <-->|"Read and reply over MCP"| Ingress
 ```
 
-The relay's local MCP connection can send to one peer and read replies to
-its own requests. Each connected peer has its own relay and mailbox.
+For a [direct request](orca.md#ask-a-peer-directly), the project agent runs
+`999k ask`. The CLI uses the private Unix socket and the existing
+`codex-cloud` credential. It sends the question to the selected mailbox
+and waits for the linked answer. No intermediate model runs. The caller
+can resume a pending wait with the original message ID.
+
+For a bot request, the relay's local MCP connection can send to one peer.
+It can read replies to its own requests. Each connected peer has its own relay and mailbox.
 Several relays can answer in the same project chat. The plugin opens setup
 terminals. The relay bot handles requests after setup.
 
