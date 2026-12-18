@@ -1,14 +1,14 @@
 {
-  "name": "radio999k-local-test",
+  "name": "p-999k-local-test",
   "interface": {
     "displayName": "999K Local Test"
   },
   "plugins": [
     {
-      "name": "radio999k-preview",
+      "name": "p-999k-preview",
       "source": {
         "source": "local",
-        "path": "./plugins/radio999k-preview"
+        "path": "./plugins/p-999k-preview"
       },
       "policy": {
         "installation": "AVAILABLE",

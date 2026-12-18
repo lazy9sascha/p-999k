@@ -4,12 +4,13 @@ Use a clean Apple Silicon macOS VM with a GUI login. This procedure tests an unp
 
 ## Build the catalog
 
-On an Apple Silicon Mac, build the native archive. The packaging script prints the versioned archive path.
+On an Apple Silicon Mac, build the native archive. The packaging script prints the versioned archive path. It needs a registration origin. This test does not use one, so the example gives a placeholder.
 
 ```sh
 (
 	set -e
 	build_dir=$(mktemp -d "${TMPDIR:-/tmp}/999k-codex.XXXXXX")
+	export P999K_RELEASE_REGISTRATION_URL=https://registration.example.invalid
 	archive=$(scripts/package-release.sh aarch64-apple-darwin "$build_dir")
 	sha=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
 	python3 packaging/codex/render.py "$archive" "$sha" target/codex-test-catalog
@@ -27,11 +28,11 @@ Create the explicit preview marker. Do not create the hub directory yourself.
 
 ```sh
 umask 077
-mkdir "$HOME/.pmq-codex-preview"
-printf '%s\n' pigeonmq-codex-local-preview-v1 > "$HOME/.pmq-codex-preview/enable"
+mkdir "$HOME/.999k-codex-preview"
+printf '%s\n' p-999k-codex-local-preview-v1 > "$HOME/.999k-codex-preview/enable"
 export CODEX_HOME="$HOME/p999k-test-codex"
 codex plugin marketplace add /absolute/path/to/codex-test-catalog
-codex plugin add radio999k-preview@radio999k-local-test
+codex plugin add p-999k-preview@p-999k-local-test
 ```
 
 Start a fresh local Codex session. Check that 999K appears in the MCP list.
@@ -53,7 +54,7 @@ The binary, queue, and bearer are outside the plugin cache.
 To stop the hub before you discard the guest, retire its Cue profile with the installed preview binary:
 
 ```sh
-"$HOME/.pmq-codex-preview/pigeonmq" remove cue --apply --home "$HOME/.pmq-codex-preview/hub"
+"$HOME/.999k-codex-preview/999k" remove cue --apply --home "$HOME/.999k-codex-preview/hub"
 ```
 
 Retirement does not delete the queue. Discard the guest to erase its synthetic data.
