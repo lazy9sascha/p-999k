@@ -726,11 +726,26 @@ pub(crate) fn saved_route_provider(home: &Path, route: &str) -> Result<Option<Ur
     https_origin(&saved.origin).map(Some)
 }
 
+const REGISTRATION_URL_VARIABLES: [&str; 3] = [
+    "P999K_REGISTRATION_URL",
+    "RADIO999K_REGISTRATION_URL",
+    "PIGEONMQ_REGISTRATION_URL",
+];
+
 fn registration_origin() -> Result<Url, String> {
-    let configured = std::env::var_os("RADIO999K_REGISTRATION_URL")
-        .or_else(|| std::env::var_os("PIGEONMQ_REGISTRATION_URL"))
-        .or_else(|| (!RELEASE_ORIGIN.is_empty()).then(|| RELEASE_ORIGIN.into()))
-        .ok_or("This build has no hosted registration provider. Use an operator-configured build or set RADIO999K_REGISTRATION_URL to your operator’s HTTPS origin.")?
+    registration_origin_from(|name| std::env::var_os(name), RELEASE_ORIGIN)
+}
+
+/// The first variable that is set decides. An invalid value is an error, never a reason to try the next name.
+fn registration_origin_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    compiled: &str,
+) -> Result<Url, String> {
+    let configured = REGISTRATION_URL_VARIABLES
+        .iter()
+        .find_map(|name| var(name))
+        .or_else(|| (!compiled.is_empty()).then(|| compiled.into()))
+        .ok_or("This build has no hosted registration provider. Use an operator-configured build or set P999K_REGISTRATION_URL to your operator’s HTTPS origin.")?
         .into_string()
         .map_err(|_| "registration origin must be an HTTPS origin")?;
     https_origin(&configured)
@@ -895,6 +910,62 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         home
+    }
+
+    fn origin_with(set: &[(&str, &str)], compiled: &str) -> Result<Url, String> {
+        registration_origin_from(
+            |name| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).into())
+            },
+            compiled,
+        )
+    }
+
+    #[test]
+    fn the_registration_origin_is_read_in_a_fixed_order_and_the_first_set_name_decides() {
+        let new = ("P999K_REGISTRATION_URL", "https://new.example.test");
+        let radio = ("RADIO999K_REGISTRATION_URL", "https://radio.example.test");
+        let old = ("PIGEONMQ_REGISTRATION_URL", "https://old.example.test");
+        let compiled = "https://compiled.example.test";
+        let host = |url: Result<Url, String>| url.unwrap().host_str().unwrap().to_owned();
+        assert_eq!(
+            host(origin_with(&[old, radio, new], compiled)),
+            "new.example.test"
+        );
+        assert_eq!(
+            host(origin_with(&[old, radio], compiled)),
+            "radio.example.test"
+        );
+        assert_eq!(host(origin_with(&[old], compiled)), "old.example.test");
+        assert_eq!(host(origin_with(&[], compiled)), "compiled.example.test");
+        let error = origin_with(&[], "").unwrap_err();
+        assert!(error.contains("P999K_REGISTRATION_URL"), "{error}");
+    }
+
+    #[test]
+    fn an_invalid_first_value_is_an_error_and_never_falls_through() {
+        let good = [
+            ("RADIO999K_REGISTRATION_URL", "https://radio.example.test"),
+            ("PIGEONMQ_REGISTRATION_URL", "https://old.example.test"),
+        ];
+        for bad in [
+            "http://plain.example.test",
+            "not a url",
+            "https://a.example.test/path?x=1",
+            "",
+        ] {
+            let mut set = vec![("P999K_REGISTRATION_URL", bad)];
+            set.extend(good);
+            assert!(
+                origin_with(&set, "https://compiled.example.test").is_err(),
+                "{bad:?} must not fall through to a later name"
+            );
+        }
+        let mut set = vec![("RADIO999K_REGISTRATION_URL", "http://plain.example.test")];
+        set.push(good[1]);
+        assert!(origin_with(&set, "https://compiled.example.test").is_err());
     }
 
     const ORIGIN: &str = "https://init.example.test";
