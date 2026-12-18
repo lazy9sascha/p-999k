@@ -54,13 +54,13 @@ def recovery_loop(installer, scripts, home, env, old_bytes, reference):
     # Stop the rendered installer before, between and after the two renames.
     write_command(scripts / "mv", """
 case $2 in
-    */.pigeonmq-install.lock/999k)
+    */.999k-install.lock/999k)
         if [ "${FIXTURE_FAULT:-}" = before ]; then kill -KILL "$PPID"; exit 1; fi
         if [ "${FIXTURE_FAULT:-}" = pause ]; then echo ready; read -r proceed; fi ;;
 esac
 /bin/mv "$@"
 case ${FIXTURE_FAULT:-}:$2 in
-    between:*/.pigeonmq-install.lock/999k|after:*/.pigeonmq-install.lock/999k-dot-resolve)
+    between:*/.999k-install.lock/999k|after:*/.999k-install.lock/999k-dot-resolve)
         kill -KILL "$PPID" ;;
 esac
 """)
@@ -72,13 +72,14 @@ esac
             (dest / name).write_bytes(data)
             (dest / name).chmod(0o755)
         args = ("sh", installer, "--upgrade", "--bin-dir", dest)
-        guard = dest / ".pigeonmq-install.lock"
+        guard = dest / ".999k-install.lock"
+        old_guard = dest / ".pigeonmq-install.lock"
         if fault == "pause":
             with subprocess.Popen(args, env=dict(env, FIXTURE_FAULT=fault), text=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as active:
                 assert active.stdout.readline().strip() == "ready"
                 failed = run(*args, env=env, code=1)
-                assert "another installer" in failed.stderr and guard.is_dir()
+                assert "another installer" in failed.stderr and guard.is_dir() and old_guard.is_dir()
                 assert all((dest / name).read_bytes() == data for name, data in old_bytes.items())
                 # The mv child can still publish its file after the parent dies.
                 active.kill()
@@ -88,7 +89,7 @@ esac
                 assert (dest / "999k").read_bytes() == expected["999k"]
         else:
             run(*args, env=dict(env, FIXTURE_FAULT=fault), code=-9)
-            assert guard.is_dir()
+            assert guard.is_dir() and old_guard.is_dir()
             for i, name in enumerate(old_bytes):
                 assert (dest / name).read_bytes() == (expected if i < index else old_bytes)[name]
         if fault == "between":
@@ -101,24 +102,31 @@ esac
         unrelated.write_text("keep")
         for _ in range(2):
             run(*args, env=env)
-            assert unrelated.read_text() == "keep" and not guard.exists()
+            assert unrelated.read_text() == "keep"
+            assert not guard.exists() and not old_guard.exists()
             for name, data in expected.items():
                 assert (dest / name).read_bytes() == data and os.access(dest / name, os.X_OK)
                 assert {p.read_bytes() for p in dest.glob(f"{name}.bak.*")} == {old_bytes[name]}
     (scripts / "mv").unlink()
 
     # An older installer can still own an unmarked directory.
-    guard.mkdir()
-    staged = guard / "999k"
-    staged.write_text("active")
-    for _ in range(2):
-        failed = run(*args, env=env, code=1)
-        assert str(guard) in failed.stderr and "move" in failed.stderr
-        assert staged.read_text() == "active"
-    guard.rename(dest / "aside")
+    for held, other in ((guard, old_guard), (old_guard, guard)):
+        held.mkdir()
+        staged = held / "999k"
+        staged.write_text("active")
+        for _ in range(2):
+            failed = run(*args, env=env, code=1)
+            assert str(held) in failed.stderr and "move" in failed.stderr
+            assert staged.read_text() == "active" and not other.exists()
+        held.rename(dest / f"aside {held.name}")
+    # A stopped 0.3.18 installer leaves a marked stage under the earlier name only.
+    (old_guard / "flock").mkdir(parents=True)
+    (old_guard / "999k").write_text("partial")
+    run(*args, env=env)
+    assert not old_guard.exists()
     write_command(scripts / "perl", "exit 1\n")
     run(*args, env=env)
-    assert not guard.exists()
+    assert not guard.exists() and not old_guard.exists()
     (scripts / "perl").unlink()
     print("Installer recovery loop passed")
 
@@ -245,7 +253,7 @@ fi
         (old / binary).chmod(0o755)
     # Fail the second rename after the first binary has already changed.
     write_command(scripts / "mv", """
-case $2 in */.pigeonmq-install.lock/999k-dot-resolve) exit 1 ;; esac
+case $2 in */.999k-install.lock/999k-dot-resolve) exit 1 ;; esac
 exec /bin/mv "$@"
 """)
     run("sh", installer, "--upgrade", "--bin-dir", old, env=env, code=1)
@@ -254,7 +262,7 @@ exec /bin/mv "$@"
     # A successful rename can still leave a pair that fails final verification.
     write_command(scripts / "mv", """
 /bin/mv "$@"
-case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esac
+case $2 in */.999k-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esac
 """)
     failed = run("sh", installer, "--upgrade", "--bin-dir", old, env=env, code=1)
     assert "installed executables do not match" in failed.stderr
@@ -262,11 +270,17 @@ case $2 in */.pigeonmq-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esa
     (scripts / "mv").unlink()
     for options in (("--run", "999k", "--upgrade"), ("--upgrade", "--run", "999k")):
         run("sh", installer, *options, env=env, code=1)
-    upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, RADIO999K_VERSION=f"v{VERSION}"))
+    upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, P999K_VERSION=f"v{VERSION}", RADIO999K_VERSION="0.0.2", PIGEONMQ_VERSION="0.0.3"))
     assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
     if platform.system() == "Darwin":
-        for label in ("pigeonmq.hub", "pigeonmq.hosted-connector", "pigeonmq.email-relay"):
-            assert f'launchctl kickstart -k "gui/$(id -u)/{label}"' in upgraded.stdout
+        agents = home / "Library/LaunchAgents"
+        agents.mkdir(parents=True)
+        # An upgrade alone leaves an earlier service in place.
+        (agents / "pigeonmq.hub.plist").touch()
+        kept = run("sh", installer, "--upgrade", "--bin-dir", old, env=env)
+        for result, hub in ((upgraded, "p-999k.hub"), (kept, "pigeonmq.hub")):
+            for label in (hub, "p-999k.hosted-connector", "p-999k.email-relay"):
+                assert f'launchctl kickstart -k "gui/$(id -u)/{label}"' in result.stdout
     for binary, data in old_bytes.items():
         backup, = old.glob(f"{binary}.bak.*")
         assert backup.read_bytes() == data and str(backup) in upgraded.stdout

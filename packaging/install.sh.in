@@ -6,6 +6,7 @@ version='@VERSION@'
 release='https://github.com/lazy9sascha/p-999k/releases/download'
 tmp=
 lock=
+guards=
 backups=
 created=
 committed=
@@ -54,8 +55,6 @@ check_destinations() {
 lock_destination() {
     # Keep fd 9 open through cleanup, including in children that can finish a
     # rename after the shell dies. Older installers only check the directory.
-    guard=$bin_dir/.pigeonmq-install.lock
-    marker=$guard/flock
     guarded=
     exec 9<"$bin_dir"
     if command -v perl >/dev/null 2>&1; then
@@ -63,6 +62,15 @@ lock_destination() {
     elif command -v flock >/dev/null 2>&1; then
         flock -n 9 && guarded=yes
     fi
+    # Releases up to 0.3.18 know only the first name. Hold both.
+    hold_guard .pigeonmq-install.lock
+    hold_guard .999k-install.lock
+    lock=$guard
+}
+
+hold_guard() {
+    guard=$bin_dir/$1
+    marker=$guard/flock
     if mkdir "$guard" 2>/dev/null; then
         if [ -n "$guarded" ]; then mkdir "$marker"; fi
     elif [ -n "$guarded" ] && [ ! -L "$guard" ] && [ -d "$marker" ] && [ ! -L "$marker" ]; then
@@ -74,7 +82,7 @@ lock_destination() {
         fi
         fail "Cannot lock $guard. If another installer is running, wait and retry. Only after confirming all installers and their children have stopped, move the lock directory aside and retry."
     fi
-    lock=$guard
+    guards="$guards $1"
 }
 
 install_pair() {
@@ -168,10 +176,10 @@ cleanup() {
         rm -f "$lock/999k" "$lock/999k-dot-resolve" "$lock/old"
     fi
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
-    if [ -n "$lock" ]; then
-        if [ -n "$guarded" ]; then rmdir "$marker"; fi
-        rmdir "$lock"
-    fi
+    for name in $guards; do
+        if [ -n "$guarded" ]; then rmdir "$bin_dir/$name/flock"; fi
+        rmdir "$bin_dir/$name"
+    done
 }
 
 select_target() {
@@ -259,7 +267,13 @@ main() {
         for name in $backups; do printf 'Backup: %s.bak.%s\n' "$bin_dir/$name" "$$"; done
         if [ "$(uname -s)" = Darwin ]; then
             printf '%s\n' 'Restart each loaded service to load the new binary.'
-            for label in pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay; do
+            for service in hub hosted-connector email-relay; do
+                # A home keeps its earlier service names until it is migrated.
+                label=p-999k.$service
+                agents=${HOME:-}/Library/LaunchAgents
+                if [ -f "$agents/pigeonmq.$service.plist" ] && [ ! -f "$agents/$label.plist" ]; then
+                    label=pigeonmq.$service
+                fi
                 printf 'launchctl kickstart -k "gui/$(id -u)/%s"\n' "$label"
             done
         fi
@@ -275,7 +289,7 @@ main() {
 }
 
 # Each release installer carries its own archive and binary hashes.
-requested=${RADIO999K_VERSION:-${PIGEONMQ_VERSION:-$version}}
+requested=${P999K_VERSION:-${RADIO999K_VERSION:-${PIGEONMQ_VERSION:-$version}}}
 requested=${requested#v}
 if [ "$requested" != "$version" ]; then
     case $requested in
@@ -284,14 +298,16 @@ if [ "$requested" != "$version" ]; then
     printf '%s\n' "$requested" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
         fail "Invalid release version."
     [ "$(id -u)" != 0 ] || fail "Run this installer as your own user, without sudo."
-    [ -z "${RADIO999K_REQUESTED_INSTALLER:-}" ] || fail "Downloaded installer version differs."
+    [ -z "${P999K_REQUESTED_INSTALLER:-${RADIO999K_REQUESTED_INSTALLER:-}}" ] || fail "Downloaded installer version differs."
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/.999k.XXXXXXXX")
     trap 'rm -rf "$tmp"' 0
     trap 'exit 1' HUP INT TERM
     curl -q -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 20 \
         --retry 2 -o "$tmp/install.sh" "$release/v$requested/install.sh" ||
         fail "Could not download the installer for v$requested."
-    RADIO999K_REQUESTED_INSTALLER=yes sh "$tmp/install.sh" "$@"
+    # An installer up to 0.3.18 reads only the earlier names.
+    P999K_VERSION=$requested RADIO999K_VERSION=$requested \
+        P999K_REQUESTED_INSTALLER=yes RADIO999K_REQUESTED_INSTALLER=yes sh "$tmp/install.sh" "$@"
 else
     main "$@"
 fi

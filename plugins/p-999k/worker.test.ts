@@ -159,9 +159,10 @@ test('upgrade retries a partial install or just the unfinished restarts', async 
     await mounted.request('setup.open', { target: 'initial', action: 'upgrade' })
     const installer = [
       'echo install >> "$HOME/log"',
-      'echo "$RADIO999K_VERSION" > "$HOME/version"',
+      'test "$P999K_VERSION" = "$RADIO999K_VERSION"',
+      'echo "$P999K_VERSION" > "$HOME/version"',
       'if [ "$FAIL" = interrupted ]; then exit 92; fi',
-      'echo "$RADIO999K_VERSION" > "$HOME/resolver-version"'
+      'echo "$P999K_VERSION" > "$HOME/resolver-version"'
     ].join('\n')
     writeFileSync(join(home, 'fixture.sh'), installer)
     const digest = createHash('sha256').update(installer).digest('hex')
@@ -178,7 +179,7 @@ test('upgrade retries a partial install or just the unfinished restarts', async 
     tool('launchctl', [
       'test "$(999k-dot-resolve)" = "$(cat "$HOME/version")"',
       'if [ "$1" = print ]; then',
-      '  case "$FAIL" in inspect) exit 113 ;; absent) echo "Could not find service $2" >&2; exit 113 ;; esac',
+      '  case "$FAIL:$2" in inspect:*) exit 113 ;; absent:*|old:*/p-999k.*|current:*/pigeonmq.*) echo "Could not find service $2" >&2; exit 113 ;; esac',
       '  exit 0',
       'fi',
       'label=${3##*/}',
@@ -190,8 +191,12 @@ test('upgrade retries a partial install or just the unfinished restarts', async 
         env: { HOME: home, TMPDIR: home, PATH: bin + ':/usr/bin:/bin', FAIL: fail }, encoding: 'utf8'
       }).status
     }
-    const labels = ['pigeonmq.hub', 'pigeonmq.hosted-connector', 'pigeonmq.email-relay']
-    const codes: Record<string, number> = { inspect: 1, absent: 0, interrupted: 92 }
+    const current = ['p-999k.hub', 'p-999k.hosted-connector', 'p-999k.email-relay']
+    const old = ['pigeonmq.hub', 'pigeonmq.hosted-connector', 'pigeonmq.email-relay']
+    const labels = current.flatMap((label, index) => [label, old[index]])
+    // A Mac runs one set of services. The other set is not loaded.
+    const loaded: Record<string, string[]> = { absent: [], old, current }
+    const codes: Record<string, number> = { inspect: 1, absent: 0, old: 0, current: 0, interrupted: 92 }
     for (const fail of [...labels, ...Object.keys(codes)]) {
       writeFileSync(join(home, 'version'), '0.3.14')
       writeFileSync(join(home, 'resolver-version'), '0.3.14')
@@ -201,7 +206,7 @@ test('upgrade retries a partial install or just the unfinished restarts', async 
       assert.equal(readFileSync(join(home, 'resolver-version'), 'utf8').trim(), upgradeVersion)
       assert.equal(run(''), 0)
       const installs = fail === 'interrupted' ? ['install', 'install'] : ['install']
-      const attempts = fail === 'absent' ? [] : labels.flatMap(label => label === fail ? [label, label] : [label])
+      const attempts = (loaded[fail] ?? labels).flatMap(label => label === fail ? [label, label] : [label])
       assert.deepEqual(readFileSync(join(home, 'log'), 'utf8').trim().split('\n'),
         [...installs, ...attempts])
     }
