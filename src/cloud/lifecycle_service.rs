@@ -188,7 +188,7 @@ pub(crate) fn ensure_plist(
     if bytes.len() as u64 > PLIST_LIMIT {
         return Err(fail("999K LaunchAgent plist is too large"));
     }
-    let temp = directory.join(format!(".pigeonmq-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = directory.join(format!(".p999k-{}.tmp", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -6,7 +6,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
     let d = tempfile::tempdir().unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
     for name in [
-        "pigeonmq-cloud-fixture",
+        "p999k-cloud-fixture",
         "pigeonmq-cloud-muse-policy.json",
         "pigeonmq-cloud-queue.sqlite3",
         "pigeonmq-cloud-tunnel-ed25519",
@@ -16,7 +16,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
         fs::write(
             &p,
             match name {
-                "pigeonmq-cloud-fixture" => script,
+                "p999k-cloud-fixture" => script,
                 "pigeonmq-cloud-muse-policy.json" => r#"{"token_sha256":"fixture"}"#,
                 _ => "fixture",
             },
@@ -26,7 +26,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
     }
     let a = Args {
         home: d.path().to_owned(),
-        binary: d.path().join("pigeonmq-cloud-fixture"),
+        binary: d.path().join("p999k-cloud-fixture"),
         auth_policy: None,
         port: 54843,
         transport: Transport::Managed(Provider::named("tunnl").unwrap()),
@@ -256,7 +256,7 @@ async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
         "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
     );
     let default_command = host_command(&a);
-    a.transport = Transport::External("https://pigeon.example".into());
+    a.transport = Transport::External("https://p999k.example".into());
     assert!(
         host_command(&a)
             .as_std()
@@ -293,11 +293,11 @@ async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
     .unwrap();
     assert_eq!(state["tunnel"], "externally_managed");
     assert_eq!(state["local_origin"], "http://127.0.0.1:54843");
-    assert_eq!(state["public_origin"], "https://pigeon.example");
+    assert_eq!(state["public_origin"], "https://p999k.example");
     assert_eq!(state["public_origin_source"], "configured");
     assert_eq!(state["remote_verified"], false);
     assert_eq!(state["health_public_paths"], json!({"muse":"/muse/mcp"}));
-    assert_eq!(state["muse_endpoint"], "https://pigeon.example/muse/mcp");
+    assert_eq!(state["muse_endpoint"], "https://p999k.example/muse/mcp");
     assert!(state["dot_endpoint"].is_null());
     assert!(state.get("receiver_endpoint").is_none());
     assert_eq!(cloud_transport::handoff_origin(&state), None);
@@ -702,7 +702,7 @@ exec /bin/sleep 30
 }
 #[tokio::test]
 async fn host_diagnostics_stay_on_inherited_stderr_with_valid_startup_profile() {
-    const CHILD: &str = "PIGEONMQ_CLOUD_TEST_INHERITED_DIAGNOSTICS";
+    const CHILD: &str = "P999K_CLOUD_TEST_INHERITED_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -912,7 +912,7 @@ async fn policy_check_failure_is_permanent_and_spawn_failure_transient() {
 }
 #[tokio::test]
 async fn child_failure_logs_only_status_and_io_categories() {
-    const CHILD: &str = "PIGEONMQ_TEST_CHILD_FAILURE_DIAGNOSTICS";
+    const CHILD: &str = "P999K_TEST_CHILD_FAILURE_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

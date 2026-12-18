@@ -406,7 +406,7 @@ pub(super) fn serve_profile_listeners(
                     let handler = handler.clone();
                     let authority = authority.clone();
                     match thread::Builder::new()
-                        .name("pigeon-hub-http".into())
+                        .name("999k-hub-http".into())
                         .spawn(move || handler(stream, &authority))
                     {
                         Ok(worker) => workers.push(worker),

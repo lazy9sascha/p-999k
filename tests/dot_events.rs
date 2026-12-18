@@ -252,7 +252,7 @@ fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
         );
     }
     let mut retired = grant("dot");
-    retired["name"] = json!("pigeonmq.message.created");
+    retired["name"] = json!("unsupported.message.created");
     let fault = r
         .event_with(TOKEN, "events/subscribe", &retired, &context(), |_, _| {
             panic!("retired event challenged")

@@ -678,7 +678,7 @@ fn callback_diagnostics_follow_persisted_failure_transitions() {
 
     // A parallel test can register a tracing callsite before this thread sees it,
     // caching no interest despite the thread-local subscriber below.
-    const CHILD: &str = "PIGEONMQ_TEST_CODEX_CALLBACK_DIAGNOSTICS";
+    const CHILD: &str = "P999K_TEST_CODEX_CALLBACK_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

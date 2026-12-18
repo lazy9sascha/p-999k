@@ -120,7 +120,7 @@ fn run_loads_only_the_explicit_tunnel_env_file() {
 
     fs::write(
         &path,
-        "PIGEONMQ_TUNNEL=external\nPIGEONMQ_PUBLIC_URL=https://pigeon.example\n",
+        "PIGEONMQ_TUNNEL=external\nPIGEONMQ_PUBLIC_URL=https://p999k.example\n",
     )
     .unwrap();
     assert!(run(&["--env-file", ".env"], "bad").contains(home_error));

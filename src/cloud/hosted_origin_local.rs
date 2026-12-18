@@ -170,7 +170,7 @@ fn publish_custody(root: &Path, target: &Path, expected: &str) -> io::Result<()>
     // Prepare below an independent name. A crash cannot leave an unmarked
     // directory at the reserved socket path, and an existing entry is never replaced.
     let random = new_origin()?;
-    let stage = root.join(format!(".pigeonmq-origin-{}", random.nonce()));
+    let stage = root.join(format!(".p999k-origin-{}", random.nonce()));
     DirBuilder::new().mode(0o700).create(&stage)?;
     let outcome = private_file::replace_private(&stage.join(CUSTODY), expected.as_bytes())
         .and_then(|()| publish_new(&stage, target));
@@ -422,7 +422,7 @@ mod tests {
         let root = fixture();
         let origin = new_origin().unwrap();
         let id = uuid::Uuid::new_v4();
-        let stage = root.path().join(".pigeonmq-origin-mock-crash");
+        let stage = root.path().join(".p999k-origin-mock-crash");
         fs::create_dir(&stage).unwrap(); // Process died before writing the marker.
         let target = root.path().join(origin.directory_name());
         assert!(!target.exists());

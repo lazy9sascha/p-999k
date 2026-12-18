@@ -71,7 +71,7 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let directory = std::fs::File::open(parent)?;
-    let temp = parent.join(format!(".pigeonmq-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = parent.join(format!(".p999k-{}.tmp", uuid::Uuid::new_v4()));
     // Never truncate or follow an existing entry, even if a name collides.
     let mut file = OpenOptions::new()
         .write(true)

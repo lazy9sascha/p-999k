@@ -21,7 +21,7 @@ fn default_preflight_preserves_spaced_paths_without_queue_or_native_access() {
     // Ports test_check_does_not_write_or_exec and the spaced-path assertion from
     // tools/test_agent_launchers.py to the actual Rust executable, not the Python launcher.
     let temp = tempfile::Builder::new()
-        .prefix("pmq-launch-")
+        .prefix("p999k-launch-")
         .tempdir_in("/tmp")
         .unwrap();
     let work = temp.path().join("repo with spaces");

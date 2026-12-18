@@ -15,7 +15,7 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
     let db = temp.path().join("queue.sqlite3");
     let queue = Queue::open(&db).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-    let registration = temp.path().join("pigeonmq-cloud-dot-registration.json");
+    let registration = temp.path().join("p999k-cloud-dot-registration.json");
     private_json(
         &registration,
         json!({
@@ -312,7 +312,7 @@ fn hosted_unix_serves_dot_after_instinct_retires() {
         private_json(
             &lifecycle.join("profiles.json"),
             json!({
-                "port":scope.hub_port, "registration":home.join("pigeonmq-cloud-dot-registration.json"),
+                "port":scope.hub_port, "registration":home.join("p999k-cloud-dot-registration.json"),
                 "profiles":{"dot":profile("dot","active"), "instinct":profile("instinct","retired")}
             }),
         );
@@ -700,7 +700,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
 #[test]
 fn dot_can_list_and_address_registered_codex_sessions() {
     let (temp, mut queue, state) = fixture();
-    let registration = temp.path().join("pigeonmq-cloud-dot-registration.json");
+    let registration = temp.path().join("p999k-cloud-dot-registration.json");
     private_json(
         &registration,
         json!({

@@ -134,7 +134,7 @@ mod tests {
         }
         state["tunnel_provider"] = json!("tunnl");
         assert_eq!(handoff_origin(&state), expected);
-        state["public_origin"] = json!("https://pigeon.example/");
+        state["public_origin"] = json!("https://p999k.example/");
         assert_eq!(handoff_origin(&state), None);
     }
 }

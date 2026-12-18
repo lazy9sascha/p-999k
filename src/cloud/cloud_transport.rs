@@ -161,7 +161,7 @@ mod tests {
     fn external_origin_requires_an_explicit_mode() {
         let tunnl = Some(OsStr::new("tunnl"));
         let external = Some(OsStr::new("external"));
-        let url = Some(OsStr::new("https://Pigeon.Example:443/"));
+        let url = Some(OsStr::new("https://P999K.Example:443/"));
         assert_eq!(
             Transport::from_config(None, None),
             Err(TUNNEL_MODE_REQUIRED)
@@ -178,14 +178,14 @@ mod tests {
         }
         assert_eq!(
             Transport::from_config(external, url),
-            Ok(Transport::External("https://pigeon.example".into()))
+            Ok(Transport::External("https://p999k.example".into()))
         );
         assert_eq!(
             Transport::from_config(external, None),
             Err("external_tunnel_requires_public_url")
         );
         assert_eq!(
-            Transport::from_config(external, Some(OsStr::new("http://pigeon.example"))),
+            Transport::from_config(external, Some(OsStr::new("http://p999k.example"))),
             Err("invalid_public_origin")
         );
         let invalid = Some(OsStr::new("invalid"));
@@ -205,8 +205,8 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         for (input, expected) in [
             (
-                "# External proxy\r\n\r\nPIGEONMQ_PUBLIC_URL=https://Pigeon.Example/\r\nPIGEONMQ_TUNNEL = external\r\n",
-                Ok(Transport::External("https://pigeon.example".into())),
+                "# External proxy\r\n\r\nPIGEONMQ_PUBLIC_URL=https://P999K.Example/\r\nPIGEONMQ_TUNNEL = external\r\n",
+                Ok(Transport::External("https://p999k.example".into())),
             ),
             (
                 "PIGEONMQ_TUNNEL=tunnl\n",
@@ -221,7 +221,7 @@ mod tests {
                 Err("invalid_tunnel_env_file"),
             ),
             (
-                "PIGEONMQ_PUBLIC_URL=https://pigeon.example\n",
+                "PIGEONMQ_PUBLIC_URL=https://p999k.example\n",
                 Err("tunnel_env_file_requires_mode"),
             ),
             (
@@ -280,20 +280,20 @@ mod tests {
     fn configured_origin_rejects_endpoint_or_credential_components() {
         for value in [
             "",
-            "http://pigeon.example",
-            "https://user@pigeon.example",
-            "https://@pigeon.example",
-            "https://pigeon.example/path",
-            "https://pigeon.example/.",
-            "https://pigeon.example/%2e%2e",
-            "https://pigeon.example//",
-            "https://pigeon.example\\",
-            "https:////pigeon.example",
-            "https://pigeon.example?key=x",
-            "https://pigeon.example#x",
-            "https://pigeon.example:444",
-            " https://pigeon.example",
-            "https://pigeon.example\n",
+            "http://p999k.example",
+            "https://user@p999k.example",
+            "https://@p999k.example",
+            "https://p999k.example/path",
+            "https://p999k.example/.",
+            "https://p999k.example/%2e%2e",
+            "https://p999k.example//",
+            "https://p999k.example\\",
+            "https:////p999k.example",
+            "https://p999k.example?key=x",
+            "https://p999k.example#x",
+            "https://p999k.example:444",
+            " https://p999k.example",
+            "https://p999k.example\n",
         ] {
             assert!(public_origin(value).is_err());
         }

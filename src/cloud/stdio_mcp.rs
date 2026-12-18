@@ -631,7 +631,7 @@ mod tests {
     #[test]
     fn canonical_scoped_client_uses_only_legacy_wire_names_with_an_old_hub() {
         let home = tempfile::Builder::new()
-            .prefix("pmqs")
+            .prefix("p999k-stdio")
             .tempdir_in("/tmp")
             .unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn orca_discovery_uses_authenticated_local_mcp_and_rejects_http_denial() {
         let home = tempfile::Builder::new()
-            .prefix("pmqs")
+            .prefix("p999k-stdio")
             .tempdir_in("/tmp")
             .unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();

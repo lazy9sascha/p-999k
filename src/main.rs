@@ -993,7 +993,7 @@ fn main() {
 #[test]
 fn daemon_keychain_ui_is_process_local() {
     use security_framework::os::macos::keychain::SecKeychain;
-    const CHILD: &str = "PIGEONMQ_TEST_DAEMON_KEYCHAIN_UI";
+    const CHILD: &str = "P999K_TEST_DAEMON_KEYCHAIN_UI";
     if std::env::var_os(CHILD).is_some() {
         disable_daemon_keychain_ui().unwrap();
         assert!(!SecKeychain::user_interaction_allowed().unwrap());

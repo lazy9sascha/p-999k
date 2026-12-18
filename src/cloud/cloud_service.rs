@@ -124,7 +124,7 @@ fn record(home: &Path, mut value: Value) -> Result<(), &'static str> {
     private_home(home).map_err(|_| "state_write_failed")?;
     value["updated_at_utc"] =
         json!(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339());
-    let p = home.join(format!(".pigeonmq-cloud-state-{}", uuid::Uuid::new_v4()));
+    let p = home.join(format!(".p999k-cloud-state-{}", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = fs::OpenOptions::new()
             .write(true)
