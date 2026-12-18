@@ -854,3 +854,6 @@ mod ask {
         assert_eq!(hub.ask(PEER, &SEND, 2)["state"], "pending");
     }
 }
+
+#[path = "codex_events_http/async_relay.rs"]
+mod async_relay;

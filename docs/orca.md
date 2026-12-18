@@ -188,6 +188,20 @@ For Muse, GrokBot, Cue, or Instinct, continue with pairing when the terminal
 reports **authenticated MCP route ready**.
 If the route stays unverified, [check the saved address](troubleshooting.md#check-a-hosted-address).
 
+## Ask in Orca
+
+Ask the project agent to send a question to a connected bot. The bot calls
+`p-999k_ask` once with the incoming Orca question ID. The connector reads
+the original text from the bot's inbox and sends it to that bot's peer.
+You can keep working after the queued notice. The managed hub posts the
+linked answer in the same project chat, even if the bot has ended its turn.
+
+Use a build with `999k relay-drain` for both the connector and the managed
+hub. Refresh the bot's tools after an upgrade. If the bot still has custom
+instructions to run `relay-wait`, change them to call `p-999k_ask` once
+and stop. Direct bot chats have no orchestration question ID. They still use
+the send and wait tools.
+
 ## Ask a peer directly
 
 To skip the relay bot, have the project agent run `999k ask` in the project
@@ -231,8 +245,8 @@ A bot mention still starts the bot's agent.
    poller, webhook, or email notification, let it pick up the request.
    For a peer configured for manual pickup, ask it to check its P-999K
    mailbox in its existing app conversation.
-3. Check the original project chat for the linked reply. If the first wait
-   ends, the request is still pending. Check the same request with the relay.
+3. Check the original project chat for the linked reply. If the answer is
+   late, check the pending request before you send another question.
    [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
 
 To find the peer from a project agent such as Codex, run `orca bot list`.

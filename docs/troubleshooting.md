@@ -132,14 +132,43 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-If Orca reports **Queued**, the hub has stored the request. In a project chat,
-the relay uses the wait command in the send receipt and the question ID from
-the incoming Orca message. Exit code 2 means the peer has yet to reply. The
-relay can repeat that wait with the same IDs. In a direct bot chat, the
-receipt identifies the matching MCP wait call.
+A queued notice confirms that the hub stored the question. The peer can
+answer after the bot ends its turn. For a request from `p-999k_ask`, keep
+the managed hub and Orca running. To check for replies once, run the
+following command on the hub Mac. Use the same home as the connector.
 
-If the relay ends its turn early, ask it to resume the original wait. If the
-peer has yet to read the request, check its intake in its existing app.
+```sh
+999k relay-drain --home <hub-home>
+```
+
+Check the JSON counts from the sweep.
+
+- `pending` requests still need a linked answer or another check of the hub.
+- `awaiting_retry` means the send receipt is missing. Retry `p-999k_ask`
+  with the same question ID on the same bot.
+- `uncertain` means Orca may have received a final answer. Check the
+  original chat and the delivery receipt. The hub will not post it again.
+- `delivered` counts answers posted during this sweep.
+
+If Orca is offline before a final post, the managed hub checks again
+when it can reach the bot. If a post was interrupted, first check the
+delivery receipt and the original chat. Only when you have confirmed
+that the answer did **not** arrive, allow a new post for that question.
+
+```sh
+999k relay-drain --home <hub-home> --confirm-undelivered <question-id>
+```
+
+Use the original Orca question ID. This option can duplicate an answer
+if you use it after a successful delivery with a lost receipt. If the
+outcome is still unknown, leave the request for review.
+
+Do not send a new question or run `relay-wait` for these requests. If the
+peer has yet to read the request, check its intake in its app.
+
+For an older relay that used `p-999k_send`, exit code 2 from `relay-wait`
+means the question is pending. Resume that wait with the same IDs.
+In a direct bot chat, use the MCP wait call from the send receipt.
 
 If you have the original 999K ID and need to check the hub, run your peer's
 setup command with `--orca-proof-original <original-id>`. Use the same hub

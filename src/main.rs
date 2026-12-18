@@ -3,6 +3,8 @@ use radio999k::{mailbox_catalog as catalog, mcp_sdk};
 mod a2a_receiver;
 #[path = "cloud/ask.rs"]
 mod ask;
+#[path = "cloud/async_relay.rs"]
+mod async_relay;
 mod auth;
 #[path = "cloud/cloud_credentials.rs"]
 mod cloud_credentials;
@@ -47,6 +49,8 @@ mod local_http;
 mod mailbox_startup;
 #[path = "cloud/orca_handoff.rs"]
 mod orca_handoff;
+#[path = "cloud/orca_mail.rs"]
+mod orca_mail;
 #[path = "cloud/orca_onboard.rs"]
 mod orca_onboard;
 #[path = "cloud/orca_relay_wait.rs"]
@@ -192,6 +196,14 @@ enum Command {
     Ask(ask::Options),
     /// Wait for a linked reply and optionally deliver it to an Orca question.
     RelayWait(orca_relay_wait::Options),
+    /// One nonblocking relay drain sweep: post ready linked answers. No resend runs.
+    RelayDrain {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Explicitly reconcile only this uncertain final answer after checking Orca.
+        #[arg(long)]
+        confirm_undelivered: Option<String>,
+    },
     /// Trace one message ID and its linked replies in an owner-private queue without reading bodies.
     Trace {
         #[arg(long, conflicts_with = "queue")]
@@ -745,6 +757,14 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Ask(options) => std::process::exit(ask::run(options)),
         Command::RelayWait(options) => std::process::exit(orca_relay_wait::run(options)?),
+        Command::RelayDrain {
+            home,
+            confirm_undelivered,
+        } => {
+            let summary = async_relay::drain(home.clone(), confirm_undelivered.as_deref())?;
+            println!("{summary}");
+            Ok(())
+        }
         Command::Trace { home, queue, id } => {
             let queue_path = match queue {
                 Some(path) => path.clone(),

@@ -17,7 +17,7 @@ pub(crate) struct Question {
 }
 
 const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -173,6 +173,9 @@ fn run_json(cli: &Path, args: &[&str], stdin_body: Option<&str>) -> std::io::Res
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
+    if let Some(home) = env::var_os("HOME") {
+        command.env("HOME", home);
+    }
     let child = command
         .spawn()
         .map_err(|_| Error::new(ErrorKind::NotFound, "The local Orca CLI is unavailable"))?;
@@ -199,17 +202,15 @@ fn matching_question<'a>(messages: &'a [Value], handle: &str, id: &str) -> Optio
     })
 }
 
-fn find_question(peer: &str, id: &str) -> std::io::Result<Option<Question>> {
+fn open_handles(cli: &Path, peer: &str) -> std::io::Result<Vec<String>> {
     let bot_name = validate_peer(peer)?;
-    validate_message_id(id)?;
-    let cli = resolve_cli()?;
-
-    let chats = run_json(&cli, &["bot", "chats", "--bot", bot_name], None)?;
+    let chats = run_json(cli, &["bot", "chats", "--bot", bot_name], None)?;
     let chats = chats
         .get("chats")
         .and_then(Value::as_array)
         .ok_or_else(|| Error::other("Invalid Orca response"))?;
 
+    let mut handles = Vec::new();
     for chat in chats {
         if chat.get("closed").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -219,8 +220,45 @@ fn find_question(peer: &str, id: &str) -> std::io::Result<Option<Question>> {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::other("Invalid Orca response"))?;
         validate_chat_id(chat_id)?;
-        let handle = format!("orca_session_id:{chat_id}");
+        handles.push(format!("orca_session_id:{chat_id}"));
+    }
+    Ok(handles)
+}
 
+// A stopped Orca instance or a missing bot is retryable before a post starts.
+pub(crate) fn destination_ready(peer: &str, handle: &str) -> bool {
+    resolve_cli()
+        .and_then(|cli| open_handles(&cli, peer))
+        .is_ok_and(|handles| handles.iter().any(|candidate| candidate == handle))
+}
+
+fn find_question(peer: &str, id: &str) -> std::io::Result<Option<Question>> {
+    validate_message_id(id)?;
+    let cli = resolve_cli()?;
+    for handle in open_handles(&cli, peer)? {
+        // Orca has no lookup by ID. Use previews first, then request only
+        // enough newest-first rows to include the target in its own chat.
+        let position = {
+            let preview = run_json(
+                &cli,
+                &[
+                    "orchestration",
+                    "inbox",
+                    "--terminal",
+                    &handle,
+                    "--limit",
+                    "1024",
+                ],
+                None,
+            )?;
+            preview["messages"]
+                .as_array()
+                .ok_or_else(|| Error::other("Invalid Orca response"))?
+                .iter()
+                .position(|row| row["id"] == id && row["type"] == "question")
+        };
+        let Some(position) = position else { continue };
+        let limit = (position + 1).to_string();
         let inbox = run_json(
             &cli,
             &[
@@ -229,7 +267,7 @@ fn find_question(peer: &str, id: &str) -> std::io::Result<Option<Question>> {
                 "--terminal",
                 &handle,
                 "--limit",
-                "100",
+                &limit,
                 "--full",
             ],
             None,
@@ -239,7 +277,7 @@ fn find_question(peer: &str, id: &str) -> std::io::Result<Option<Question>> {
             .and_then(Value::as_array)
             .ok_or_else(|| Error::other("Invalid Orca response"))?;
 
-        if let Some(message) = matching_question(&messages, &handle, id) {
+        if let Some(message) = matching_question(messages, &handle, id) {
             let body = message
                 .get("body")
                 .and_then(Value::as_str)

@@ -883,9 +883,26 @@ mailbox with its default route, and its existing owner-private bearer file:
 999k stdio-mcp --home <hub-home> --mailbox <name> --bearer-file <private-file>
 ```
 
-Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
+Use `--peer <recipient-id>` to restrict this client to one recipient.
+[Orca setup](orca.md#connect-a-peer) attaches a separate client to each relay bot.
+The client can list recipients, send to its peer and wait for that peer's replies.
 
-For an incoming Orca question, the relay sends once with the question ID as the idempotency key. It uses the connector's home and the accepted message ID to wait for the linked answer and deliver it to the original question.
+For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
+also offers `p-999k_ask`. Its only argument is `question_id`. The connector
+looks up the incoming question in that bot's Orca inbox. It sends the
+original body with the question ID as the idempotency key. The managed hub
+returns the linked answer to the same question. The bot can end its turn
+as soon as the tool returns.
+
+The connector keeps question IDs, bot chat handles, peer names, original IDs
+and delivery states in `orca-ask-journal.json` in the private hub home.
+It does not copy message bodies or credentials into the journal. Keep the
+journal with the queue during an upgrade. Removing it can lose pending
+deliveries and let a repeated call post the same answer twice.
+
+For a request already sent with the older `p-999k_send` workflow, the relay
+can still wait for the accepted message ID. Use this command only for that
+workflow.
 
 ```sh
 999k relay-wait --home <hub-home> --original-id <accepted-message-id> --orca-question-id <question-id> --timeout-secs 180

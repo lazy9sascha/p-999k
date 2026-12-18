@@ -24,7 +24,10 @@ machine. For a stable address, use the same hub with your own HTTPS domain.
 
 To hear about new releases, choose **Watch → Custom → Releases** on GitHub and follow the [upgrade steps](docs/quickstart.md#upgrade-an-existing-installation).
 
-## Ask a connected peer directly
+## Ask a connected peer
+
+[Ask from your Orca project chat](docs/orca.md#ask-in-orca)
+to get a queued notice and the peer's answer in the same chat.
 
 Run [`999k ask`](docs/orca.md#ask-a-peer-directly) to send a question from
 your terminal and receive the linked answer without a relay bot.

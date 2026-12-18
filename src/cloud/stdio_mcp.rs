@@ -537,7 +537,11 @@ pub(crate) fn orca_call(
     }});
     let forward = |request: &Value| exchange(&home, &route, &token, request);
     let reply = if let Some(peer) = peer {
-        peer_scope::Scope::new(&home, sender, peer)?.exchange("tools/call", &request, forward)?
+        peer_scope::Scope::new(&home, sender, peer, bearer_file)?.exchange(
+            "tools/call",
+            &request,
+            forward,
+        )?
     } else {
         forward(&request)?
     };
@@ -607,7 +611,7 @@ pub(crate) fn run(
     let route = route_for(mailbox)?;
     let token = bearer(bearer_file)?;
     let scope = peer
-        .map(|peer| peer_scope::Scope::new(&home, mailbox, peer))
+        .map(|peer| peer_scope::Scope::new(&home, mailbox, peer, bearer_file))
         .transpose()?;
     serve(
         &home,
@@ -631,6 +635,8 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let bearer_file = home.path().join("bearer");
+        private_file::replace_private(&bearer_file, b"fixture").unwrap();
         let socket = bind(home.path(), &["/codex/mcp".into()]).unwrap();
         let server = std::thread::spawn(move || {
             for method in ["tools/list", "tools/call"] {
@@ -674,7 +680,8 @@ mod tests {
                 .unwrap();
             }
         });
-        let scope = peer_scope::Scope::new(home.path(), "codex-cloud", "dot").unwrap();
+        let scope =
+            peer_scope::Scope::new(home.path(), "codex-cloud", "dot", &bearer_file).unwrap();
         let exchange = |request: &Value| exchange(home.path(), "/codex/mcp", "fixture", request);
         let listing = scope
             .exchange(
@@ -684,8 +691,10 @@ mod tests {
             )
             .unwrap();
         let tools = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
+        // The scoped listing keeps only the send alias plus the ask relay.
+        assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], "p-999k_send");
+        assert_eq!(tools[1]["name"], "p-999k_ask");
         let sent = scope
             .exchange(
                 "tools/call",

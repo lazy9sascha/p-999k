@@ -41,12 +41,12 @@ It can read replies to its own requests. Each connected peer has its own relay a
 Several relays can answer in the same project chat. The plugin opens setup
 terminals. The relay bot handles requests after setup.
 
-The hub stores every accepted request before the peer reads it. Each relay
-keeps the Orca question ID and the original 999K message ID. It queries the
-hub for a reply to that original. If the first wait ends early, the relay
-can schedule a later check without sending the request again. When the
-relay finds the reply, Orca uses the question ID to return it to the
-originating project chat. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+For an Orca project question, the scoped connector reads the question from
+the selected bot's inbox. It uses the question ID as the send key. The hub
+stores the text in the queue. Private relay records link each Orca question
+to its original 999K message. The managed hub checks for matching replies
+after the bot exits and resumes after a restart. Orca routes each answer
+back to the original question. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote

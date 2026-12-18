@@ -46,6 +46,8 @@ use transport::{
 };
 const MAX_HTTP_CONNECTION_WORKERS: usize = 8;
 const MAX_BODY: usize = 16384;
+// The managed hub ticks the Orca relay drain on its own thread.
+const RELAY_DRAIN_INTERVAL: Duration = Duration::from_secs(5);
 // JSON may encode one body byte as six ASCII bytes (\uXXXX).
 const MAX_MUSE_ENVELOPE: usize = catalog::default_body_limit(MAX_HEADERS);
 
@@ -1428,6 +1430,48 @@ fn serve_hub_on(
     } else {
         false
     };
+    // Best-effort periodic drain for relayed Orca questions. It never blocks
+    // hub traffic, and an unused home costs one file stat per tick.
+    let relay_drain = if managed {
+        let home = db.parent().map(Path::to_path_buf);
+        let owner = Arc::downgrade(&queue_owner);
+        std::thread::Builder::new()
+            .name("relay-drain".into())
+            .spawn(move || {
+                let Some(home) = home else { return };
+                let journal = home.join(crate::async_relay::JOURNAL);
+                let mut warned = String::new();
+                let mut next = Instant::now();
+                while deadline.is_none_or(|end| Instant::now() < end) {
+                    if Instant::now() >= next {
+                        next = Instant::now() + RELAY_DRAIN_INTERVAL;
+                        if let Some(_owner) = owner.upgrade() {
+                            // No journal means nothing was ever asked through this
+                            // home: skip the lock, credentials, and CLI entirely.
+                            if journal.symlink_metadata().is_ok()
+                                && let Err(error) = crate::async_relay::sweep(&home)
+                            {
+                                let reason = error.to_string();
+                                if warned != reason {
+                                    tracing::warn!(
+                                        component = "relay_drain",
+                                        event = "sweep_failed",
+                                        error = reason.as_str()
+                                    );
+                                    warned = reason;
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(RELAY_DRAIN_INTERVAL);
+                }
+            })
+            .is_ok()
+    } else {
+        false
+    };
     let state = Arc::new(HubState {
         db,
         routes,
@@ -1506,6 +1550,7 @@ fn serve_hub_on(
         "dot_events_enabled":dot_worker.is_some(),
         "codex_events_enabled":codex_worker.is_some(),
         "grok_wake_enabled":grok_wake,
+        "relay_drain_enabled":relay_drain,
         "runtime_verified":false,"remote_verified":false,
     });
     for descriptor in catalog::http_profiles() {
