@@ -595,7 +595,7 @@ fn exact_peer_scope(paths: &[String], selected: &str) -> bool {
     paths == [selected]
 }
 
-const RELEASE_ORIGIN: &str = env!("RADIO999K_COMPILED_REGISTRATION_ORIGIN");
+const RELEASE_ORIGIN: &str = env!("P999K_COMPILED_REGISTRATION_ORIGIN");
 
 pub(crate) fn run(home: &Path, unix: bool) -> Result<(), String> {
     let saved = reusable_enrollment(home)?;

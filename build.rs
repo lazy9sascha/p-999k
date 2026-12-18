@@ -17,5 +17,5 @@ fn main() {
             .expect("invalid release registration origin")
             .to_string()
     };
-    println!("cargo:rustc-env=RADIO999K_COMPILED_REGISTRATION_ORIGIN={origin}");
+    println!("cargo:rustc-env=P999K_COMPILED_REGISTRATION_ORIGIN={origin}");
 }
