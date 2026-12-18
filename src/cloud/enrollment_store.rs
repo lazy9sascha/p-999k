@@ -14,7 +14,15 @@ use std::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-const APPLICATION_ID: i64 = 0x504D_5145; // PMQE
+/// New databases carry this application ID, P99E.
+const APPLICATION_ID: i64 = 0x5039_3945;
+/// Databases made before the rename carry PMQE. They are read and written as they are and
+/// are never converted automatically, because an older registrar refuses any other value.
+const LEGACY_APPLICATION_ID: i64 = 0x504D_5145;
+
+pub(crate) fn known_application_id(value: i64) -> bool {
+    value == APPLICATION_ID || value == LEGACY_APPLICATION_ID
+}
 const SCHEMA_VERSION: i64 = 6;
 pub(crate) const PENDING_SECONDS: i64 = 15 * 60;
 const BROWSER_SECONDS: i64 = 5 * 60;
@@ -214,7 +222,9 @@ impl Registry {
         let version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
         if &header[..16] != b"SQLite format 3\0"
             || !(1..=SCHEMA_VERSION as u32).contains(&version)
-            || header[68..72] != (APPLICATION_ID as u32).to_be_bytes()
+            || !known_application_id(i64::from(u32::from_be_bytes([
+                header[68], header[69], header[70], header[71],
+            ])))
         {
             return Err(RegistryError::Unavailable);
         }
@@ -232,7 +242,7 @@ impl Registry {
         let application: i64 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION_ID || !(2..=SCHEMA_VERSION).contains(&version) {
+        if !known_application_id(application) || !(2..=SCHEMA_VERSION).contains(&version) {
             return Err(RegistryError::Unavailable);
         }
         Ok(Self { connection })
@@ -282,7 +292,7 @@ impl Registry {
             let application: i64 =
                 tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
             let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&version) {
+            if !known_application_id(application) || !(1..=SCHEMA_VERSION).contains(&version) {
                 return Err(RegistryError::Unavailable);
             }
             if version == 1 {
@@ -692,6 +702,13 @@ impl Registry {
         let enrollment = load(&tx, &id_text)?;
         tx.commit()?;
         Ok(enrollment)
+    }
+
+    #[cfg(test)]
+    fn lifecycle_count_for_test(&self) -> i64 {
+        self.connection
+            .query_row("SELECT count(*) FROM enrollments", [], |row| row.get(0))
+            .unwrap()
     }
 
     #[cfg(test)]
@@ -1541,7 +1558,7 @@ mod tests {
         connection.execute_batch(SCHEMA).unwrap();
         connection.execute_batch(ADD_LIFECYCLE).unwrap();
         connection
-            .pragma_update(None, "application_id", APPLICATION_ID)
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
             .unwrap();
         connection.pragma_update(None, "user_version", 2).unwrap();
         let id = Uuid::new_v4();
@@ -2115,7 +2132,7 @@ mod tests {
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(SCHEMA).unwrap();
         connection
-            .pragma_update(None, "application_id", APPLICATION_ID)
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
             .unwrap();
         connection.pragma_update(None, "user_version", 1).unwrap();
         let id = Uuid::new_v4();
@@ -2407,6 +2424,64 @@ mod tests {
         assert_eq!(ready.state, EnrollmentState::Ready);
         assert_eq!(ready.issued_at, Some(later));
         assert_eq!(ready.resources.as_deref(), Some(resources.as_slice()));
+    }
+
+    #[test]
+    fn a_new_database_has_the_new_magic_and_an_old_one_is_used_in_place() {
+        let home = private_home();
+        let new_path = home.path().join("new.sqlite");
+        drop(Registry::open(&new_path).unwrap());
+        let header = |path: &Path| fs::read(path).unwrap()[68..72].to_vec();
+        assert_eq!(header(&new_path), b"P99E");
+
+        // Make the same schema with the old magic, as a registrar before the rename left it.
+        let old_path = home.path().join("old.sqlite");
+        fs::copy(&new_path, &old_path).unwrap();
+        fs::set_permissions(&old_path, fs::Permissions::from_mode(0o600)).unwrap();
+        Connection::open(&old_path)
+            .unwrap()
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
+            .unwrap();
+        assert_eq!(header(&old_path), b"PMQE");
+        let mut registry = Registry::open(&old_path).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        registry.approve_for_test(id, &proof(7), 1).unwrap();
+        drop(registry);
+        Registry::open_for_inspection(&old_path).unwrap();
+        // Use and reopening never convert it.
+        assert_eq!(header(&old_path), b"PMQE");
+        let registry = Registry::open(&old_path).unwrap();
+        assert_eq!(
+            registry.lifecycle_count_for_test(),
+            1,
+            "the old database keeps its rows"
+        );
+        drop(registry);
+        assert_eq!(header(&old_path), b"PMQE");
+
+        // A database with any other magic is not ours, even with the right schema.
+        for foreign in [0_i64, LEGACY_APPLICATION_ID + 1, APPLICATION_ID - 1] {
+            let path = home.path().join(format!("foreign-{foreign}.sqlite"));
+            fs::copy(&new_path, &path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "application_id", foreign)
+                .unwrap();
+            let before = fs::read(&path).unwrap();
+            assert_eq!(
+                Registry::open(&path).err(),
+                Some(RegistryError::Unavailable)
+            );
+            assert_eq!(
+                Registry::open_for_inspection(&path).err(),
+                Some(RegistryError::Unavailable)
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]

@@ -155,3 +155,56 @@ fn read_only_checks_never_create_a_database_or_wal_sidecars() {
     assert_eq!(check(home.path(), 1)["database_state"], "missing");
     assert!(!path.exists());
 }
+
+fn application_id(home: &Path) -> i64 {
+    Connection::open(home.join("enrollments.sqlite3"))
+        .unwrap()
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .unwrap()
+}
+
+fn start_registrar_until_the_port_is_taken(home: &Path) {
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let result = Command::new(BIN)
+        .arg("--home")
+        .arg(home)
+        .arg("--port")
+        .arg(reserved.local_addr().unwrap().port().to_string())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+}
+
+#[test]
+fn a_new_database_has_the_new_magic_and_an_older_one_is_read_and_never_converted() {
+    const NEW: i64 = 0x5039_3945; // P99E
+    const OLD: i64 = 0x504D_5145; // PMQE
+    let home = fixture();
+    let path = home.path().join("enrollments.sqlite3");
+    assert_eq!(application_id(home.path()), NEW);
+    assert_eq!(&fs::read(&path).unwrap()[68..72], b"P99E");
+    assert_eq!(check(home.path(), 0)["database_state"], "ready");
+
+    // A database created before the rename has the old magic. Both inspection and the
+    // registrar accept it, and starting the registrar leaves the value as it was.
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "application_id", OLD)
+        .unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[68..72], b"PMQE");
+    assert_eq!(check(home.path(), 0)["database_state"], "ready");
+    start_registrar_until_the_port_is_taken(home.path());
+    assert_eq!(application_id(home.path()), OLD);
+    assert_eq!(check(home.path(), 0)["database_state"], "ready");
+
+    // Any other value is a foreign database and is refused without a change.
+    for foreign in [0, OLD + 1, NEW - 1, 0x7050_3939] {
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "application_id", foreign)
+            .unwrap();
+        assert_eq!(check(home.path(), 1)["database_state"], "invalid");
+        start_registrar_until_the_port_is_taken(home.path());
+        assert_eq!(application_id(home.path()), foreign);
+    }
+}
