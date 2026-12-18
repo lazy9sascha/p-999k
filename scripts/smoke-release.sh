@@ -182,11 +182,11 @@ def run_demo(bins, version, root):
         expected = ("hosted hub home must be owner-private" if os.environ["P999K_RELEASE_REGISTRATION_URL"]
                     else "no hosted registration provider")
         check(result.returncode and expected in result.stderr, "unexpected packaged registration default")
-        env["RADIO999K_REGISTRATION_URL"] = "http://invalid.example.test"
+        env["P999K_REGISTRATION_URL"] = "http://invalid.example.test"
         result = cli(executable, "init", "--reserve-address", "--home", blocked)
         check(result.returncode and "must be an HTTPS origin" in result.stderr,
               "runtime registration override did not take precedence")
-        del env["RADIO999K_REGISTRATION_URL"]
+        del env["P999K_REGISTRATION_URL"]
         if os.environ["P999K_RELEASE_REGISTRATION_URL"]:
             fresh = root / "selected-peer"
             # An invalid explicit sender stops allowed selections before managed services or I/O.
@@ -197,11 +197,11 @@ def run_demo(bins, version, root):
                 result = select(peer)
                 check(result.returncode and "Invalid sender mailbox" in result.stderr
                       and not fresh.exists(), f"{peer} could not reach local sender validation")
-            env["RADIO999K_REGISTRATION_URL"] = "https://self-hosted.example.test"
+            env["P999K_REGISTRATION_URL"] = "https://self-hosted.example.test"
             result = select("muse")
             check(result.returncode and "Invalid sender mailbox" in result.stderr,
                   "custom registration provider unexpectedly restricted Muse")
-            del env["RADIO999K_REGISTRATION_URL"]
+            del env["P999K_REGISTRATION_URL"]
     output = root / "dot-token"
     result = cli(executable, "pair", "redeem", "dot", "--origin", "https://example.test",
                  "--output", output, "--code-stdin", input="")

@@ -101,7 +101,7 @@ Before creating a Cloudflare DNS record, the registration service checks the zon
 ## Orca setup commands
 
 Use these commands from a local Orca terminal. If your CLI has no bundled
-registration URL, set `RADIO999K_REGISTRATION_URL` to the HTTPS origin your
+registration URL, set `P999K_REGISTRATION_URL` to the HTTPS origin your
 operator provides. For a custom hub, use the same absolute home and sender
 credential each time. Use relay tool paths without spaces or shell
 metacharacters.

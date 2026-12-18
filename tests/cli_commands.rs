@@ -459,7 +459,7 @@ fn hosted_reservation_requires_cloudflared_before_enrollment() {
         .env("HOME", fixture.path())
         .env("PATH", fixture.path())
         .env(
-            "RADIO999K_REGISTRATION_URL",
+            "P999K_REGISTRATION_URL",
             "https://registration.example.invalid",
         )
         .output()
