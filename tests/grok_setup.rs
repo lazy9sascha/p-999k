@@ -1,4 +1,4 @@
-use radio999k::private_file::replace_private;
+use p_999k::private_file::replace_private;
 use serde_json::{Value, json};
 use std::{
     fs,

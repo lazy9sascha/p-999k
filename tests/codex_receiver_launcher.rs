@@ -32,7 +32,7 @@ fn default_preflight_preserves_spaced_paths_without_queue_or_native_access() {
     let endpoint = temp.path().join("native.sock");
     let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let binding = radio999k::adapters::codex::receiver::Binding {
+    let binding = p_999k::adapters::codex::receiver::Binding {
         thread_id: "synthetic-owner".into(),
         endpoint,
         cwd: work.clone(),

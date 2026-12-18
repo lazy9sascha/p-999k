@@ -1,6 +1,6 @@
 //! Exercise the actual runner with local stand-ins, never launchd or a remote service.
 #![cfg(target_os = "macos")]
-use radio999k::{Envelope, Queue, hub_http, mailbox_catalog as catalog};
+use p_999k::{Envelope, Queue, hub_http, mailbox_catalog as catalog};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

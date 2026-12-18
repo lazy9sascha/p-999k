@@ -97,7 +97,7 @@ fn codex_fixture() -> (tempfile::TempDir, Args) {
     )
     .unwrap();
     fs::remove_file(a.home.join(QUEUE)).unwrap();
-    radio999k::Queue::open(a.home.join(QUEUE)).unwrap();
+    p_999k::Queue::open(a.home.join(QUEUE)).unwrap();
     for (name, value) in [
         (
             catalog::codex_http().policy_file,
@@ -744,7 +744,7 @@ async fn host_diagnostics_stay_on_inherited_stderr_with_valid_startup_profile() 
         );
         return;
     }
-    radio999k::logging::init();
+    p_999k::logging::init();
     let (_dir, args) = fixture(
         r#"#!/bin/sh
 if [ "$1" != serve-hub ]; then exit 0; fi
@@ -959,7 +959,7 @@ async fn child_failure_logs_only_status_and_io_categories() {
         return;
     }
 
-    radio999k::logging::init();
+    p_999k::logging::init();
     let (_dir, a) = fixture(
         "#!/bin/sh\nprintf '%s\\n' MUSE_STDOUT_PRIVATE\nprintf '%s\\n' MUSE_STDERR_PRIVATE >&2\nexit 42\n",
     );

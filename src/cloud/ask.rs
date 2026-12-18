@@ -1,6 +1,6 @@
 //! Direct request/reply through the hub's authenticated, peer-scoped MCP client.
 use crate::{cloud_setup, orca_onboard, stdio_mcp};
-use radio999k::{MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid};
+use p_999k::{MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid};
 use serde_json::{Value, json};
 use std::{
     fs::File,

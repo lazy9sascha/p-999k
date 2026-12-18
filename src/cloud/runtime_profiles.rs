@@ -1,6 +1,6 @@
 //! Private, explicitly mounted local mailbox registration. The normal runner never loads it.
 use crate::codex_mcp::{Identity, Profile};
-use radio999k::{
+use p_999k::{
     Queue, mailbox_catalog as catalog, mailbox_generation as generation,
     private_file::open_private_file, registration,
 };
@@ -92,7 +92,7 @@ impl LocalIdentity {
     pub(crate) fn tool_enabled(&self, name: &str) -> bool {
         self.capability.tools().any(|(tool, operation)| {
             tool == name
-                || (matches!(name, radio999k::mailbox_tools::READ_THREAD | "p-999k_inbox")
+                || (matches!(name, p_999k::mailbox_tools::READ_THREAD | "p-999k_inbox")
                     && operation == "read")
         })
     }

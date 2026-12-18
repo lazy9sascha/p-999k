@@ -1,7 +1,5 @@
 //! Local MCP client adapter. The hub alone authorizes and accesses the queue.
-use radio999k::{
-    arrival_notify::lock_state, mailbox_catalog, mcp_request::strict_json, private_file,
-};
+use p_999k::{arrival_notify::lock_state, mailbox_catalog, mcp_request::strict_json, private_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -256,7 +254,7 @@ fn route_for(mailbox: &str) -> io::Result<String> {
 }
 
 fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Result<Value> {
-    use radio999k::mailbox_tools::{canonical_tool_name, legacy_tool_name, translate_tool_list};
+    use p_999k::mailbox_tools::{canonical_tool_name, legacy_tool_name, translate_tool_list};
 
     // Every hub that supports the private socket can handle the legacy call
     // names, including older hubs without the 999K wire aliases.

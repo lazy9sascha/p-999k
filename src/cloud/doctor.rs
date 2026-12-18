@@ -1,6 +1,6 @@
 use super::{QUEUE, report, tunnel_health};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
-use radio999k::{
+use p_999k::{
     DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
     mailbox_generation, mcp_request, private_file, registration,
 };
@@ -1089,7 +1089,7 @@ mod tests {
         let db = home.join(QUEUE);
         let message = Queue::open_existing(&db)
             .unwrap()
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: "orca".into(),
                 recipient: peer.into(),
                 body: "synthetic request".into(),
@@ -1133,7 +1133,7 @@ mod tests {
 
     #[test]
     fn relay_cursor_cannot_prove_provider_acceptance() {
-        use radio999k::arrival_notify::{Provider, run_config};
+        use p_999k::arrival_notify::{Provider, run_config};
         for outcome in ["rejected", "accepted", "expired", "skipped"] {
             let dir = peer_home("cue");
             let home = dir.path();
@@ -1163,7 +1163,7 @@ mod tests {
                 "rejected" => {
                     let url = serve_once("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
                     let err = sweep(&url).unwrap_err();
-                    assert!(radio999k::arrival_notify::safe_failure(&*err).contains("rejected"));
+                    assert!(p_999k::arrival_notify::safe_failure(&*err).contains("rejected"));
                 }
                 "accepted" => {
                     let url = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");

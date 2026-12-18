@@ -3,7 +3,7 @@ use crate::{
     cloud_credentials::{self, App, KEYCHAIN_SERVICE},
     mailbox_startup::{QUEUE, REGISTRATION as REGISTRY},
 };
-use radio999k::mailbox_catalog as catalog;
+use p_999k::mailbox_catalog as catalog;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -49,7 +49,7 @@ fn create_private(path: &Path) -> io::Result<Option<fs::File>> {
 }
 
 fn check_private(path: &Path) -> io::Result<()> {
-    radio999k::private_file::open_private_file(path)
+    p_999k::private_file::open_private_file(path)
         .map(|_| ())
         .map_err(|_| io::Error::other("expected an owner-private hub file"))
 }
@@ -119,7 +119,7 @@ fn existing_dot_tunnel_inputs(dir: &Path) -> io::Result<bool> {
         || io::Error::other("Saved Dot tunnel inputs are incomplete or unsafe. No files changed.");
     let dir = require_home(dir).map_err(|_| invalid())?;
     let open =
-        |name| radio999k::private_file::open_private_file(&dir.join(name)).map_err(|_| invalid());
+        |name| p_999k::private_file::open_private_file(&dir.join(name)).map_err(|_| invalid());
     let settings: Value =
         serde_json::from_reader(open("settings.json")?.take(16385)).map_err(|_| invalid())?;
     if !settings["tunnel_id"].as_str().is_some_and(valid_tunnel_id)
@@ -140,7 +140,7 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
     let queue = home.join(QUEUE);
     check_private(&queue)?;
     let registration = home.join(REGISTRY);
-    let registrations = radio999k::registration::load_registrations(&registration)
+    let registrations = p_999k::registration::load_registrations(&registration)
         .map_err(|(_, reason)| io::Error::other(reason))?;
     let policy = cloud_credentials::policy_path(home, App::Dot);
 
@@ -162,7 +162,7 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
         }
         if !entries.contains_key("dot") {
             entries.insert("dot".into(), json!({"mailbox": "dot", "revoked": false}));
-            radio999k::private_file::replace_private(
+            p_999k::private_file::replace_private(
                 &registration,
                 &serde_json::to_vec_pretty(&entries)?,
             )?;
@@ -177,7 +177,7 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
     }
 
     cloud_credentials::provision(&policy, App::Dot)?;
-    radio999k::dot_profile::check(&queue, &policy, true)?;
+    p_999k::dot_profile::check(&queue, &policy, true)?;
     let bearer = cloud_credentials::read_keychain_bearer(home, App::Dot)?;
     let bearer =
         std::str::from_utf8(&bearer).map_err(|_| io::Error::other("Invalid Cloud bearer"))?;
@@ -187,8 +187,8 @@ fn prepare_dot(home: &Path) -> io::Result<()> {
 #[cfg(any(target_os = "macos", test))]
 // NOTE: canonical Dot/OpenAI tunnel design; not wired yet, do not remove.
 fn probe_dot(queue: PathBuf, policy: PathBuf, bearer: &str) -> io::Result<()> {
-    let host = radio999k::dot_profile::DotBackend::host(queue, policy);
-    let context = radio999k::dot_mcp_host::Context::new(
+    let host = p_999k::dot_profile::DotBackend::host(queue, policy);
+    let context = p_999k::dot_mcp_host::Context::new(
         std::time::Instant::now() + std::time::Duration::from_secs(3),
         &|| false,
     );
@@ -453,7 +453,7 @@ pub(crate) fn quickstart(home: &Path) -> Result<(), Box<dyn std::error::Error>> 
         return Err("quickstart_home_exists".into());
     }
     let (home, _) = initialize_home(home)?;
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &home.join(REGISTRY),
         br#"{"instinct":{"mailbox":"instinct","revoked":false}}"#,
     )?;
@@ -473,11 +473,11 @@ pub(crate) fn initialize_home(path: &Path) -> Result<(PathBuf, bool), Box<dyn st
     let home = require_home(path)?;
     let queue = home.join(QUEUE);
     let created = if create_private(&queue)?.is_some() {
-        radio999k::Queue::open(&queue)?;
+        p_999k::Queue::open(&queue)?;
         true
     } else {
         check_private(&queue)?;
-        radio999k::Queue::open_existing(&queue)?;
+        p_999k::Queue::open_existing(&queue)?;
         false
     };
     Ok((home, created))
@@ -489,7 +489,7 @@ fn muse_settings(home: &Path, peer: &str) -> io::Result<PathBuf> {
     let policy = cloud_credentials::policy_path(home, App::Muse);
     let policy_exists = match policy.symlink_metadata() {
         Ok(_) => {
-            let file = radio999k::private_file::open_private_file(&policy)
+            let file = p_999k::private_file::open_private_file(&policy)
                 .map_err(|_| io::Error::other("Unsafe existing Muse policy"))?;
             let value: Value = serde_json::from_reader(file.take(16385))?;
             if value.get("senders").is_some() {
@@ -512,7 +512,7 @@ fn muse_settings(home: &Path, peer: &str) -> io::Result<PathBuf> {
     };
     let entries = match registry.symlink_metadata() {
         Ok(_) => {
-            radio999k::registration::load_registrations(&registry)
+            p_999k::registration::load_registrations(&registry)
                 .map_err(|(_, reason)| io::Error::other(reason))?
                 .0
         }
@@ -545,7 +545,7 @@ fn muse_settings(home: &Path, peer: &str) -> io::Result<PathBuf> {
                 .entry(name.to_owned())
                 .or_insert_with(|| json!({"mailbox": name, "revoked": false}));
         }
-        radio999k::private_file::replace_private(&registry, &serde_json::to_vec_pretty(&entries)?)?;
+        p_999k::private_file::replace_private(&registry, &serde_json::to_vec_pretty(&entries)?)?;
     }
     if !policy_exists {
         create_settings(
@@ -617,7 +617,7 @@ pub(crate) fn setup_muse(path: &Path, peer: &str) -> Result<(), Box<dyn std::err
 }
 
 fn grok_registration_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    use radio999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
+    use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
     use std::io::Read;
 
     match path.symlink_metadata() {
@@ -637,7 +637,7 @@ fn grok_registration_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn setup_grok_config(path: &Path, token_sha256: &str) -> io::Result<Value> {
-    use radio999k::{private_file, registration::Registrations};
+    use p_999k::{private_file, registration::Registrations};
 
     if token_sha256.len() != 64 || !token_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::Error::other(
@@ -672,7 +672,7 @@ fn setup_grok_config(path: &Path, token_sha256: &str) -> io::Result<Value> {
     let update = if registration_created {
         entries.insert(
             grok.id.into(),
-            radio999k::registration::RegistrationEntry {
+            p_999k::registration::RegistrationEntry {
                 mailbox: grok.id.into(),
                 revoked: false,
             },
@@ -725,7 +725,7 @@ fn setup_grok_config(path: &Path, token_sha256: &str) -> io::Result<Value> {
             private_file::replace_private(&registration, &bytes)?;
         }
     }
-    radio999k::registration::validate_registration(&registration, grok.id, grok.id)
+    p_999k::registration::validate_registration(&registration, grok.id, grok.id)
         .map_err(|(_, reason)| io::Error::other(reason))?;
     Ok(
         json!({"state":"grok_configured_local_only", "policy":policy, "registration":registration,
@@ -818,7 +818,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         value["token_sha256"] = json!(hash);
-        radio999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
+        p_999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
             .unwrap();
         crate::local_http::prepare_muse(&home.join(QUEUE), &policy).unwrap();
         assert!(crate::local_http::check_muse(&home.join(QUEUE), &policy).unwrap());
@@ -851,7 +851,7 @@ mod tests {
             assert_eq!(fs::metadata(home.join(file)).unwrap().mode() & 0o777, 0o600);
         }
         value["operations"] = json!(["read", "reply"]);
-        radio999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
+        p_999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
             .unwrap();
         let restricted = fs::read(&policy).unwrap();
         muse_settings(&home, "cloud-test-peer").unwrap();
@@ -864,7 +864,7 @@ mod tests {
         value["senders"] = json!(["legacy-fixture-peer"]);
         value["token_sha256"] = json!("keychain");
         let obsolete = serde_json::to_vec(&value).unwrap();
-        radio999k::private_file::replace_private(&policy, &obsolete).unwrap();
+        p_999k::private_file::replace_private(&policy, &obsolete).unwrap();
         let error = setup_muse_with(&home, "unregistered-fixture-peer", |_, _| {
             panic!("legacy policy must fail before credential provisioning")
         })
@@ -885,7 +885,7 @@ mod tests {
         let policy = muse_settings(&home, "cloud-test-peer").unwrap();
         let mut value: Value = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
         value["token_sha256"] = json!("a".repeat(64));
-        radio999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
+        p_999k::private_file::replace_private(&policy, &serde_json::to_vec(&value).unwrap())
             .unwrap();
         let before_policy = fs::read(&policy).unwrap();
         let before_registry = fs::read(home.join(REGISTRY)).unwrap();
@@ -916,7 +916,7 @@ mod tests {
             json!({"alias": {"mailbox": "muse", "revoked": false}}),
         ] {
             let bytes = serde_json::to_vec(&conflict).unwrap();
-            radio999k::private_file::replace_private(&home.join(REGISTRY), &bytes).unwrap();
+            p_999k::private_file::replace_private(&home.join(REGISTRY), &bytes).unwrap();
             assert!(muse_settings(&home, "cloud-test-peer").is_err());
             assert_eq!(fs::read(home.join(REGISTRY)).unwrap(), bytes);
             assert!(!cloud_credentials::policy_path(&home, App::Muse).exists());
@@ -955,7 +955,7 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
         let queue = home.join(QUEUE);
         create_private(&queue).unwrap().unwrap();
-        radio999k::Queue::open(&queue).unwrap();
+        p_999k::Queue::open(&queue).unwrap();
         let registration = home.join(REGISTRY);
         create_settings(
             &registration,
@@ -974,7 +974,7 @@ mod tests {
             "registration":registration,"enabled":true,"token_sha256":digest}),
         )
         .unwrap();
-        radio999k::dot_profile::check(&queue, &policy, true).unwrap();
+        p_999k::dot_profile::check(&queue, &policy, true).unwrap();
         probe_dot(queue.clone(), policy.clone(), bearer).unwrap();
         assert!(probe_dot(queue, policy, "wrong").is_err());
     }

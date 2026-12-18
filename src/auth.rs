@@ -1,5 +1,5 @@
 //! Minimal bearer/operation/mailbox policy. No credential creation or Keychain.
-use radio999k::private_file::MAX_PRIVATE_CONFIG_BYTES as MAX_POLICY;
+use p_999k::private_file::MAX_PRIVATE_CONFIG_BYTES as MAX_POLICY;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io::Read, path::Path};
@@ -180,7 +180,7 @@ fn load_policy_file(path: &Path) -> Result<LoadedPolicy, Fault> {
 pub fn codex_events(
     path: &Path,
     registration: &Path,
-) -> Result<Option<(Events, radio999k::events::policy::EventsPolicy)>, Fault> {
+) -> Result<Option<(Events, p_999k::events::policy::EventsPolicy)>, Fault> {
     let (entries, settings) = load_policy_file(path)?;
     let Some(settings) = settings else {
         return Ok(None);
@@ -198,9 +198,9 @@ pub fn codex_events(
     {
         return Err((403, "forbidden"));
     }
-    radio999k::registration::validate_registration(registration, "codex-cloud", "codex-cloud")?;
-    let peers = radio999k::registration::active_peers(registration, "codex-cloud")?;
-    let policy = radio999k::events::policy::EventsPolicy::for_codex(
+    p_999k::registration::validate_registration(registration, "codex-cloud", "codex-cloud")?;
+    let peers = p_999k::registration::active_peers(registration, "codex-cloud")?;
+    let policy = p_999k::events::policy::EventsPolicy::for_codex(
         entry.token_sha256.to_ascii_lowercase(),
         peers,
         settings.callback_hosts.clone(),
@@ -335,10 +335,10 @@ impl MusePrincipal {
             .registration
             .as_deref()
             .ok_or((503, "registration_unavailable"))?;
-        radio999k::registration::validate_registration(Path::new(path), "muse", "muse")
+        p_999k::registration::validate_registration(Path::new(path), "muse", "muse")
     }
     fn registered_peers(&self) -> Result<Vec<String>, Fault> {
-        radio999k::registration::active_peers(
+        p_999k::registration::active_peers(
             Path::new(
                 self.registration
                     .as_deref()
@@ -360,9 +360,9 @@ impl MusePrincipal {
     pub fn scope(
         &self,
         operation: MuseOperation,
-    ) -> Result<radio999k::muse_mailbox::MuseScope, Fault> {
+    ) -> Result<p_999k::muse_mailbox::MuseScope, Fault> {
         self.require_operation(operation)?;
-        Ok(radio999k::muse_mailbox::MuseScope {
+        Ok(p_999k::muse_mailbox::MuseScope {
             allowed_senders: self.registered_peers()?,
         })
     }
@@ -370,7 +370,7 @@ impl MusePrincipal {
 
 /// Open through a verified directory descriptor to avoid parent replacement races.
 /// Only the immediate parent is constrained; ancestors remain trusted installation paths.
-use radio999k::private_file::open_private_file;
+use p_999k::private_file::open_private_file;
 
 /// Metadata check only; does not read database or credential contents.
 pub fn require_private_file(path: &Path) -> Result<(), Fault> {
@@ -424,7 +424,7 @@ pub fn authenticate_muse(path: &Path, authorization: &[Vec<u8>]) -> Result<MuseP
 pub fn local_muse_scope(
     path: &Path,
     operation: MuseOperation,
-) -> Result<radio999k::muse_mailbox::MuseScope, Fault> {
+) -> Result<p_999k::muse_mailbox::MuseScope, Fault> {
     load_muse(path)?.0.scope(operation)
 }
 

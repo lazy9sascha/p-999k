@@ -1,4 +1,4 @@
-use radio999k::{mailbox_catalog as catalog, mcp_sdk};
+use p_999k::{mailbox_catalog as catalog, mcp_sdk};
 #[path = "cloud/a2a_receiver.rs"]
 mod a2a_receiver;
 #[path = "cloud/ask.rs"]
@@ -69,7 +69,7 @@ mod runtime_profiles;
 mod stdio_mcp;
 
 use clap::{Parser, Subcommand};
-use radio999k::Queue;
+use p_999k::Queue;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -696,7 +696,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             interval_secs,
         } => {
             if config.is_none() {
-                radio999k::arrival_notify::validate_static_mailboxes(mailboxes)?;
+                p_999k::arrival_notify::validate_static_mailboxes(mailboxes)?;
             }
             let sweep = || {
                 let provider = match hosted_enrollment {
@@ -705,20 +705,16 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     None => command.as_deref().ok_or("relay command required")?.into(),
                 };
                 match config {
-                    Some(path) => radio999k::arrival_notify::run_config(
+                    Some(path) => p_999k::arrival_notify::run_config(
                         queue,
                         registration,
                         state,
                         provider,
                         path,
                     ),
-                    None => radio999k::arrival_notify::run(
-                        queue,
-                        registration,
-                        state,
-                        provider,
-                        mailboxes,
-                    ),
+                    None => {
+                        p_999k::arrival_notify::run(queue, registration, state, provider, mailboxes)
+                    }
                 }
             };
             let Some(interval) = interval_secs else {
@@ -735,10 +731,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Ok(_) => {}
                     Err(error) if config.is_some() => {
-                        eprintln!(
-                            "{}",
-                            radio999k::arrival_notify::safe_failure(error.as_ref())
-                        );
+                        eprintln!("{}", p_999k::arrival_notify::safe_failure(error.as_ref()));
                     }
                     Err(_) => eprintln!("arrival notification sweep incomplete"),
                 }
@@ -747,9 +740,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::DlqInspect { queue, id } => {
             let result = Queue::inspect_dead_letter(queue, id).map_err(|error| match error {
-                radio999k::Error::Database(_) => {
-                    radio999k::Error::Invalid("queue_read_unavailable")
-                }
+                p_999k::Error::Database(_) => p_999k::Error::Invalid("queue_read_unavailable"),
                 other => other,
             })?;
             println!("{}", serde_json::to_string(&result)?);
@@ -773,9 +764,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             let result = Queue::trace_message(&queue_path, id).map_err(|error| match error {
-                radio999k::Error::Database(_) => {
-                    radio999k::Error::Invalid("queue_read_unavailable")
-                }
+                p_999k::Error::Database(_) => p_999k::Error::Invalid("queue_read_unavailable"),
                 other => other,
             })?;
             match result {
@@ -783,7 +772,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("{}", serde_json::to_string(&trace)?);
                     Ok(())
                 }
-                None => Err(radio999k::Error::NotFound.into()),
+                None => Err(p_999k::Error::NotFound.into()),
             }
         }
         Command::CodexPrepare {
@@ -840,7 +829,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             cloud_credentials::provision(auth_policy, cloud_credentials::App::Dot)?;
-            radio999k::dot_profile::check(queue, auth_policy, true).map_err(Into::into)
+            p_999k::dot_profile::check(queue, auth_policy, true).map_err(Into::into)
         }
         Command::GrokPrepare { queue, auth_policy } => {
             cloud_credentials::provision(auth_policy, cloud_credentials::App::GrokBot)?;
@@ -957,7 +946,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             CODEX_MAILBOX,
                             id,
                             &input.receipt,
-                            radio999k::Envelope {
+                            p_999k::Envelope {
                                 sender: CODEX_MAILBOX.into(),
                                 recipient: sender.clone(),
                                 body: input.body,
@@ -982,7 +971,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     // #FEEDBACK resolved: Restore the entry point diagnostics to stderr.
-    radio999k::logging::init();
+    p_999k::logging::init();
     if let Err(error) = run() {
         eprintln!("{}", error);
         std::process::exit(1);

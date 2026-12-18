@@ -1,5 +1,5 @@
 //! Real binary/loopback checks. Uses only temporary state and no provider calls.
-use radio999k::{Queue, events::runtime::InstanceLock};
+use p_999k::{Queue, events::runtime::InstanceLock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,8 +47,7 @@ fn dot_events_run_only_on_authenticated_dot_route_with_explicit_preparation() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.path().join("queue.db");
     let policy = dir.path().join(
-        radio999k::mailbox_catalog::by_adapter(radio999k::mailbox_catalog::Adapter::Dot)
-            .policy_file,
+        p_999k::mailbox_catalog::by_adapter(p_999k::mailbox_catalog::Adapter::Dot).policy_file,
     );
     let registration = dir.path().join("registration.json");
     drop(Queue::open(&db).unwrap());
@@ -221,7 +220,7 @@ fn dot_prepare_adds_only_its_binding_to_an_existing_shared_manifest() {
     put(&other_dot, dot_policy.to_string());
     put(&muse, muse_policy.to_string());
     put(&registration, registrations.to_string());
-    radio999k::muse_mailbox::prepare(&db).unwrap();
+    p_999k::muse_mailbox::prepare(&db).unwrap();
 
     let binary = env!("CARGO_BIN_EXE_999k");
     let prepare = || {
@@ -268,7 +267,7 @@ fn dot_prepare_adds_only_its_binding_to_an_existing_shared_manifest() {
     assert_eq!(fs::read_to_string(&dot).unwrap(), disabled.to_string());
     assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
     put(&dot, dot_policy.to_string());
-    assert!(radio999k::dot_profile::check(&db, &dot, false).is_err());
+    assert!(p_999k::dot_profile::check(&db, &dot, false).is_err());
 
     let result = prepare();
     assert!(result.status.success(), "{:?}", result);

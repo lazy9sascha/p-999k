@@ -66,7 +66,7 @@ impl OriginDescriptor {
             || self.nonce != expected.nonce()
             || self.hub_port == 0
             || !self.mcp_paths.iter().chain(inactive_routes).all(|route| {
-                radio999k::mailbox_catalog::valid_mcp_route(route)
+                p_999k::mailbox_catalog::valid_mcp_route(route)
                     && !matches!(route.as_str(), "/receiver/mcp" | "/admin/mcp" | "/rpc/mcp")
                     && unique.insert(route)
             })

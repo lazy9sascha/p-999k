@@ -378,11 +378,11 @@ fn rejects_browser_duplicate_framing_and_bad_host() {
 }
 #[test]
 fn grok_and_muse_framing_accept_escaped_16_kib_text() {
-    assert_eq!(radio999k::grok_mailbox::MAX_TEXT, 16384);
-    assert_eq!(radio999k::muse_mailbox::MAX_REQUEST_BYTES, 16384);
+    assert_eq!(p_999k::grok_mailbox::MAX_TEXT, 16384);
+    assert_eq!(p_999k::muse_mailbox::MAX_REQUEST_BYTES, 16384);
     let body = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"p-999k_send","arguments":{{"recipient":"muse","body":"{}","idempotency_key":"framing-fixture"}}}}}}"#,
-        "\\u0061".repeat(radio999k::grok_mailbox::MAX_TEXT)
+        "\\u0061".repeat(p_999k::grok_mailbox::MAX_TEXT)
     );
     let decoded: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
@@ -390,7 +390,7 @@ fn grok_and_muse_framing_accept_escaped_16_kib_text() {
             .as_str()
             .unwrap()
             .len(),
-        radio999k::grok_mailbox::MAX_TEXT
+        p_999k::grok_mailbox::MAX_TEXT
     );
     for path in ["/grok/mcp", "/muse/mcp"] {
         let request = |length| {

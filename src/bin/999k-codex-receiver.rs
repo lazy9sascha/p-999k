@@ -4,9 +4,9 @@
 mod receiver_support;
 use clap::Parser;
 #[cfg(test)]
-use radio999k::adapters::codex::owner::thread_matches;
-use radio999k::adapters::codex::owner::{connect_native, preflight};
-use radio999k::{
+use p_999k::adapters::codex::owner::thread_matches;
+use p_999k::adapters::codex::owner::{connect_native, preflight};
+use p_999k::{
     adapters::codex::native_transport::{NativeTransport, TransportError},
     adapters::codex::receiver::{Binding, Receiver, load_binding},
     receiver_client::{Client, Transport},
@@ -118,8 +118,8 @@ async fn execute_with_transport(
     let binding = load_binding(&args.binding).map_err(str::to_owned)?;
     if args.set_unattended {
         let mut native = connect_native(&binding).await?;
-        radio999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
-        radio999k::adapters::codex::owner::set_unattended(&mut native, &binding).await?;
+        p_999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
+        p_999k::adapters::codex::owner::set_unattended(&mut native, &binding).await?;
         println!(
             "{}",
             json!({"state":"unattended_settings_applied","thread_id":binding.thread_id,
@@ -159,7 +159,7 @@ async fn execute_with_transport(
     }
     let mut native = wait_for_native(&args, &binding).await?;
     if args.attach_saved {
-        radio999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
+        p_999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
     }
     let mut reconciled: Option<Instant> = None;
     loop {
@@ -173,7 +173,7 @@ async fn execute_with_transport(
             println!("{}", json!({"state":"reconnecting","reason":reason}));
             native = wait_for_native(&args, &binding).await?;
             if args.attach_saved {
-                radio999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
+                p_999k::adapters::codex::owner::attach_saved(&mut native, &binding).await?;
             }
             continue;
         }
@@ -307,7 +307,7 @@ async fn reconcile_parked(
                 continue;
             }
         };
-        let result = radio999k::adapters::codex::owner::find_submission(
+        let result = p_999k::adapters::codex::owner::find_submission(
             native,
             binding,
             &client,
@@ -344,7 +344,7 @@ async fn reconcile_parked(
         };
         let state = match receiver.reconcile(&path, found) {
             Ok(Some(outcome)) => {
-                tracing::info!(target: "radio999k", component = "codex_receiver",
+                tracing::info!(target: "p_999k", component = "codex_receiver",
                     event = "reconciliation", outcome = "settled");
                 json!({"state":"reconciled","client_id":client,"outcome":outcome})
             }
@@ -360,7 +360,7 @@ fn end_pending(receiver: &mut Receiver, reason: &str, confirmed: bool) -> Result
     if !confirmed {
         let (id, sender) = receiver.pending_ids();
         let kept = receiver.set_aside(reason).map_err(str::to_owned)?;
-        tracing::warn!(target: "radio999k", component = "codex_receiver",
+        tracing::warn!(target: "p_999k", component = "codex_receiver",
             event = "message_processing", outcome = "deferred",
             reason = "native_outcome_unconfirmed", original_acknowledged = false,
             automatic_resubmit = false);
@@ -374,7 +374,7 @@ fn end_pending(receiver: &mut Receiver, reason: &str, confirmed: bool) -> Result
 }
 fn fail_pending(receiver: &mut Receiver, reason: &str) -> Result<(), String> {
     let (id, sender, stored) = receiver.fail(reason).map_err(str::to_owned)?;
-    tracing::warn!(target: "radio999k", component = "codex_receiver",
+    tracing::warn!(target: "p_999k", component = "codex_receiver",
         event = "message_processing", outcome = "failed", reason = "processing_failed",
         failure_reply_stored = stored, automatic_resubmit = false);
     println!(
@@ -384,8 +384,8 @@ fn fail_pending(receiver: &mut Receiver, reason: &str) -> Result<(), String> {
     Ok(())
 }
 fn main() {
-    radio999k::logging::init();
-    tracing::info!(target: "radio999k", component = "codex_receiver",
+    p_999k::logging::init();
+    tracing::info!(target: "p_999k", component = "codex_receiver",
         event = "process_started", outcome = "running");
     receiver_main(Args::parse());
 }
@@ -393,12 +393,12 @@ fn main() {
 async fn receiver_main(args: Args) {
     let result = tokio::select! {r=execute(args)=>r,_=tokio::signal::ctrl_c()=>Err("stopped_pending_work_requires_reconciliation".into())};
     if let Err(reason) = result {
-        tracing::error!(target: "radio999k", component = "codex_receiver",
+        tracing::error!(target: "p_999k", component = "codex_receiver",
             event = "process_stopped", outcome = "failed", reason = "runtime_check_failed");
         println!("{}", error_report(&reason));
         std::process::exit(2)
     }
-    tracing::info!(target: "radio999k", component = "codex_receiver",
+    tracing::info!(target: "p_999k", component = "codex_receiver",
         event = "process_stopped", outcome = "completed");
 }
 #[cfg(test)]
@@ -409,11 +409,9 @@ mod tests {
         failure: std::sync::Mutex<Option<&'static str>>,
     }
     impl Transport for ClaimFailure {
-        fn call(&self, request: radio999k::receiver_api::Request) -> Result<Value, &'static str> {
-            if matches!(
-                request.action,
-                radio999k::receiver_api::Action::Claim { .. }
-            ) && let Some(reason) = self.failure.lock().unwrap().take()
+        fn call(&self, request: p_999k::receiver_api::Request) -> Result<Value, &'static str> {
+            if matches!(request.action, p_999k::receiver_api::Action::Claim { .. })
+                && let Some(reason) = self.failure.lock().unwrap().take()
             {
                 return Err(reason);
             }
@@ -481,9 +479,9 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
-        let original = radio999k::Queue::open(&db)
+        let original = p_999k::Queue::open(&db)
             .unwrap()
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: if terminal { "codex-local" } else { "dot" }.into(),
                 recipient: if terminal { "dot" } else { "codex-local" }.into(),
                 body: "question".into(),
@@ -495,9 +493,9 @@ mod tests {
             .message
             .id;
         if terminal {
-            radio999k::Queue::open_existing(&db)
+            p_999k::Queue::open_existing(&db)
                 .unwrap()
-                .send(radio999k::Envelope {
+                .send(p_999k::Envelope {
                     sender: "dot".into(),
                     recipient: "codex-local".into(),
                     body: "answer".into(),
@@ -617,7 +615,7 @@ mod tests {
             assert!(consumed);
             return;
         }
-        let mut queue = radio999k::Queue::open_existing(&db).unwrap();
+        let mut queue = p_999k::Queue::open_existing(&db).unwrap();
         let reply = queue
             .receive("dot", Duration::from_secs(30))
             .unwrap()
@@ -640,7 +638,7 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
-        drop(radio999k::Queue::open(&db).unwrap());
+        drop(p_999k::Queue::open(&db).unwrap());
         let registration = dir.path().join("registration.json");
         std::fs::write(&registration, r#"{"codex-local":{"mailbox":"codex-local","revoked":false},"dot":{"mailbox":"dot","revoked":false}}"#).unwrap();
         let binding = Binding {
@@ -756,9 +754,9 @@ mod tests {
                             // The first queue poll was empty. A later producer writes
                             // through the existing queue, with no read/wait forwarding.
                             request_id = Some(
-                                radio999k::Queue::open_existing(&server_db)
+                                p_999k::Queue::open_existing(&server_db)
                                     .unwrap()
-                                    .send(radio999k::Envelope {
+                                    .send(p_999k::Envelope {
                                         sender: "dot".into(),
                                         recipient: "codex-local".into(),
                                         body: "late question".into(),
@@ -940,9 +938,9 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = radio999k::Queue::open_existing(&db)
+        let id = p_999k::Queue::open_existing(&db)
             .unwrap()
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: "dot".into(),
                 recipient: "codex-local".into(),
                 body: "after reboot".into(),
@@ -1088,9 +1086,9 @@ mod tests {
         use futures_util::{SinkExt, StreamExt};
         use std::os::unix::fs::PermissionsExt;
         let (_dir, db, path, binding) = isolated_fixture();
-        let id = radio999k::Queue::open_existing(&db)
+        let id = p_999k::Queue::open_existing(&db)
             .unwrap()
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: "dot".into(),
                 recipient: "codex-local".into(),
                 body: "ordinary work".into(),
@@ -1197,9 +1195,9 @@ mod tests {
     #[tokio::test]
     async fn interrupted_turn_is_kept_unacked_on_restart() {
         let (_dir, db, path, binding) = isolated_fixture();
-        let id = radio999k::Queue::open_existing(&db)
+        let id = p_999k::Queue::open_existing(&db)
             .unwrap()
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: "dot".into(),
                 recipient: "codex-local".into(),
                 body: "late question".into(),

@@ -12,7 +12,7 @@ use crate::{
     lifecycle_service::{HOSTED_LABEL, HUB_LABEL, RELAY_LABEL, SystemLaunchctl, verify_plist},
     mailbox_startup::{Binding, Manifest, QUEUE, REGISTRATION, bindings, valid_route},
 };
-use radio999k::{
+use p_999k::{
     arrival_notify::{RelayConfig, RelayTarget, lock_state},
     mailbox_catalog as catalog, mailbox_generation as generation, private_file,
 };
@@ -311,7 +311,7 @@ fn validate_command(command: &Path) -> io::Result<()> {
 }
 
 fn registration_data(path: &Path) -> io::Result<Value> {
-    radio999k::registration::load_registrations(path)
+    p_999k::registration::load_registrations(path)
         .map_err(|_| error("invalid mailbox registration"))?;
     read_json(path)
 }
@@ -369,7 +369,7 @@ fn init_home(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<Pat
                 .sync_all()?;
         }
         open_private(&queue)?;
-        radio999k::Queue::open(&queue).map_err(io::Error::other)?;
+        p_999k::Queue::open(&queue).map_err(io::Error::other)?;
     }
     Ok(home)
 }
@@ -664,7 +664,7 @@ pub(crate) fn verify_finite_cue_pairing_bearer(home: &Path, bearer: &str) -> io:
         .authorize(&[format!("Bearer {bearer}").into_bytes()])
         .map_err(|_| unavailable())?;
     crate::auth::active_hosted_cue_policy(&profile.policy).map_err(|_| unavailable())?;
-    radio999k::registration::validate_registration(&state.registration, "cue", "cue")
+    p_999k::registration::validate_registration(&state.registration, "cue", "cue")
         .map_err(|_| unavailable())?;
     drop(generation);
     Ok(true)
@@ -960,11 +960,13 @@ fn change(
                     let binding = profile.binding(name, &next.registration)?;
                     if profile.provisioned && profile.generation.is_none() {
                         match name {
-                            "dot" => radio999k::dot_profile::check(&queue, &binding.policy, true)?,
-                            "muse" => radio999k::muse_mailbox::prepare(&queue)
-                                .map_err(io::Error::other)?,
-                            "grok-bot" => radio999k::grok_mailbox::prepare(&queue)
-                                .map_err(io::Error::other)?,
+                            "dot" => p_999k::dot_profile::check(&queue, &binding.policy, true)?,
+                            "muse" => {
+                                p_999k::muse_mailbox::prepare(&queue).map_err(io::Error::other)?
+                            }
+                            "grok-bot" => {
+                                p_999k::grok_mailbox::prepare(&queue).map_err(io::Error::other)?
+                            }
                             _ => {}
                         }
                     }
@@ -1124,7 +1126,7 @@ pub(crate) fn configure_hosted_dot(
         .unwrap_or_else(|| home.join(HOSTED_DOT_BEARER));
     let token = crate::stdio_mcp::bearer(&token_path)
         .map_err(|_| "The active Dot profile needs its owner-private Bearer file")?;
-    radio999k::dot_service_preflight::DotPolicy::load(&profile.policy)
+    p_999k::dot_service_preflight::DotPolicy::load(&profile.policy)
         .and_then(|policy| policy.authorize(&token).map(|_| ()))
         .map_err(|_| "The active Dot policy and its owner-private Bearer file must match")?;
     crate::orca_onboard::configure_hosted_dot(home, origin, oauth, email, || {
@@ -1140,7 +1142,7 @@ pub(crate) fn configure_hosted_dot(
                     .tempdir_in(home)?;
                 let candidate = staging.path().join("dot-policy.json");
                 write_json(&candidate, &policy)?;
-                radio999k::dot_profile::check_with_generation(
+                p_999k::dot_profile::check_with_generation(
                     &db,
                     &candidate,
                     true,
@@ -1460,7 +1462,7 @@ fn orca_sender_file_with(
     if !absent(&queue)? && open_private(&queue)?.metadata()?.len() == 0 {
         // Resume after the first initialization created the private file but
         // exited before SQLite wrote the schema.
-        radio999k::Queue::open(&queue)?;
+        p_999k::Queue::open(&queue)?;
     }
     crate::cloud_setup::initialize_home(&home)?;
     let registration = home.join(REGISTRATION);

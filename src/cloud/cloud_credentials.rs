@@ -1,5 +1,5 @@
 //! Prepare Cloud bearers and explicit private handoffs. Agent use requires separate verification.
-use radio999k::mailbox_catalog as catalog;
+use p_999k::mailbox_catalog as catalog;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -101,7 +101,7 @@ fn read_token_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private token path required"));
     }
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private token file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(259).read_to_end(&mut bytes)?;
@@ -239,7 +239,7 @@ fn read_repair_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private repair path required"));
     }
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private repair file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(65).read_to_end(&mut bytes)?;
@@ -416,7 +416,7 @@ fn credentials_with_rng(
                 } else {
                     updated["token_sha256"] = current_digest.into();
                 }
-                radio999k::private_file::replace_private(
+                p_999k::private_file::replace_private(
                     &policy_path,
                     &serde_json::to_vec_pretty(&updated)?,
                 )?;
@@ -518,7 +518,7 @@ fn private_json(path: &Path) -> io::Result<Value> {
 }
 
 fn private_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private hub file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(16385).read_to_end(&mut bytes)?;
@@ -616,7 +616,7 @@ pub(crate) fn provision(policy: &Path, app: App) -> io::Result<()> {
         // FIXME: remote-agent token delivery is undecided. See .local/design/token-passing.md.
         let bearer = keychain::get_or_create(&account(home, app)?)?;
         value["token_sha256"] = sha256(&bearer).into();
-        radio999k::private_file::replace_private(policy, &serde_json::to_vec_pretty(&value)?)
+        p_999k::private_file::replace_private(policy, &serde_json::to_vec_pretty(&value)?)
     }
 }
 
@@ -641,7 +641,7 @@ pub(crate) fn read_grok_wake_keychain(home: &Path) -> io::Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
         let account = account_for(home, "grok-wake")?;
-        keychain::get_raw(&account, radio999k::grok_wake::MAX_KEYCHAIN_PAIR)?
+        keychain::get_raw(&account, p_999k::grok_wake::MAX_KEYCHAIN_PAIR)?
             .ok_or_else(|| io::Error::other("No Grok webhook in Keychain"))
     }
     #[cfg(not(target_os = "macos"))]
@@ -653,7 +653,7 @@ pub(crate) fn read_grok_wake_keychain(home: &Path) -> io::Result<Vec<u8>> {
 
 #[cfg(any(target_os = "macos", test))]
 fn import_grok_wake_pair(home: &Path, expected_host: &str) -> io::Result<Vec<u8>> {
-    use radio999k::grok_wake;
+    use p_999k::grok_wake;
     let url = grok_wake::read_wake_file(&home.join(grok_wake::URL_FILE))?;
     let target = grok_wake::parse_url(&url).map_err(io::Error::other)?;
     if !target
@@ -672,7 +672,7 @@ fn import_grok_wake_pair(home: &Path, expected_host: &str) -> io::Result<Vec<u8>
 #[cfg(test)]
 #[test]
 fn grok_wake_file_import_checks_host_and_descriptor_without_changing_sources() {
-    use radio999k::grok_wake::{AUTH_FILE, KEYCHAIN_MARKER, URL_FILE, encode_keychain_pair};
+    use p_999k::grok_wake::{AUTH_FILE, KEYCHAIN_MARKER, URL_FILE, encode_keychain_pair};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -683,8 +683,8 @@ fn grok_wake_file_import_checks_host_and_descriptor_without_changing_sources() {
     let auth = dir.path().join(AUTH_FILE);
     let original_url = b"https://wake.invalid/routine\n";
     let original_auth = b"Authorization: Bearer synthetic\n";
-    radio999k::private_file::replace_private(&url, original_url).unwrap();
-    radio999k::private_file::replace_private(&auth, original_auth).unwrap();
+    p_999k::private_file::replace_private(&url, original_url).unwrap();
+    p_999k::private_file::replace_private(&auth, original_auth).unwrap();
     assert_eq!(
         import_grok_wake_pair(dir.path(), "wake.invalid").unwrap(),
         encode_keychain_pair(
@@ -729,17 +729,17 @@ pub(crate) fn setup_grok_wake(
         } else {
             let url = hidden_tty(c"Grok webhook HTTPS URL: ")?;
             let auth = hidden_tty(c"Grok webhook Authorization: ")?;
-            radio999k::grok_wake::encode_keychain_pair(url.trim(), auth.trim())
+            p_999k::grok_wake::encode_keychain_pair(url.trim(), auth.trim())
                 .map_err(io::Error::other)?
         };
         let account = account_for(home, "grok-wake")?;
-        keychain::put_raw_missing(&account, &pair, radio999k::grok_wake::MAX_KEYCHAIN_PAIR)?;
+        keychain::put_raw_missing(&account, &pair, p_999k::grok_wake::MAX_KEYCHAIN_PAIR)?;
         if stage_only {
             println!("Grok webhook item staged in Keychain. Wake selection did not change.");
             return Ok(());
         }
-        radio999k::private_file::replace_private(
-            &home.join(radio999k::grok_wake::KEYCHAIN_MARKER),
+        p_999k::private_file::replace_private(
+            &home.join(p_999k::grok_wake::KEYCHAIN_MARKER),
             b"keychain\n",
         )?;
         println!("Grok webhook stored in Keychain. Restart the hub to select it.");

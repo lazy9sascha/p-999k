@@ -1,5 +1,5 @@
 //! Stage a dedicated ordinary mailbox bearer without changing the active mailbox registration.
-use radio999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
+use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -56,7 +56,7 @@ pub(crate) fn stage(home: &Path, mailbox: &str) -> io::Result<Value> {
 
 /// Stage a local mailbox using the registration owned by the managed hub.
 pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io::Result<Value> {
-    let profile = radio999k::mailbox_catalog::http_by_id(mailbox)
+    let profile = p_999k::mailbox_catalog::http_by_id(mailbox)
         .filter(|_| {
             matches!(
                 mailbox,

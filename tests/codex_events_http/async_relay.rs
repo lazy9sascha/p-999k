@@ -1,7 +1,7 @@
 //! Scoped Orca relay integration checks. Uses only temporary state and a fake CLI.
 use super::{ChildGuard, wait_for_hub};
-use radio999k::private_file::replace_private;
-use radio999k::{Envelope, Queue};
+use p_999k::private_file::replace_private;
+use p_999k::{Envelope, Queue};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -43,7 +43,7 @@ impl Harness {
             .collect::<String>();
         let policy = home
             .path()
-            .join(radio999k::mailbox_catalog::codex_http().policy_file);
+            .join(p_999k::mailbox_catalog::codex_http().policy_file);
         replace_private(
             &policy,
             json!({

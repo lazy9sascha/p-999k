@@ -206,7 +206,7 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
     let raw_settings = crate::read_private(&settings_path).unwrap();
     let mut bad_settings: serde_json::Value = serde_json::from_slice(&raw_settings).unwrap();
     bad_settings["idle_reclaim_days"] = json!(14);
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&bad_settings).unwrap(),
     )
@@ -215,7 +215,7 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
 
     // Wrong / non-ready exempt installation fails closed before hitting Cloudflare.
     bad_settings["hosted_exempt_installation"] = json!(Uuid::new_v4());
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&bad_settings).unwrap(),
     )
@@ -227,12 +227,12 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
 
     let mut valid_settings = bad_settings;
     valid_settings["hosted_exempt_installation"] = json!(owner);
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&valid_settings).unwrap(),
     )
     .unwrap();
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let open = || {
         let mut operator = crate::Operator::from_home(home.path()).unwrap();

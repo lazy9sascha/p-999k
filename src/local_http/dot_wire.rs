@@ -33,14 +33,14 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
         json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,
         "registration":registration,"token_sha256":digest}),
     );
-    radio999k::dot_profile::check(&db, &policy, true).unwrap();
+    p_999k::dot_profile::check(&db, &policy, true).unwrap();
     let mut routes = HubRoutes::default();
     let descriptor = catalog::by_adapter(catalog::Adapter::Dot);
     routes
         .mount(
             descriptor.route,
             descriptor.body_limit(MAX_HEADERS),
-            RouteHandler::Dot(radio999k::dot_profile::DotBackend::host(db.clone(), policy)),
+            RouteHandler::Dot(p_999k::dot_profile::DotBackend::host(db.clone(), policy)),
         )
         .unwrap();
     let state = Arc::new(HubState {
@@ -226,7 +226,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
     tcp.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 403 "));
     let bearer_file = home.path().join("synthetic-cue.key");
-    radio999k::private_file::replace_private(&bearer_file, local.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&bearer_file, local.as_bytes()).unwrap();
     let code = crate::pairing::issue(home.path(), "cue", &bearer_file).unwrap();
     let body = json!({"code": code}).to_string();
     let pair = |host, route, extra| request(&socket, host, route, extra, &body);
@@ -500,7 +500,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
     use super::cloudflare_access::tests::{signed, verifier_with_claims, verifier_with_email};
     let (temp, _, mut state) = fixture();
     let bearer_file = temp.path().join("dot-mailbox.key");
-    radio999k::private_file::replace_private(&bearer_file, format!("Bearer {TOKEN}\n").as_bytes())
+    p_999k::private_file::replace_private(&bearer_file, format!("Bearer {TOKEN}\n").as_bytes())
         .unwrap();
     let (verifier, mut claims) = verifier_with_claims();
     Arc::get_mut(&mut state)
@@ -660,7 +660,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
         403
     );
     let bearer_file = second_home.path().join("dot-mailbox.key");
-    radio999k::private_file::replace_private(&bearer_file, TOKEN.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&bearer_file, TOKEN.as_bytes()).unwrap();
     Arc::get_mut(&mut second_state)
         .unwrap()
         .routes

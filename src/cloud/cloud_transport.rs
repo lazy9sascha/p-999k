@@ -40,7 +40,7 @@ impl Transport {
 
     fn from_env_file(path: &Path) -> Result<Self, &'static str> {
         let mut contents = String::new();
-        radio999k::private_file::open_private_file(path)
+        p_999k::private_file::open_private_file(path)
             .map_err(|_| "tunnel_env_file_unavailable")?
             .take(MAX_ENV_FILE_BYTES as u64 + 1)
             .read_to_string(&mut contents)

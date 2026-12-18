@@ -1,4 +1,4 @@
-use radio999k::Queue;
+use p_999k::Queue;
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fs::{self, OpenOptions},
@@ -58,7 +58,7 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| "queue_read_unavailable")?;
-        radio999k::mailbox_generation::scope_connection(&connection)
+        p_999k::mailbox_generation::scope_connection(&connection)
             .map_err(|_| "queue_read_unavailable")?;
         let body: String = connection
             .query_row(

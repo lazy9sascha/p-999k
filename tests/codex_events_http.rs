@@ -1,5 +1,5 @@
 //! Real binary/loopback checks. Uses only temporary state and no provider calls.
-use radio999k::{Envelope, Queue, events::runtime::InstanceLock};
+use p_999k::{Envelope, Queue, events::runtime::InstanceLock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -84,7 +84,7 @@ fn prepared_codex_events_are_exposed_only_on_the_existing_authenticated_hub_rout
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
     let registration = dir.path().join("pigeonmq-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -258,7 +258,7 @@ fn codex_mailbox_without_events_serves_manual_tools_without_preparation() {
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
     let registration = dir.path().join("pigeonmq-cloud-registration.json");
     let mut queue = Queue::open(&db).unwrap();
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -459,7 +459,7 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
     let registration = dir.path().join("pigeonmq-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -467,8 +467,7 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     let mut policy_value = json!({"principals":[{"id":"codex-cloud","token_sha256":Sha256::digest(token).iter().map(|byte|format!("{byte:02x}")).collect::<String>(),
         "operations":["send","request","receive","read"],"mailboxes":["codex-cloud"],"send_to":[],"revoked":false}]});
     let write = |path: &std::path::Path, value: &Value| {
-        radio999k::private_file::replace_private(path, &serde_json::to_vec(value).unwrap())
-            .unwrap();
+        p_999k::private_file::replace_private(path, &serde_json::to_vec(value).unwrap()).unwrap();
     };
     write(&policy, &policy_value);
     write(
@@ -587,13 +586,13 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     assert_eq!(delivery["attempt"], 1);
     assert_eq!(
         Queue::inspect_dead_letter(&db.canonicalize().unwrap(), own_id).unwrap(),
-        radio999k::DeadLetterInspection::NotDeadLetteredOrMissing
+        p_999k::DeadLetterInspection::NotDeadLetteredOrMissing
     );
 }
 
 mod ask {
     use super::*;
-    use radio999k::private_file::replace_private;
+    use p_999k::private_file::replace_private;
 
     const QUESTION: &str = "  안녕?\r\nline two 🕊\n\n";
     const ANSWER: &str = "synthetic answer 🕊\n";
@@ -670,7 +669,7 @@ mod ask {
             let policy = json!({"principals":[{"id":"codex-cloud","token_sha256":digest,
                 "operations":operations,"mailboxes":["codex-cloud"],"send_to":[],"revoked":false}]});
             replace_private(
-                &dir.join(radio999k::mailbox_catalog::codex_http().policy_file),
+                &dir.join(p_999k::mailbox_catalog::codex_http().policy_file),
                 policy.to_string().as_bytes(),
             )
             .unwrap();

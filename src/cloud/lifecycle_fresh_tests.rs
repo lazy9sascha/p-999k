@@ -190,7 +190,7 @@ fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
         json!({"callback_hosts":["connectors.api.openai.com"],"resolver":resolver})
     );
     assert!(
-        radio999k::dot_profile::check_with_generation(
+        p_999k::dot_profile::check_with_generation(
             &home.join(QUEUE),
             &profile.policy,
             false,

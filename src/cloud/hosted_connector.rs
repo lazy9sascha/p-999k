@@ -58,14 +58,14 @@ pub fn save_connection(
         "notify_supported": notify_supported,
     }))
     .map_err(|_| "hosted_config_invalid".to_string())?;
-    radio999k::private_file::replace_private(&path, &bytes)
+    p_999k::private_file::replace_private(&path, &bytes)
         .map_err(|_| "hosted_config_write_failed".to_string())
 }
 
 /// Save the connector token in a separate owner-only file.
 pub fn save_token(home: &Path, token: &str) -> Result<PathBuf, String> {
     let path = home.join(TOKEN_FILE);
-    radio999k::private_file::replace_private(&path, token.as_bytes())
+    p_999k::private_file::replace_private(&path, token.as_bytes())
         .map_err(|_| "hosted_config_write_failed".to_string())?;
     Ok(path)
 }
@@ -86,7 +86,7 @@ pub(crate) struct ConnectionInfo {
 
 pub(crate) fn connection_info(home: &Path) -> Result<Option<ConnectionInfo>, String> {
     let path = home.join("hosted-connection.json");
-    let file = match radio999k::private_file::open_private_file(&path) {
+    let file = match p_999k::private_file::open_private_file(&path) {
         Ok(f) => f,
         Err(e) => {
             if path
@@ -100,10 +100,10 @@ pub(crate) fn connection_info(home: &Path) -> Result<Option<ConnectionInfo>, Str
     };
     use std::io::Read;
     let mut bytes = Vec::new();
-    file.take(radio999k::private_file::MAX_PRIVATE_CONFIG_BYTES + 1)
+    file.take(p_999k::private_file::MAX_PRIVATE_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "hosted_config_unreadable".to_string())?;
-    if bytes.len() as u64 > radio999k::private_file::MAX_PRIVATE_CONFIG_BYTES {
+    if bytes.len() as u64 > p_999k::private_file::MAX_PRIVATE_CONFIG_BYTES {
         return Err("hosted_config_too_large".to_string());
     }
     serde_json::from_slice(&bytes)
@@ -141,7 +141,7 @@ pub fn hosted_health(home: &Path) -> serde_json::Value {
         _ => return serde_json::json!({ "hosted": "not_configured" }),
     };
     let token_path = home.join(TOKEN_FILE);
-    let token_present = radio999k::private_file::open_private_file(&token_path).is_ok();
+    let token_present = p_999k::private_file::open_private_file(&token_path).is_ok();
     let public_reachable = probe_public(&conn.0);
     serde_json::json!({
         "hosted": "configured",
@@ -260,7 +260,7 @@ mod tests {
     fn debug_open_private() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("hosted-connection.json");
-        radio999k::private_file::replace_private(&path, b"{}").unwrap();
+        p_999k::private_file::replace_private(&path, b"{}").unwrap();
         let parent = path.parent().unwrap();
         let pm = std::fs::metadata(parent).unwrap();
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -276,7 +276,7 @@ mod tests {
             fm.uid(),
             fm.nlink()
         );
-        let res = radio999k::private_file::open_private_file(&path);
+        let res = p_999k::private_file::open_private_file(&path);
         eprintln!("open result: {:?}", res.map(|_| "ok"));
     }
 

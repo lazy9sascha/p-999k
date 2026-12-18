@@ -2,7 +2,7 @@
 use crate::{cloud_setup, stdio_mcp};
 #[path = "orca_remote.rs"]
 mod remote;
-use radio999k::private_file;
+use p_999k::private_file;
 pub(crate) use remote::{
     Options as RemoteOptions, configure_hosted_dot, dot_oauth_endpoint, hosted_dot_resolver,
     verified_pairing_origin,
@@ -741,7 +741,7 @@ fn print_email_status(home: &Path, peer: &str) {
         return;
     }
     let path = home.join(".pigeonmq-lifecycle/relay-profiles.json");
-    match read_private_json::<radio999k::arrival_notify::RelayConfig>(&path) {
+    match read_private_json::<p_999k::arrival_notify::RelayConfig>(&path) {
         Ok(Some(config)) if config.contains_key(peer) => {
             println!("Email arrivals for {peer}: configured. Provider delivery unverified.");
         }

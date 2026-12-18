@@ -187,7 +187,7 @@ fn ingress_rules(
     for path in approved_mcp_paths.iter().map(AsRef::as_ref) {
         ingress.push(route(format!("^{path}$")));
         if unix.is_some()
-            && let Some(pair) = radio999k::mailbox_catalog::pairing_sibling(path)
+            && let Some(pair) = p_999k::mailbox_catalog::pairing_sibling(path)
         {
             ingress.push(route(format!("^{pair}$")));
         }
@@ -202,7 +202,7 @@ fn ingress_rules(
 }
 
 pub(crate) fn valid_public_mcp_path(path: &str) -> bool {
-    radio999k::mailbox_catalog::valid_mcp_route(path)
+    p_999k::mailbox_catalog::valid_mcp_route(path)
         && !matches!(path, "/receiver/mcp" | "/admin/mcp" | "/rpc/mcp")
 }
 

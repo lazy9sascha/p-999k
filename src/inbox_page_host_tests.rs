@@ -30,7 +30,7 @@ impl Fixture {
             })
             .unwrap();
         }
-        radio999k::muse_mailbox::prepare(&db).unwrap();
+        p_999k::muse_mailbox::prepare(&db).unwrap();
         let registry = dir.path().join("registration.json");
         private(
             &registry,

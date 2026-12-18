@@ -1,4 +1,4 @@
-use radio999k::mailbox_tools::common_ordinary_body_is_valid;
+use p_999k::mailbox_tools::common_ordinary_body_is_valid;
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;

@@ -578,7 +578,7 @@ async fn wait_for_private_socket(
         || authority.is_empty()
         || routes
             .iter()
-            .any(|route| !radio999k::mailbox_catalog::valid_mcp_route(route))
+            .any(|route| !p_999k::mailbox_catalog::valid_mcp_route(route))
     {
         return Err(fail("invalid hosted socket readiness plan"));
     }
@@ -692,7 +692,7 @@ impl LaunchControl for SystemLaunchctl {
             || port == 0
             || routes
                 .iter()
-                .any(|route| !radio999k::mailbox_catalog::valid_mcp_route(route))
+                .any(|route| !p_999k::mailbox_catalog::valid_mcp_route(route))
         {
             return Err(fail("invalid 999K hub readiness plan"));
         }

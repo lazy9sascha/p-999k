@@ -132,7 +132,7 @@ fn run_loads_only_the_explicit_tunnel_env_file() {
 fn queue_file_flag_is_reverse_scoped_to_codex_queue() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("fixture.sqlite3");
-    drop(radio999k::Queue::open(&db).unwrap());
+    drop(p_999k::Queue::open(&db).unwrap());
     let command = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_999k"));
         c.current_dir(dir.path());

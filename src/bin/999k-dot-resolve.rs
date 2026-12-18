@@ -7,7 +7,7 @@ fn main() {
     if args.len() != 3 || args[1] != "--dot-resolve" {
         std::process::exit(2);
     }
-    match radio999k::events::callback_transport::resolver_child(&args[2]) {
+    match p_999k::events::callback_transport::resolver_child(&args[2]) {
         Ok(bytes) => {
             if std::io::stdout().write_all(&bytes).is_err() {
                 std::process::exit(1);

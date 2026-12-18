@@ -206,7 +206,7 @@ impl Registry {
     }
 
     fn verify_header(path: &Path) -> Result<()> {
-        let mut file = radio999k::private_file::open_private_file(path)
+        let mut file = p_999k::private_file::open_private_file(path)
             .map_err(|_| RegistryError::Unavailable)?;
         let mut header = [0; 72];
         file.read_exact(&mut header)
@@ -253,7 +253,7 @@ impl Registry {
             Err(_) => return Err(RegistryError::Unavailable),
         };
         if created {
-            radio999k::private_file::open_private_file(&path)
+            p_999k::private_file::open_private_file(&path)
                 .map_err(|_| RegistryError::Unavailable)?;
         } else {
             // Check the SQLite file header before SQLite can open or recover another database.
@@ -2134,7 +2134,7 @@ mod tests {
             Some(RegistryError::Unavailable)
         );
         assert!(fs::read(&path).unwrap().is_empty());
-        drop(radio999k::Queue::open(&path).unwrap());
+        drop(p_999k::Queue::open(&path).unwrap());
         let original = fs::read(&path).unwrap();
         assert_eq!(
             Registry::open(&path).err(),

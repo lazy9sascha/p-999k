@@ -112,7 +112,7 @@ fn multiple_runtime_names_share_rmcp_and_keep_credentials_and_peers_separate() {
     let home = temp.path().join("sandbox");
     // This mailbox name is unknown until test runtime.
     let name = format!("fixture-{}", uuid::Uuid::new_v4().simple());
-    assert!(radio999k::mailbox_catalog::http_by_id(&name).is_none());
+    assert!(p_999k::mailbox_catalog::http_by_id(&name).is_none());
     let read_route = format!("/{name}/mcp");
     let record = triage_home(&home).join(format!("{name}.json"));
     write_triage(
@@ -228,9 +228,9 @@ fn multiple_runtime_names_share_rmcp_and_keep_credentials_and_peers_separate() {
         ["p-999k_inbox", "p-999k_read", "p-999k_read_thread"]
     );
     let mut queue =
-        radio999k::Queue::open_existing(home.join("local-mailboxes/mailboxes.sqlite3")).unwrap();
+        p_999k::Queue::open_existing(home.join("local-mailboxes/mailboxes.sqlite3")).unwrap();
     let message = queue
-        .send(radio999k::Envelope {
+        .send(p_999k::Envelope {
             sender: name.clone(),
             recipient: name,
             body: "synthetic observation".into(),
@@ -486,7 +486,7 @@ fn invalid_or_unsupported_triage_never_stages_a_mailbox() {
 
 #[test]
 fn cli_remove_stages_a_fresh_bearer_and_apply_preserves_its_bytes() {
-    use radio999k::{Envelope, Error, Queue, mailbox_generation};
+    use p_999k::{Envelope, Error, Queue, mailbox_generation};
     use sha2::{Digest, Sha256};
 
     let temp = tempfile::tempdir().unwrap();

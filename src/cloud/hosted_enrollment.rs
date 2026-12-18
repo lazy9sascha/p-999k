@@ -7,7 +7,7 @@ use crate::{
     registration_origin::https_origin,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use radio999k::{arrival_notify::lock_state, private_file};
+use p_999k::{arrival_notify::lock_state, private_file};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, DirBuilder},
@@ -124,7 +124,7 @@ fn load(path: &Path) -> Result<Option<Enrollment>, String> {
 
 pub(crate) fn notify_provider(
     path: &Path,
-) -> Result<Option<radio999k::arrival_notify::Provider<'static>>, String> {
+) -> Result<Option<p_999k::arrival_notify::Provider<'static>>, String> {
     let Some(saved) = load(path)? else {
         return Ok(None);
     };
@@ -165,7 +165,7 @@ pub(crate) fn notify_provider(
         return Err("invalid hosted installation ID".into());
     }
     endpoint.set_path(&format!("/v1/enrollments/{id}/notify"));
-    Ok(Some(radio999k::arrival_notify::Provider::Hosted {
+    Ok(Some(p_999k::arrival_notify::Provider::Hosted {
         endpoint,
         proof: saved.proof,
     }))
@@ -944,7 +944,7 @@ pub(crate) mod tests {
     #[test]
     fn hosted_notify_cli_retries_then_commits_the_cursor() {
         use clap::Parser;
-        use radio999k::{Envelope, Queue};
+        use p_999k::{Envelope, Queue};
         let home = temp_home();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();

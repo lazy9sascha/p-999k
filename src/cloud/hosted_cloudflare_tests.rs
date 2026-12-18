@@ -723,7 +723,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
     .await;
     let api = provider.api;
     // Use the same synthetic management token that the provider fixture expects.
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let mut operator = crate::Operator::from_home(home.path()).unwrap();
     operator.cloudflare.api = api.clone();
@@ -924,7 +924,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
             .collect(),
     )
     .await;
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let settings = home.path().join("settings.json");
     let mut config: serde_json::Value =
@@ -934,7 +934,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     let rotated =
         json!({"issuer":"https://replacement.cloudflareaccess.com","audience":"b".repeat(64)});
     config["dot_oauth"] = binding.clone();
-    radio999k::private_file::replace_private(&settings, &serde_json::to_vec(&config).unwrap())
+    p_999k::private_file::replace_private(&settings, &serde_json::to_vec(&config).unwrap())
         .unwrap();
     let open = || {
         let mut instance = crate::Operator::from_home(home.path()).unwrap();

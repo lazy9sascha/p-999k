@@ -1,4 +1,4 @@
-use radio999k::{
+use p_999k::{
     Delivery, Envelope, Error, Message, Queue,
     receiver_api::{self, Action, Request},
     runtime_admission::Record,
@@ -51,7 +51,7 @@ impl Fixture {
             action,
         }
     }
-    fn run(&self, action: Action) -> radio999k::Result<Value> {
+    fn run(&self, action: Action) -> p_999k::Result<Value> {
         receiver_api::execute(
             &self.db,
             &self.registry,
@@ -116,12 +116,7 @@ impl Fixture {
         })
         .unwrap()
     }
-    fn complete(
-        &self,
-        d: &Delivery,
-        body: Option<&str>,
-        failure: bool,
-    ) -> radio999k::Result<Value> {
+    fn complete(&self, d: &Delivery, body: Option<&str>, failure: bool) -> p_999k::Result<Value> {
         self.run(Action::Complete {
             message_id: d.message.id.clone(),
             receipt: d.receipt.clone(),

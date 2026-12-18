@@ -20,7 +20,7 @@ where
         .with_writer(writer)
         .with_filter(
             tracing_subscriber::filter::Targets::new()
-                .with_target("radio999k", LevelFilter::INFO)
+                .with_target("p_999k", LevelFilter::INFO)
                 .with_target("999k", LevelFilter::INFO),
         );
     tracing_subscriber::registry().with(layer)
@@ -54,9 +54,10 @@ mod tests {
     fn json_sink_omits_foreign_events_and_span_payloads() {
         let capture = Capture(Arc::new(Mutex::new(Vec::new())));
         tracing::subscriber::with_default(subscriber(capture.clone()), || {
-            let span = tracing::info_span!(target: "radio999k", "fixture", secret = "PUBLIC_SPAN_SENTINEL");
+            let span =
+                tracing::info_span!(target: "p_999k", "fixture", secret = "PUBLIC_SPAN_SENTINEL");
             let _entered = span.enter();
-            tracing::info!(target: "radio999k", component="fixture", event="fact", outcome="verified");
+            tracing::info!(target: "p_999k", component="fixture", event="fact", outcome="verified");
             tracing::info!(target: "reqwest", authorization="PUBLIC_FOREIGN_SENTINEL");
         });
         let bytes = capture.0.lock().unwrap();

@@ -1,6 +1,6 @@
 //! Offline fixtures only. Callback transport is injected and never reaches a provider.
 use base64::Engine;
-use radio999k::{
+use p_999k::{
     Envelope, Queue,
     dot_profile::{self, DotBackend, DotHost, events::Runtime},
     events::{
@@ -503,12 +503,12 @@ fn omitted_ttl_watch_delivers_after_an_hour() {
     let f = Fixture::new();
     let runtime = Arc::new(f.prepared());
     let authority = runtime.clone();
-    let store = radio999k::events::subscriptions::SubscriptionStore::with_policy(
+    let store = p_999k::events::subscriptions::SubscriptionStore::with_policy(
         &f.db,
         Arc::new(move || Ok(authority.authorize().unwrap())),
         true,
     );
-    let granted_at = radio999k::events::runtime::wall_time() - 3601.0;
+    let granted_at = p_999k::events::runtime::wall_time() - 3601.0;
     let owner = runtime.authorize().unwrap().principal().to_owned();
     store
         .subscribe(&owner, TOKEN, &grant("dot"), || granted_at, echo)
@@ -648,7 +648,7 @@ fn unsubscribe_before_dispatch_cancels_the_reserved_callback() {
 
 #[test]
 fn dispatch_checks_reservation_generation_expiry_and_state() {
-    use radio999k::events::{delivery::EventDelivery, runtime::wall_time};
+    use p_999k::events::{delivery::EventDelivery, runtime::wall_time};
     let f = Fixture::new();
     let runtime = Arc::new(f.prepared());
     let authority = runtime.clone();
@@ -699,7 +699,7 @@ fn dispatch_checks_reservation_generation_expiry_and_state() {
 
 #[test]
 fn missing_or_invalid_watch_cutoff_blocks_dispatch_and_warns_until_reconnected() {
-    use radio999k::events::{delivery::EventDelivery, runtime::wall_time};
+    use p_999k::events::{delivery::EventDelivery, runtime::wall_time};
     let f = Fixture::new();
     let runtime = Arc::new(f.prepared());
     let authority = runtime.clone();
@@ -840,11 +840,11 @@ fn replacement_generation_uses_a_new_grant_and_never_wakes_old_messages() {
         })
         .unwrap();
 
-    let dispatch_lock = radio999k::mailbox_generation::lock_dispatch(&fixture.db).unwrap();
-    assert!(radio999k::mailbox_generation::retire(&fixture.db, "dot").is_err());
+    let dispatch_lock = p_999k::mailbox_generation::lock_dispatch(&fixture.db).unwrap();
+    assert!(p_999k::mailbox_generation::retire(&fixture.db, "dot").is_err());
     drop(dispatch_lock);
-    radio999k::mailbox_generation::retire(&fixture.db, "dot").unwrap();
-    radio999k::mailbox_generation::reactivate(&fixture.db, "dot").unwrap();
+    p_999k::mailbox_generation::retire(&fixture.db, "dot").unwrap();
+    p_999k::mailbox_generation::reactivate(&fixture.db, "dot").unwrap();
 
     let mut policy: Value =
         serde_json::from_slice(&std::fs::read(&fixture.policy).unwrap()).unwrap();
@@ -884,7 +884,7 @@ fn replacement_generation_uses_a_new_grant_and_never_wakes_old_messages() {
         "mailbox_generation_retired"
     );
 
-    let storage = radio999k::mailbox_generation::active_storage(&fixture.db, "dot")
+    let storage = p_999k::mailbox_generation::active_storage(&fixture.db, "dot")
         .unwrap()
         .unwrap();
     let runtime = Runtime::new_with_generation(&fixture.db, &fixture.policy, Some(&storage))

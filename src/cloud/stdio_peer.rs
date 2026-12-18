@@ -150,7 +150,7 @@ impl<'a> Scope<'a> {
         let id = &request["id"];
         let canonical = request["params"]["name"]
             .as_str()
-            .map(radio999k::mailbox_tools::canonical_tool_name);
+            .map(p_999k::mailbox_tools::canonical_tool_name);
         let name = canonical.as_deref();
         let args = &request["params"]["arguments"];
         match name {

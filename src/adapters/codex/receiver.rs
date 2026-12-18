@@ -744,7 +744,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate as radio999k;
+    use crate as p_999k;
     use crate::{Envelope, Queue};
     include!("../../../tests/receiver_support/mod.rs");
     use std::os::unix::fs::PermissionsExt;
