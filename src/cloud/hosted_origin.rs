@@ -88,12 +88,6 @@ impl UnixOrigin {
         }
     }
 
-    /// The same nonce in the other layout.
-    #[cfg(test)]
-    pub(crate) fn layout_peer(&self) -> Self {
-        Self::parse_layout(OriginLayout::Current, &self.nonce).unwrap()
-    }
-
     pub(crate) fn directory_name(&self) -> String {
         format!("{}{}", self.layout.prefix(), self.nonce)
     }

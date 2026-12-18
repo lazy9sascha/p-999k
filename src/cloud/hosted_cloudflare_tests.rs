@@ -740,7 +740,7 @@ async fn ingress_names_the_directory_of_the_requested_layout_and_verifies_a_live
             ..Default::default()
         };
         let other = if kind == "unix_v1" {
-            origin.layout_peer()
+            UnixOrigin::parse_kind("unix_v2", nonce).unwrap()
         } else {
             origin.legacy()
         };
