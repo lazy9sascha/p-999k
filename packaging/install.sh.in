@@ -197,6 +197,33 @@ select_target() {
     fi
 }
 
+# A home keeps its earlier service names until it is migrated, so ask launchd which are loaded.
+restart_commands() {
+    domain=gui/$(id -u)
+    loaded=
+    sets=
+    for prefix in p-999k pigeonmq; do
+        for service in hub hosted-connector email-relay; do
+            if launchctl print "$domain/$prefix.$service" >/dev/null 2>&1; then
+                loaded="$loaded $prefix.$service"
+                case $sets in *"$prefix"*) ;; *) sets="$sets $prefix" ;; esac
+            fi
+        done
+    done
+    if [ -z "$loaded" ]; then
+        printf '%s\n' 'No 999K service is loaded. Nothing to restart.'
+        return
+    fi
+    if [ "$sets" = ' p-999k pigeonmq' ]; then
+        printf 'Error: services with current and earlier names are both loaded:%s\n' "$loaded" >&2
+        printf '%s\n' 'One login must run one set. Stop the set that does not belong to your hub home, then restart the other.' >&2
+    fi
+    printf '%s\n' 'Restart each loaded service to load the new binary.'
+    for label in $loaded; do
+        printf 'launchctl kickstart -k "gui/$(id -u)/%s"\n' "$label"
+    done
+}
+
 main() {
     run=
     upgrade=
@@ -266,16 +293,7 @@ main() {
     if [ -n "$upgrade" ]; then
         for name in $backups; do printf 'Backup: %s.bak.%s\n' "$bin_dir/$name" "$$"; done
         if [ "$(uname -s)" = Darwin ]; then
-            printf '%s\n' 'Restart each loaded service to load the new binary.'
-            for service in hub hosted-connector email-relay; do
-                # A home keeps its earlier service names until it is migrated.
-                label=p-999k.$service
-                agents=${HOME:-}/Library/LaunchAgents
-                if [ -f "$agents/pigeonmq.$service.plist" ] && [ ! -f "$agents/$label.plist" ]; then
-                    label=pigeonmq.$service
-                fi
-                printf 'launchctl kickstart -k "gui/$(id -u)/%s"\n' "$label"
-            done
+            restart_commands
         fi
         action=Upgraded
     else
