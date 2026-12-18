@@ -1,0 +1,867 @@
+//! Move one stopped home from the 0.3.18 names to the current names, or back.
+//!
+//! The journal records how many steps apply to the home. Each step reaches the same result
+//! from a partly finished state, so a repeated command continues after an interruption.
+use crate::{
+    cloud_credentials::{self, Item, ItemNames, SLUGS, SystemItems},
+    cloud_setup,
+    lifecycle_service::{LaunchControl, SystemLaunchctl, ensure_plist, installed_args},
+};
+use p_999k::{
+    mailbox_generation as generation,
+    old_names::{self, HOSTED_LABEL, HUB_LABEL, LIFECYCLE, MIGRATION, OLD_LIFECYCLE, QUEUE},
+    private_file::{open_private_file, replace_private},
+};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+        },
+    },
+    path::{Path, PathBuf},
+};
+
+#[derive(clap::Args)]
+pub(crate) struct Options {
+    #[arg(long)]
+    home: PathBuf,
+    /// Return a migrated home to the names that 0.3.18 uses, with its current data.
+    #[arg(long)]
+    reverse: bool,
+    /// Make the changes. Without this flag, the command only lists them.
+    #[arg(long)]
+    apply: bool,
+}
+
+const STEPS: u64 = 6;
+const LOCAL_QUEUE: &str = "local-mailboxes/mailboxes.sqlite3";
+const LABELS: [&str; 3] = [HUB_LABEL, HOSTED_LABEL, old_names::RELAY_LABEL];
+const JSON_LIMIT: u64 = 4 << 20;
+
+fn fail(message: impl Into<String>) -> io::Error {
+    io::Error::other(message.into())
+}
+
+/// What the migration reaches outside the home. Tests replace all of it.
+struct Outside<'a> {
+    agents: Option<&'a Path>,
+    service: &'a dyn LaunchControl,
+    items: &'a dyn ItemNames,
+    /// Runs after each durable change. An error here stands for a crash at that point.
+    checkpoint: &'a dyn Fn() -> io::Result<()>,
+}
+
+struct Move<'a> {
+    home: PathBuf,
+    reverse: bool,
+    outside: &'a Outside<'a>,
+}
+
+pub(crate) fn run(options: &Options) -> io::Result<()> {
+    let agents = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join("Library/LaunchAgents"))
+        .filter(|path| path.is_dir());
+    let outside = Outside {
+        agents: agents.as_deref(),
+        service: &SystemLaunchctl,
+        items: &SystemItems,
+        checkpoint: &|| Ok(()),
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&migrate(
+            &options.home,
+            options.reverse,
+            options.apply,
+            &outside
+        )?)?
+    );
+    Ok(())
+}
+
+fn migrate(home: &Path, reverse: bool, apply: bool, outside: &Outside<'_>) -> io::Result<Value> {
+    let home = cloud_setup::private_home(home)?;
+    let journal = old_names::journal(&home)?;
+    let (done, complete) = match &journal {
+        None => (0, true),
+        Some(journal) => {
+            let done = journal["done"].as_u64().filter(|done| *done <= STEPS);
+            match (done, journal["complete"].as_bool(), &journal["home"]) {
+                (Some(done), Some(complete), recorded) if *recorded == json!(home) => {
+                    (done, complete)
+                }
+                _ => return Err(fail("the migration journal does not belong to this home")),
+            }
+        }
+    };
+    if complete {
+        old_names::one_set(&home)?;
+        let old = old_names::is_old(&home);
+        if old == reverse {
+            return Ok(json!({"state": if old { "old" } else { "current" }, "changes": []}));
+        }
+        if reverse && done != STEPS {
+            return Err(fail(
+                "Only a home that this command migrated can return to the 0.3.18 names. This home has no completed migration journal",
+            ));
+        }
+    }
+    let run = Move {
+        home,
+        reverse,
+        outside,
+    };
+    let plan = run.plan(complete)?;
+    if !apply {
+        return Ok(plan);
+    }
+    if let Some(reason) = plan["blocked"].as_array().and_then(|list| list.first()) {
+        return Err(fail(format!(
+            "Nothing was changed. {}",
+            reason.as_str().unwrap_or_default()
+        )));
+    }
+    // A finished journal describes the last run. A new run starts from its own first step.
+    let done = match (complete, reverse) {
+        (true, true) => STEPS,
+        (true, false) => 0,
+        (false, _) => done,
+    };
+    // Every lock stays held until the end, so no 999K process can start work in this home.
+    let _locks = run.hold_locks()?;
+    if complete {
+        if !reverse {
+            run.back_up()?;
+        }
+        run.save(done, false)?;
+    }
+    if reverse {
+        for step in (1..=(done + 1).min(STEPS)).rev() {
+            run.step(step)?;
+            run.save(step - 1, false)?;
+        }
+        run.save(0, true)?;
+    } else {
+        for step in done.max(1)..=STEPS {
+            run.step(step)?;
+            run.save(step, false)?;
+        }
+        run.save(STEPS, true)?;
+    }
+    let mut result = plan;
+    result["state"] = json!(if reverse { "reversed" } else { "migrated" });
+    Ok(result)
+}
+
+impl Move<'_> {
+    /// The spelling to leave and the spelling to reach.
+    fn rename(&self, name: &str) -> Option<String> {
+        if self.reverse {
+            old_names::old_name(name)
+        } else {
+            old_names::current_name(name)
+        }
+    }
+
+    fn pair(&self, old: &'static str, current: &'static str) -> (&'static str, &'static str) {
+        if self.reverse {
+            (current, old)
+        } else {
+            (old, current)
+        }
+    }
+
+    fn step(&self, step: u64) -> io::Result<()> {
+        match step {
+            1 => self.convert_queues(),
+            2 => self.move_items(),
+            3 => self.rewrite_json(),
+            4 => self.rename_files(),
+            5 => self.swap_queue(),
+            _ => self.replace_agents(),
+        }
+    }
+
+    fn save(&self, done: u64, complete: bool) -> io::Result<()> {
+        let journal = json!({
+            "version": 1, "home": self.home, "reverse": self.reverse,
+            "done": done, "complete": complete,
+        });
+        replace_private(
+            &old_names::journal_path(&self.home),
+            &serde_json::to_vec_pretty(&journal)?,
+        )?;
+        self.checkpoint()
+    }
+
+    fn checkpoint(&self) -> io::Result<()> {
+        (self.outside.checkpoint)()
+    }
+
+    // ---- Plan ----
+
+    /// Describe every change and every reason to refuse. This reads only.
+    fn plan(&self, fresh: bool) -> io::Result<Value> {
+        let mut changes = Vec::new();
+        let mut blocked = Vec::new();
+        let mut stop = Vec::new();
+        let mut start = Vec::new();
+
+        let queues = self.queues()?;
+        if fresh {
+            let expected = if self.reverse {
+                p_999k::SCHEMA_VERSION
+            } else {
+                old_names::OLD_SCHEMA_VERSION
+            };
+            for queue in &queues {
+                let version = generation::inspect(queue).map_err(io::Error::other)?;
+                if version != expected {
+                    return Err(fail(format!(
+                        "{} has schema version {version}, not {expected}. Nothing was changed",
+                        self.shown(queue)
+                    )));
+                }
+            }
+        }
+        for queue in &queues {
+            changes.push(
+                json!({"change": "convert_schema", "queue": self.shown(queue),
+                "to": self.schema()}),
+            );
+            if self.reverse {
+                blocked.extend(unfinished_work(queue)?);
+            }
+        }
+        let (from, to) = self.services()?;
+        for (from, to) in from.iter().zip(&to) {
+            match (
+                self.outside.items.exists(from)?,
+                self.outside.items.exists(to)?,
+            ) {
+                (true, true) => blocked.push(format!(
+                    "Keychain holds an item for {} under both service names",
+                    slug(from)
+                )),
+                (true, false) => changes.push(json!({"change": "rename_keychain_service",
+                    "item": slug(from), "from": from.service, "to": to.service})),
+                _ => {}
+            }
+        }
+        for (path, _) in self.json_changes()? {
+            changes.push(json!({"change": "rewrite_paths", "file": self.shown(&path)}));
+        }
+        for (from, to) in self.renames()? {
+            if to.symlink_metadata().is_ok() && !old_names::is_guard(&to) {
+                blocked.push(format!(
+                    "{} and {} both exist",
+                    self.shown(&from),
+                    self.shown(&to)
+                ));
+            }
+            changes.push(json!({"change": "rename", "from": self.shown(&from),
+                "to": self.shown(&to)}));
+        }
+        for (from, to, args) in self.agents()? {
+            let directory = self.outside.agents.expect("an installed agent");
+            let path = |label: &str| directory.join(format!("{label}.plist"));
+            if self.outside.service.loaded(from, &path(from))? {
+                blocked.push(format!("The LaunchAgent {from} is loaded. Stop it first"));
+                stop.push(format!("launchctl bootout gui/{}/{from}", euid()));
+            }
+            if fresh && installed_args(directory, to)?.is_some() {
+                blocked.push(format!("A LaunchAgent plist for {to} already exists"));
+            }
+            changes.push(json!({"change": "replace_launch_agent", "from": from, "to": to}));
+            start.push(format!(
+                "launchctl bootstrap gui/{} '{}'",
+                euid(),
+                path(to).display()
+            ));
+            drop(args);
+        }
+        self.check_entries()?;
+        for lock in self.walk(&|name| name.ends_with(".lock"))? {
+            if try_lock(&lock)?.is_none() {
+                blocked.push(format!(
+                    "{} is in use. Stop the hub and every 999K command for this home",
+                    self.shown(&lock)
+                ));
+            }
+        }
+        for socket in self.sockets()? {
+            if UnixStream::connect(&socket).is_ok() {
+                blocked.push(format!("{} is serving. Stop the hub", self.shown(&socket)));
+            }
+        }
+        if self.bridge_lock()? {
+            blocked.push("A Codex app bridge holds this queue, or stopped without cleanup".into());
+        }
+        Ok(json!({
+            "state": if blocked.is_empty() { "planned" } else { "blocked" },
+            "home": self.home,
+            "direction": if self.reverse { "to_0.3.18_names" } else { "to_current_names" },
+            "changes": changes,
+            "not_changed": self.not_changed()?,
+            "blocked": blocked,
+            "stop_first": stop,
+            "start_after": start,
+        }))
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        path.strip_prefix(&self.home)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    /// Entries that carry an old name but belong to a person or to a stored identity.
+    fn not_changed(&self) -> io::Result<Vec<String>> {
+        let mut kept: Vec<_> = self
+            .walk(&|name| {
+                ["pigeonmq", "radio999k"]
+                    .iter()
+                    .any(|old| name.contains(old))
+                    && old_names::current_name(name).is_none()
+            })?
+            .iter()
+            .map(|path| self.shown(path))
+            .collect();
+        kept.push("queue storage identities and the Dot event owner".into());
+        Ok(kept)
+    }
+
+    /// Refuse a name that 999K would use but that has an unexpected type, owner, or mode.
+    fn check_entries(&self) -> io::Result<()> {
+        let mapped = |name: &str| {
+            old_names::old_name(name).is_some() || old_names::current_name(name).is_some()
+        };
+        for path in self.walk(&mapped)? {
+            let metadata = path.symlink_metadata()?;
+            let kind = metadata.file_type();
+            let public_key = path.extension().is_some_and(|kind| kind == "pub");
+            let forbidden = if public_key { 0o022 } else { 0o077 };
+            if metadata.uid() != euid()
+                || !(kind.is_dir() || kind.is_socket() || kind.is_file() && metadata.nlink() == 1)
+                || !kind.is_socket() && metadata.mode() & forbidden != 0
+            {
+                return Err(fail(format!(
+                    "{} is not an owner-private 999K file. Nothing was changed",
+                    self.shown(&path)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Look through the home to the depth that 999K uses. Links are entries, never followed.
+    fn walk(&self, select: &dyn Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        let mut pending = vec![(self.home.clone(), 0)];
+        while let Some((directory, depth)) = pending.pop() {
+            for entry in fs::read_dir(&directory)? {
+                let entry = entry?;
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if name == MIGRATION {
+                    continue;
+                }
+                if select(&name) {
+                    found.push(entry.path());
+                }
+                if entry.file_type()?.is_dir() && depth < 3 {
+                    pending.push((entry.path(), depth + 1));
+                }
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    // ---- Locks ----
+
+    fn hold_locks(&self) -> io::Result<Vec<File>> {
+        let mut held = Vec::new();
+        for path in self.walk(&|name| name.ends_with(".lock"))? {
+            held.push(try_lock(&path)?.ok_or_else(|| {
+                fail(format!(
+                    "{} is in use. Nothing was changed",
+                    self.shown(&path)
+                ))
+            })?);
+        }
+        for queue in self.queues()? {
+            // A hub that never ran here left no lock file. Create and hold it. An interrupted
+            // run can have renamed the lock before the queue, and then it is held already.
+            let name = format!("{}.hub.lock", self.shown(&queue));
+            let spellings = [
+                old_names::old_name(&name),
+                old_names::current_name(&name),
+                Some(name),
+            ];
+            if !spellings
+                .into_iter()
+                .flatten()
+                .any(|name| self.home.join(name).symlink_metadata().is_ok())
+            {
+                held.push(crate::local_http::lock_hub_queue(&queue)?.0);
+            }
+        }
+        Ok(held)
+    }
+
+    fn sockets(&self) -> io::Result<Vec<PathBuf>> {
+        Ok(self
+            .walk(&|name| name.ends_with(".sock"))?
+            .into_iter()
+            .filter(|path| {
+                path.symlink_metadata()
+                    .is_ok_and(|metadata| metadata.file_type().is_socket())
+            })
+            .collect())
+    }
+
+    /// The app bridge marks its ownership with the existence of this file.
+    fn bridge_lock(&self) -> io::Result<bool> {
+        Ok(!self
+            .walk(&|name| name.ends_with("-cloud-codex.lock"))?
+            .is_empty())
+    }
+
+    // ---- Step 1: queue schema ----
+
+    fn schema(&self) -> i64 {
+        if self.reverse {
+            old_names::OLD_SCHEMA_VERSION
+        } else {
+            p_999k::SCHEMA_VERSION
+        }
+    }
+
+    /// The hub queue, which must exist, and the queue of added runtime mailboxes.
+    fn queues(&self) -> io::Result<Vec<PathBuf>> {
+        let main = [QUEUE.to_owned(), old_names::old_queue()]
+            .map(|name| self.home.join(name))
+            .into_iter()
+            .find(|path| path.symlink_metadata().is_ok() && !old_names::is_guard(path))
+            .ok_or_else(|| fail("This home has no 999K queue. Nothing was changed"))?;
+        let local = self.home.join(LOCAL_QUEUE);
+        let mut queues = vec![main];
+        if local.symlink_metadata().is_ok() {
+            queues.push(local);
+        }
+        for queue in &queues {
+            open_private_file(queue).map_err(|_| {
+                fail(format!(
+                    "{} is not an owner-private queue. Nothing was changed",
+                    self.shown(queue)
+                ))
+            })?;
+        }
+        Ok(queues)
+    }
+
+    fn convert_queues(&self) -> io::Result<()> {
+        for queue in self.queues()? {
+            generation::convert(&queue, self.schema()).map_err(io::Error::other)?;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    // ---- Step 2: Keychain ----
+
+    fn services(&self) -> io::Result<(Vec<Item>, Vec<Item>)> {
+        let (from, to) = self.pair(old_names::OLD_KEYCHAIN_SERVICE, old_names::KEYCHAIN_SERVICE);
+        let named = |service: &'static str| {
+            SLUGS
+                .iter()
+                .map(|slug| {
+                    let account = cloud_credentials::account_for(&self.home, slug)?.account;
+                    Ok(Item { service, account })
+                })
+                .collect::<io::Result<Vec<_>>>()
+        };
+        Ok((named(from)?, named(to)?))
+    }
+
+    fn move_items(&self) -> io::Result<()> {
+        let items = self.outside.items;
+        let (from, to) = self.services()?;
+        for (from, to) in from.iter().zip(&to) {
+            match (items.exists(from)?, items.exists(to)?) {
+                (true, false) => {
+                    items.change_service(from, to)?;
+                    if items.exists(from)? || !items.exists(to)? {
+                        return Err(fail(format!(
+                            "Keychain did not rename the item for {}",
+                            slug(from)
+                        )));
+                    }
+                    self.checkpoint()?;
+                }
+                (true, true) => {
+                    return Err(fail(format!(
+                        "Keychain holds an item for {} under both service names",
+                        slug(from)
+                    )));
+                }
+                (false, _) => {}
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Step 3: paths in JSON files ----
+
+    /// A name is ours at the top of the home and anywhere below the lifecycle directory.
+    fn moved_path(&self, text: &str) -> Option<String> {
+        let path = Path::new(text);
+        if !path.is_absolute() {
+            return self.rename(text);
+        }
+        let root = path.ancestors().skip(1).find(|parent| {
+            **parent == *self.home || parent.canonicalize().is_ok_and(|real| real == self.home)
+        })?;
+        let mut inside = path.strip_prefix(root).ok()?.components();
+        let first = inside.next()?.as_os_str().to_str()?;
+        let renamed = self.rename(first);
+        let mut target = root.join(renamed.as_deref().unwrap_or(first));
+        let ours = matches!(first, LIFECYCLE | OLD_LIFECYCLE);
+        for part in inside {
+            let part = part.as_os_str().to_str()?;
+            match self.rename(part).filter(|_| ours) {
+                Some(name) => target.push(name),
+                None => target.push(part),
+            }
+        }
+        let target = target.to_str()?;
+        (target != text).then(|| target.to_owned())
+    }
+
+    fn rewrite(&self, value: &mut Value, key: &str) -> bool {
+        let (from, to) = self.pair(old_names::OLD_KEYCHAIN_SERVICE, old_names::KEYCHAIN_SERVICE);
+        match value {
+            Value::String(text) if key == "keychain_service" => {
+                let changed = text == from;
+                if changed {
+                    *text = to.into();
+                }
+                changed
+            }
+            Value::String(text) => match self.moved_path(text) {
+                Some(path) => {
+                    *text = path;
+                    true
+                }
+                None => false,
+            },
+            Value::Array(list) => list
+                .iter_mut()
+                .fold(false, |changed, item| self.rewrite(item, "") | changed),
+            Value::Object(map) => map.iter_mut().fold(false, |changed, (key, item)| {
+                self.rewrite(item, key) | changed
+            }),
+            _ => false,
+        }
+    }
+
+    fn json_changes(&self) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+        let mut changes = Vec::new();
+        // The hosted connection files hold a proof and no path of this home.
+        let ours = |name: &str| name.ends_with(".json") && !name.starts_with("hosted-");
+        for path in self.walk(&ours)? {
+            let Ok(file) = open_private_file(&path) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            file.take(JSON_LIMIT).read_to_end(&mut bytes)?;
+            let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if self.rewrite(&mut value, "") {
+                // Compact output keeps the file within the size limit of its reader.
+                changes.push((path, serde_json::to_vec(&value)?));
+            }
+        }
+        Ok(changes)
+    }
+
+    fn rewrite_json(&self) -> io::Result<()> {
+        for (path, bytes) in self.json_changes()? {
+            replace_private(&path, &bytes)?;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    // ---- Steps 4 and 5: names ----
+
+    /// Everything to rename except the hub queue, with the deepest entries first.
+    fn renames(&self) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+        let mut found = Vec::new();
+        for path in self.walk(&|name| self.rename(name).is_some())? {
+            let inside = path.strip_prefix(&self.home).map_err(io::Error::other)?;
+            let first = inside.components().next().map(|part| part.as_os_str());
+            let top = inside.components().count() == 1;
+            let ours = first.is_some_and(|name| name == LIFECYCLE || name == OLD_LIFECYCLE);
+            let name = path.file_name().and_then(|name| name.to_str());
+            let queue = name.is_some_and(|name| name == QUEUE || name == old_names::old_queue());
+            if let Some(to) = name.and_then(|name| self.rename(name))
+                && (top && !queue || !top && ours)
+            {
+                found.push((path.clone(), path.with_file_name(to)));
+            }
+        }
+        found.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+        Ok(found)
+    }
+
+    fn rename_files(&self) -> io::Result<()> {
+        for (from, to) in self.renames()? {
+            if to.symlink_metadata().is_ok() {
+                return Err(fail(format!("{} already exists", self.shown(&to))));
+            }
+            fs::rename(&from, &to)?;
+            sync_directory(&from)?;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Exchange the queue and the guard in one operation. The old queue name is never free
+    /// while the queue is elsewhere, so 0.3.18 cannot create an empty one.
+    fn swap_queue(&self) -> io::Result<()> {
+        let current = self.home.join(QUEUE);
+        let old = self.home.join(old_names::old_queue());
+        let (from, to) = if self.reverse {
+            (&current, &old)
+        } else {
+            (&old, &current)
+        };
+        let present = |path: &Path| path.symlink_metadata().is_ok();
+        if self.reverse && !present(to) {
+            // The operator already removed the guard.
+            fs::rename(from, to)?;
+            sync_directory(to)?;
+            return self.checkpoint();
+        }
+        if !present(to) {
+            old_names::write_guard(to)?;
+            sync_directory(to)?;
+            self.checkpoint()?;
+        }
+        if old_names::is_guard(to) {
+            exchange(from, to)?;
+            sync_directory(to)?;
+            self.checkpoint()?;
+        }
+        if self.reverse && present(from) {
+            if !old_names::is_guard(from) {
+                return Err(fail("two queues exist in this home"));
+            }
+            fs::remove_file(from)?;
+            sync_directory(from)?;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    // ---- Step 6: LaunchAgents ----
+
+    /// Installed jobs of this home, with their arguments under the target names.
+    fn agents(&self) -> io::Result<Vec<(&'static str, &'static str, Vec<String>)>> {
+        let mut found = Vec::new();
+        let Some(directory) = self.outside.agents else {
+            return Ok(found);
+        };
+        for current in LABELS {
+            let old = old_names::old_label(current).expect("every label has an old spelling");
+            let (from, to) = self.pair(old, current);
+            let Some(args) = installed_args(directory, from)? else {
+                continue;
+            };
+            let home = self.home.to_string_lossy();
+            let ours = args.iter().any(|arg| {
+                *arg == *home
+                    || Path::new(arg).starts_with(&self.home)
+                    || Path::new(arg)
+                        .canonicalize()
+                        .is_ok_and(|real| real == self.home)
+            });
+            if ours {
+                let args = args
+                    .into_iter()
+                    .map(|arg| {
+                        Path::new(&arg)
+                            .is_absolute()
+                            .then(|| self.moved_path(&arg))
+                            .flatten()
+                            .unwrap_or(arg)
+                    })
+                    .collect();
+                found.push((from, to, args));
+            }
+        }
+        Ok(found)
+    }
+
+    fn replace_agents(&self) -> io::Result<()> {
+        for (from, to, args) in self.agents()? {
+            let directory = self.outside.agents.expect("an installed agent");
+            ensure_plist(directory, to, &args)?;
+            self.checkpoint()?;
+            let old = directory.join(format!("{from}.plist"));
+            fs::remove_file(&old)?;
+            sync_directory(&old)?;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    // ---- Backup ----
+
+    /// Copy what the steps rewrite. Credential files only change their names, so they are not
+    /// copied.
+    fn back_up(&self) -> io::Result<()> {
+        let root = self.home.join(MIGRATION);
+        match root.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::DirBuilder::new().mode(0o700).create(&root)?;
+            }
+            _ => {
+                cloud_setup::private_home(&root)?;
+            }
+        }
+        let backup = root.join("backup");
+        if backup.symlink_metadata().is_ok() {
+            cloud_setup::private_home(&backup)?;
+            fs::remove_dir_all(&backup)?;
+        }
+        fs::DirBuilder::new().mode(0o700).create(&backup)?;
+        let copy = |name: String| -> io::Result<PathBuf> {
+            let path = backup.join(name.replace('/', "__"));
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            Ok(path)
+        };
+        for queue in self.queues()? {
+            let target = copy(self.shown(&queue))?;
+            let source = Connection::open_with_flags(&queue, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(io::Error::other)?;
+            source
+                .execute("VACUUM INTO ?1", [target.to_string_lossy()])
+                .map_err(io::Error::other)?;
+            generation::inspect(&target).map_err(io::Error::other)?;
+            File::open(&target)?.sync_all()?;
+        }
+        for (path, _) in self.json_changes()? {
+            replace_private(&copy(self.shown(&path))?, &fs::read(&path)?)?;
+        }
+        if let Some(directory) = self.outside.agents {
+            for (from, _, _) in self.agents()? {
+                let name = format!("{from}.plist");
+                replace_private(&copy(name.clone())?, &fs::read(directory.join(name))?)?;
+            }
+        }
+        File::open(&backup)?.sync_all()?;
+        File::open(&self.home)?.sync_all()?;
+        self.checkpoint()
+    }
+}
+
+fn slug(item: &Item) -> &str {
+    item.account.split(':').next().unwrap_or_default()
+}
+
+fn unfinished_work(queue: &Path) -> io::Result<Vec<String>> {
+    let connection = Connection::open_with_flags(queue, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(io::Error::other)?;
+    let mut found = Vec::new();
+    for (table, query) in old_names::UNFINISHED_IN_OLD {
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        let count: i64 = if exists {
+            connection
+                .query_row(query, [], |row| row.get(0))
+                .map_err(io::Error::other)?
+        } else {
+            0
+        };
+        if count > 0 {
+            found.push(format!(
+                "{count} unfinished Codex requests in {table} use names that 0.3.18 does not know. Start the hub and finish them first"
+            ));
+        }
+    }
+    Ok(found)
+}
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no arguments or preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn try_lock(path: &Path) -> io::Result<Option<File>> {
+    let file = open_private_file(path)
+        .map_err(|_| fail(format!("{} is not a private lock file", path.display())))?;
+    // SAFETY: the descriptor stays live in the returned file.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(file));
+    }
+    match io::Error::last_os_error() {
+        error if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        error => Err(error),
+    }
+}
+
+fn sync_directory(entry: &Path) -> io::Result<()> {
+    File::open(entry.parent().unwrap_or(Path::new(".")))?.sync_all()
+}
+
+/// Swap two directory entries in one file-system operation.
+fn exchange(left: &Path, right: &Path) -> io::Result<()> {
+    let left = std::ffi::CString::new(left.as_os_str().as_bytes())?;
+    let right = std::ffi::CString::new(right.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    let result = unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            left.as_ptr(),
+            libc::AT_FDCWD,
+            right.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "migrate_names_tests.rs"]
+mod tests;

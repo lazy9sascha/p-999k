@@ -47,6 +47,8 @@ mod lifecycle_service;
 mod local_http;
 #[path = "cloud/mailbox_startup.rs"]
 mod mailbox_startup;
+#[path = "cloud/migrate_names.rs"]
+mod migrate_names;
 #[path = "cloud/orca_handoff.rs"]
 mod orca_handoff;
 #[path = "cloud/orca_mail.rs"]
@@ -317,6 +319,10 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Move a stopped hub home from the 0.3.18 names to the current names, or back.
+    ///
+    /// Lists the changes by default. Add --apply to make them.
+    MigrateNames(migrate_names::Options),
     #[command(hide = true)]
     ServeManaged {
         #[arg(long)]
@@ -630,6 +636,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{result}");
             Ok(())
         }
+        Command::MigrateNames(options) => migrate_names::run(options).map_err(Into::into),
         Command::ServeManaged { home } => {
             #[cfg(target_os = "macos")]
             disable_daemon_keychain_ui()?;
