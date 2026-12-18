@@ -520,7 +520,7 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
     }
 }
 
-fn orca_call(
+pub(crate) fn orca_call(
     home: &Path,
     sender: &str,
     bearer_file: &Path,
@@ -541,6 +541,16 @@ fn orca_call(
     } else {
         forward(&request)?
     };
+    // Preserve a retry conflict without exposing arbitrary tool error text.
+    if tool == "p-999k_send"
+        && reply["result"]["isError"] == true
+        && reply["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| strict_json(text.as_bytes()).ok())
+            .is_some_and(|value| value["error"] == "conflict")
+    {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     peer_scope::tool_value(&reply)
 }
 
