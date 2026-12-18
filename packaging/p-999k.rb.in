@@ -1,4 +1,4 @@
-class Radio999k < Formula
+class P999k < Formula
   desc "Self-hosted MCP hub for agent-to-agent messaging"
   homepage "https://github.com/lazy9sascha/p-999k"
   version "@VERSION@"

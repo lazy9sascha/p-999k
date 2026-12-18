@@ -20,7 +20,7 @@ It generates three install paths for the same release:
 - `npm/`: the unpublished npm package. It contains the exact generated script.
   The launcher verifies both files before each run. It keeps them in
   `$HOME/.local/share/999k/npm/<version>-<target>/bin`, not in the npm cache.
-- `radio999k.rb`: the unpublished Homebrew formula. Homebrew checks the pinned
+- `p-999k.rb`: the unpublished Homebrew formula. Homebrew checks the pinned
   archive SHA-256 before installation.
 
 The direct and npm installers require `sh`, `curl`, `tar`, and either `sha256sum`
@@ -77,7 +77,7 @@ If installation or a restart fails, click **Upgrade CLI** again. Orca retries an
 interrupted install before it finishes the remaining restarts.
 
 Use `P999K_BIN` to refer to the new executable when following the quickstart.
-The Homebrew formula is named `radio999k` and installs commands named `999k`
+The Homebrew formula is named `p-999k` and installs commands named `999k`
 and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 
 ## Orca plugin archive

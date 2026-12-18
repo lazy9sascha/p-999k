@@ -185,12 +185,12 @@ fi
     assert checked == (plugin / "setup.ts").read_bytes()
     staged.unlink()
 
-    formula = (output / "radio999k.rb").read_text()
+    formula = (output / "p-999k.rb").read_text()
     for pins in assets.values():
         digest, filename = pins.split("  ")
         assert f'/v{VERSION}/{filename}"\n      sha256 "{digest}"' in formula
     if shutil.which("ruby"):
-        run("ruby", "-c", output / "radio999k.rb", env=env)
+        run("ruby", "-c", output / "p-999k.rb", env=env)
 
     # Default and quoted custom install directories. Bad bytes must not replace a good pair.
     legacy = home / ".local/bin"
