@@ -6,7 +6,6 @@ use std::{
     fs::{self, DirBuilder, File},
     io::{self, Read},
     os::unix::{
-        ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
@@ -140,32 +139,6 @@ fn verify_custody(dir: &Path, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: Paths are NUL-terminated and remain valid for the call.
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    #[cfg(target_os = "linux")]
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let result = -1;
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 fn publish_custody(root: &Path, target: &Path, expected: &str) -> io::Result<()> {
     // Prepare below an independent name. A crash cannot leave an unmarked
     // directory at the reserved socket path, and an existing entry is never replaced.
@@ -173,7 +146,7 @@ fn publish_custody(root: &Path, target: &Path, expected: &str) -> io::Result<()>
     let stage = root.join(format!(".p999k-origin-{}", random.nonce()));
     DirBuilder::new().mode(0o700).create(&stage)?;
     let outcome = private_file::replace_private(&stage.join(CUSTODY), expected.as_bytes())
-        .and_then(|()| publish_new(&stage, target));
+        .and_then(|()| private_file::publish_new(&stage, target));
     match outcome {
         // After rename, the old staging pathname is no longer ours.
         Ok(()) => File::open(root)?.sync_all(),
