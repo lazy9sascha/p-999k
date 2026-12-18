@@ -1447,7 +1447,10 @@ mod tests {
                 .state,
             EnrollmentState::Pending
         );
-        let done = operator.dispatch(verify(&[old.clone()])).await.unwrap();
+        let done = operator
+            .dispatch(verify(std::slice::from_ref(&old)))
+            .await
+            .unwrap();
         assert_eq!(done.status(), StatusCode::OK);
         assert_eq!(set_cookies(&done), cleared());
         assert_eq!(
