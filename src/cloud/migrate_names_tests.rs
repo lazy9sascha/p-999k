@@ -11,6 +11,8 @@ use std::{
 struct Fake {
     loaded: RefCell<BTreeSet<String>>,
     items: RefCell<BTreeSet<Item>>,
+    locked: Cell<bool>,
+    free: Cell<Option<u64>>,
 }
 
 impl LaunchControl for Fake {
@@ -29,7 +31,11 @@ impl ItemNames for Fake {
     fn exists(&self, item: &Item) -> io::Result<bool> {
         Ok(self.items.borrow().contains(item))
     }
+    fn readable(&self, _: &Item) -> io::Result<bool> {
+        Ok(!self.locked.get())
+    }
     fn change_service(&self, from: &Item, to: &Item) -> io::Result<()> {
+        assert!(!self.locked.get());
         let mut items = self.items.borrow_mut();
         assert!(items.remove(from) && items.insert(to.clone()));
         Ok(())
@@ -192,6 +198,7 @@ impl Fixture {
                 agents: Some(&self.agents),
                 service: &self.fake,
                 items: &self.fake,
+                free: &|_| Ok(self.fake.free.get().unwrap_or(u64::MAX)),
                 checkpoint,
             },
         )
@@ -249,7 +256,7 @@ impl Fixture {
             assert!(!text.contains("/pigeonmq-cloud-"), "{path:?}: {text}");
             assert!(!text.contains(".pigeonmq-lifecycle"), "{path:?}: {text}");
         }
-        assert_eq!(generation::inspect(&self.queue()).unwrap(), 5);
+        self.home_is_current();
         assert!(
             self.fake
                 .items
@@ -257,6 +264,11 @@ impl Fixture {
                 .iter()
                 .all(|item| item.service == "999K Cloud")
         );
+    }
+
+    fn home_is_current(&self) {
+        assert_eq!(generation::inspect(&self.queue()).unwrap(), 5);
+        assert!(!old_names::is_old(&self.home));
         old_names::check(&self.home).unwrap();
     }
 }
@@ -476,46 +488,41 @@ fn assert_closed(fixture: &Fixture) {
 
 #[test]
 fn every_interruption_resumes_or_reverses() {
-    let expected = Fixture::new().tree().len();
-    for resume in [true, false] {
-        for stop in 0.. {
-            let fixture = Fixture::new();
-            let before = fixture.tree();
-            if crash_at(&fixture, false, stop).is_none() {
-                assert!(stop > 20, "{stop}");
-                break;
-            }
-            assert_closed(&fixture);
-            let recorded = fixture.home.join(MIGRATION).join("journal.json").exists();
-            if resume || !recorded {
-                fixture.go(false).unwrap();
-                fixture.assert_current();
-            }
-            fixture.go(true).unwrap();
-            assert_eq!(fixture.tree(), before, "after a stop at change {stop}");
-            assert_eq!(before.len(), expected);
+    std::thread::scope(|scope| {
+        for (reverse, resume) in [(false, true), (false, false), (true, true), (true, false)] {
+            scope.spawn(move || interrupt(reverse, resume));
         }
-    }
-    // The same for a reversal: continue it, or return to the current names.
-    for resume in [true, false] {
-        for stop in 0.. {
-            let fixture = Fixture::new();
-            let before = fixture.tree();
+    });
+}
+
+/// Stop after each recorded change, then continue or go back. This runs on every platform.
+/// The tests in `killed` stop at every system call.
+fn interrupt(reverse: bool, resume: bool) {
+    for stop in 0.. {
+        let fixture = Fixture::new();
+        let old = fixture.tree();
+        let mut current = None;
+        if reverse {
             fixture.go(false).unwrap();
-            let current = fixture.tree();
-            if crash_at(&fixture, true, stop).is_none() {
-                assert!(stop > 20, "{stop}");
-                break;
+            current = Some(fixture.tree());
+        }
+        if crash_at(&fixture, reverse, stop).is_none() {
+            assert!(stop > 20, "{stop}");
+            break;
+        }
+        assert_closed(&fixture);
+        let note = format!("after a stop at change {stop}");
+        if reverse != resume {
+            // Continue a migration, or return a partly reversed home to the current names.
+            fixture.go(false).unwrap();
+            fixture.assert_current();
+            if let Some(current) = current {
+                assert_eq!(fixture.tree(), current, "{note}");
             }
-            assert_closed(&fixture);
-            if resume {
-                fixture.go(true).unwrap();
-                assert_eq!(fixture.tree(), before, "after a stop at change {stop}");
-            } else {
-                fixture.go(false).unwrap();
-                fixture.assert_current();
-                assert_eq!(fixture.tree(), current, "after a stop at change {stop}");
-            }
+        }
+        if !reverse || resume {
+            fixture.go(true).unwrap();
+            assert_eq!(fixture.tree(), old, "{note}");
         }
     }
 }
@@ -612,6 +619,7 @@ fn only_a_migrated_home_can_return_and_only_without_unfinished_new_work() {
         agents: None,
         service: &fake,
         items: &fake,
+        free: &free_bytes,
         checkpoint: &|| Ok(()),
     };
     assert!(migrate(&home, true, true, &outside).is_err());
@@ -634,6 +642,145 @@ fn only_a_migrated_home_can_return_and_only_without_unfinished_new_work() {
     fixture.go(true).unwrap();
 }
 
+/// The first reason of a refusal. The home keeps its files, its queue, and its items.
+fn refusal(fixture: &Fixture, reverse: bool) -> String {
+    let before = fixture.tree();
+    let items = fixture.fake.items.borrow().clone();
+    let plan = fixture.go_with(reverse, false, &|| Ok(())).unwrap();
+    assert_eq!(plan["state"], "blocked");
+    let error = fixture.go(reverse).unwrap_err().to_string();
+    assert_eq!(fixture.tree(), before);
+    assert_eq!(*fixture.fake.items.borrow(), items);
+    error
+}
+
+#[test]
+fn a_locked_keychain_and_a_full_volume_stop_before_the_first_write() {
+    let fixture = Fixture::new();
+    for reverse in [false, true] {
+        fixture.fake.locked.set(true);
+        assert!(refusal(&fixture, reverse).contains("Keychain is locked"));
+        fixture.fake.locked.set(false);
+        fixture.fake.free.set(Some(SPARE_BYTES));
+        assert!(refusal(&fixture, reverse).contains("bytes free"));
+        fixture.fake.free.set(None);
+        assert_eq!(fixture.home.join(MIGRATION).exists(), reverse);
+        fixture.go(reverse).unwrap();
+    }
+    // A reversal that has no item to rename does not need the Keychain.
+    crash_at(&fixture, false, 3).unwrap();
+    fixture.fake.locked.set(true);
+    fixture.go(true).unwrap();
+    assert!(free_bytes(&fixture.home).unwrap() > 0);
+}
+
+#[test]
+fn an_unreadable_json_file_of_999k_stops_and_another_file_is_listed() {
+    for name in [
+        "pigeonmq-cloud-muse-settings.json",
+        "orca-ask-journal.json",
+        "local-mailboxes/synthetic-policy.json",
+        ".pigeonmq-lifecycle/relay-state.json",
+    ] {
+        let fixture = Fixture::new();
+        private(&fixture.home.join(name), b"{ not json");
+        assert!(refusal(&fixture, false).contains(name), "{name}");
+        private(&fixture.home.join(name), b"{}");
+        fixture.go(false).unwrap();
+    }
+    let fixture = Fixture::new();
+    private(&fixture.home.join("my-notes.json"), b"{ not json");
+    let kept = fixture.go(false).unwrap()["not_changed"].to_string();
+    assert!(kept.contains("my-notes.json (could not"), "{kept}");
+    assert_eq!(
+        fs::read(fixture.home.join("my-notes.json")).unwrap(),
+        b"{ not json"
+    );
+}
+
+#[test]
+fn a_repeated_run_removes_only_its_own_staged_files() {
+    let staged = |stem: &str| format!("{stem}{}.tmp", uuid::Uuid::new_v4());
+    for reverse in [false, true] {
+        let fixture = Fixture::new();
+        crash_at(&fixture, false, 6).unwrap();
+        let at = |name: String| fixture.home.join(name);
+        let guard = at(staged("999k-cloud-queue."));
+        old_names::write_guard(&guard).unwrap();
+        let [empty, json] = ["999k-cloud-queue.", ".p999k-"].map(|stem| at(staged(stem)));
+        private(&empty, b"");
+        private(&json, b"{}");
+        // A wrong name, header, mode, or link count belongs to somebody else.
+        let named = at("999k-cloud-queue.mine.tmp".into());
+        old_names::write_guard(&named).unwrap();
+        let [header, mode, linked] = [(); 3].map(|()| at(staged("999k-cloud-queue.")));
+        private(&header, b"a person's own file");
+        old_names::write_guard(&mode).unwrap();
+        fs::set_permissions(&mode, fs::Permissions::from_mode(0o400)).unwrap();
+        old_names::write_guard(&linked).unwrap();
+        fs::hard_link(&linked, at("second link".into())).unwrap();
+        fixture.go(reverse).unwrap();
+        for path in [guard, empty, json] {
+            assert!(!path.exists(), "{path:?}");
+        }
+        for path in [named, header, mode, linked] {
+            assert!(path.exists(), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_run_still_lists_every_job_to_start() {
+    let fixture = Fixture::new();
+    let starts = |plan: &Value| {
+        let mut list: Vec<_> = plan["start_after"].as_array().unwrap().clone();
+        list.sort_by_key(Value::to_string);
+        list
+    };
+    let expected = starts(&fixture.go_with(false, false, &|| Ok(())).unwrap());
+    assert_eq!(expected.len(), 2);
+    for stop in 0.. {
+        let fixture = Fixture::new();
+        if crash_at(&fixture, false, stop).is_none() {
+            break;
+        }
+        if old_names::is_old(&fixture.home) || old_names::stopped(&fixture.home).unwrap().is_some()
+        {
+            assert_eq!(starts(&fixture.go(false).unwrap()).len(), 2, "{stop}");
+        }
+    }
+}
+
+#[test]
+fn a_home_that_can_return_allocates_only_old_identities() {
+    let fixture = Fixture::new();
+    let check = |old: bool| {
+        let life = old_names::file(&fixture.home, LIFECYCLE);
+        for home in [
+            fixture.home.clone(),
+            fixture.home.join(LOCAL_MAILBOXES),
+            life.join("initial-cue"),
+        ] {
+            let storage = generation::new_storage(&home);
+            assert_eq!(storage.starts_with("pigeonmq-generation:"), old, "{home:?}");
+            let policy = cloud_setup::dot_policy(&home, Path::new("/synthetic"));
+            let expected = if old {
+                "pigeonmq-cloud-dot"
+            } else {
+                "999k-cloud-dot"
+            };
+            assert_eq!(policy["principal"], expected, "{home:?}");
+        }
+    };
+    check(true);
+    fixture.go(false).unwrap();
+    check(true);
+    // Without the migration record and the guard, this home cannot return.
+    fs::remove_dir_all(fixture.home.join(MIGRATION)).unwrap();
+    fs::remove_file(fixture.home.join(old_names::old_queue())).unwrap();
+    check(false);
+}
+
 #[test]
 fn another_home_keeps_its_launch_agents() {
     let fixture = Fixture::new();
@@ -650,6 +797,132 @@ fn another_home_keeps_its_launch_agents() {
     );
     assert_eq!(installed_args(&fixture.agents, HOSTED_LABEL).unwrap(), None);
 }
+
+/// The Keychain calls of this program on a Keychain file of their own. macOS reads the default
+/// Keychain and the search list from HOME, so a child with a temporary HOME cannot see or
+/// change the ones of the person who runs the test. No call here may show a question.
+#[cfg(target_os = "macos")]
+mod real_keychain {
+    use super::*;
+    use std::process::Command;
+
+    fn security(home: &Path, args: &[&str]) -> String {
+        let output = Command::new("/usr/bin/security")
+            .env("HOME", home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    #[ignore = "makes a temporary Keychain file"]
+    fn a_rename_needs_an_unlocked_keychain_and_never_asks() {
+        let person = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let list = || security(&person, &["list-keychains"]);
+        let before = list();
+        let user = tempfile::tempdir().unwrap();
+        for name in ["Library", "Library/Preferences", "Library/Keychains"] {
+            mkdir(&user.path().join(name));
+        }
+        assert!(!security(user.path(), &["list-keychains"]).contains("login"));
+        let file = user.path().canonicalize().unwrap().join("test.keychain-db");
+        let file = file.to_str().unwrap();
+        security(user.path(), &["create-keychain", "-p", "test", file]);
+        security(user.path(), &["set-keychain-settings", file]);
+        security(user.path(), &["list-keychains", "-s", file]);
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "migrate_names::tests::real_keychain::child"])
+            .args(["--nocapture", "--test-threads=1"])
+            .env("HOME", user.path())
+            .env("P999K_TEST_KEYCHAIN", file)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(list(), before);
+        assert!(!before.contains(file));
+    }
+
+    #[test]
+    fn child() {
+        let Some(file) = std::env::var_os("P999K_TEST_KEYCHAIN") else {
+            return;
+        };
+        let file = file.to_str().unwrap();
+        let _no_prompts = cloud_credentials::without_prompts().unwrap();
+        let user = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let list = security(&user, &["list-keychains"]);
+        assert!(list.contains(file) && !list.contains("login"), "{list}");
+
+        let fixture = Fixture::new();
+        let program = std::env::current_exe().unwrap();
+        let add = |slug: &str, trusted: &str| {
+            let account = fixture.item("PigeonMQ Cloud", slug).account;
+            let item = ["-s", "PigeonMQ Cloud", "-a", &account, "-w", "test-value"];
+            let end = ["-T", trusted, file];
+            security(
+                &user,
+                &[&["add-generic-password"], &item[..], &end].concat(),
+            );
+        };
+        let go = |reverse| {
+            migrate(
+                &fixture.home,
+                reverse,
+                true,
+                &Outside {
+                    agents: None,
+                    service: &fixture.fake,
+                    items: &SystemItems,
+                    free: &free_bytes,
+                    checkpoint: &|| Ok(()),
+                },
+            )
+        };
+        let before = fixture.tree();
+        let refused = || {
+            let error = go(false).unwrap_err().to_string();
+            assert!(error.contains("Keychain is locked"), "{error}");
+            assert_eq!(fixture.tree(), before);
+            assert!(!fixture.home.join(MIGRATION).exists());
+        };
+        add("muse", program.to_str().unwrap());
+        security(&user, &["lock-keychain", file]);
+        refused();
+        security(&user, &["unlock-keychain", "-p", "test", file]);
+        // An item that trusts only another program.
+        add("dot", "/usr/bin/true");
+        refused();
+        let other = fixture.item("PigeonMQ Cloud", "dot").account;
+        security(
+            &user,
+            &[
+                "delete-generic-password",
+                "-s",
+                "PigeonMQ Cloud",
+                "-a",
+                &other,
+                file,
+            ],
+        );
+
+        let [old, new] =
+            ["PigeonMQ Cloud", "999K Cloud"].map(|service| fixture.item(service, "muse"));
+        for reverse in [false, true] {
+            go(reverse).unwrap();
+            let (present, absent) = if reverse { (&old, &new) } else { (&new, &old) };
+            assert!(SystemItems.exists(present).unwrap() && SystemItems.readable(present).unwrap());
+            assert!(!SystemItems.exists(absent).unwrap());
+            assert!(security(&user, &["dump-keychain", file]).contains(present.service));
+        }
+        assert_eq!(fixture.tree(), before);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[path = "migrate_names_kill_tests.rs"]
+mod killed;
 
 /// The released 0.3.18 program and this build, on one home. Set `P999K_TEST_OLD_BINARY` to a
 /// 0.3.18 `999k` program and build this one first. Both run as hub and as client.
@@ -831,6 +1104,7 @@ mod with_0_3_18 {
                     agents: None,
                     service: &self.fake,
                     items: &self.fake,
+                    free: &free_bytes,
                     checkpoint: &|| Ok(()),
                 },
             )
@@ -844,6 +1118,51 @@ mod with_0_3_18 {
             .unwrap()
             .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
             .unwrap()
+        }
+
+        /// A Dot subscription with the owner that this build gives a new Dot policy.
+        fn subscribe_dot(&self) {
+            use p_999k::events::{
+                callback_transport::CallbackResponse, subscriptions::SubscriptionStore,
+            };
+            let registration = old_names::file(&self.home, "999k-cloud-registration.json");
+            private(
+                &registration,
+                br#"{"cue":{"mailbox":"cue","revoked":false},"dot":{"mailbox":"dot","revoked":false},"instinct":{"mailbox":"instinct","revoked":false}}"#,
+            );
+            let token = "synthetic-dot-token";
+            let owner = &cloud_setup::dot_policy(&self.home, &registration)["principal"];
+            let policy = json!({"principal": owner, "mailbox": "dot", "enabled": true,
+                "token_sha256": cloud_credentials::sha256(token.as_bytes()),
+                "senders": ["cue"], "callback_hosts": ["callback.example.com"]});
+            let path = self.root.path().join("dot-events.json");
+            private(&path, &serde_json::to_vec(&policy).unwrap());
+            let store = SubscriptionStore::new(old_names::file(&self.home, QUEUE), &path, true);
+            store.prepare_local().unwrap();
+            let request = json!({"name":"p-999k.message.created","arguments":{"recipient":"dot"},
+                "delivery":{"mode":"webhook","url":"https://callback.example.com/events",
+                    "secret":format!("whsec_{}", "A".repeat(43) + "=")}});
+            let now = || {
+                let now = std::time::SystemTime::now();
+                now.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64()
+            };
+            store
+                .subscribe(
+                    policy["principal"].as_str().unwrap(),
+                    token,
+                    &request,
+                    now,
+                    |_, call| {
+                        let body: Value = serde_json::from_slice(call.body).unwrap();
+                        let body = json!({"challenge": body["challenge"]})
+                            .to_string()
+                            .into_bytes();
+                        Ok(CallbackResponse { status: 200, body })
+                    },
+                )
+                .unwrap();
         }
 
         /// Send, answer, and read the linked answer. Every spelling of a tool that the client
@@ -1017,6 +1336,8 @@ mod with_0_3_18 {
             fs::remove_file(pair.home.join(name)).unwrap();
         }
 
+        // Dot subscribes while the home has its current names.
+        pair.subscribe_dot();
         // Rotate one token and revoke one mailbox, then return.
         let rotated = "a".repeat(64);
         let policy = old_names::file(&pair.home, "999k-cloud-cue-policy.json");
@@ -1028,11 +1349,17 @@ mod with_0_3_18 {
         private(&pair.token("cue"), rotated.as_bytes());
         private(
             &old_names::file(&pair.home, "999k-cloud-registration.json"),
-            br#"{"cue":{"mailbox":"cue","revoked":false},"instinct":{"mailbox":"instinct","revoked":true}}"#,
+            br#"{"cue":{"mailbox":"cue","revoked":false},"dot":{"mailbox":"dot","revoked":false},"instinct":{"mailbox":"instinct","revoked":true}}"#,
         );
         let count = pair.messages();
         pair.migrate(true).unwrap();
         assert_eq!(pair.messages(), count);
+        // 0.3.18 finds the subscription under the owner that it knows.
+        let doctor = old(&["doctor"]);
+        let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let events = &doctor["peers"]["by_peer"]["dot"]["detail"];
+        assert_eq!(events["active_subscriptions"], 1, "{doctor}");
+        assert_eq!(events["mismatched_active_subscriptions"], 0, "{doctor}");
         // 0.3.18 does not mount a revoked mailbox.
         let revoked = pair
             .serve(&pair.old, &pair.home.join(old_names::old_queue()))

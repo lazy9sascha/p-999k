@@ -96,7 +96,7 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<()> {
         .path()
         .filter(|path| !path.is_empty())
         .and_then(|path| Path::new(path).parent());
-    if home.is_some_and(|home| !matches!(old_names::unfinished(home), Ok(None))) {
+    if home.is_some_and(|home| !matches!(old_names::stopped(home), Ok(None))) {
         return Err(Error::Invalid("home_name_migration_unfinished"));
     }
     Ok(())

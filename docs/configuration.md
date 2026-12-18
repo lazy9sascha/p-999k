@@ -622,13 +622,15 @@ and the command for that home. This is information and does not affect `healthy`
 
 The move is optional. It needs the hub to be stopped.
 
-1. Upgrade the CLI first. Then list the changes. This writes nothing.
+1. Upgrade the CLI first. Then list the changes. This writes nothing. macOS can ask
+   for access to the Keychain items of this home. Select **Always Allow**.
 
    ```sh
    999k migrate-names --home "$CLOUD_HOME"
    ```
 
-   `changes` shows each rename. `blocked` shows what stops the move.
+   `changes` shows each rename. `blocked` shows what stops the move. `not_changed`
+   lists files that keep an old name and JSON files that could not be read.
    `stop_first` and `start_after` show the `launchctl` commands for this home.
 2. Stop the services in `stop_first`, and any other 999K command that uses this home.
 3. Make the changes.
@@ -641,11 +643,20 @@ The move is optional. It needs the hub to be stopped.
 
 The command makes a backup, then converts the queue, renames the Keychain items,
 rewrites the paths in the JSON files, renames the files, and replaces the
-LaunchAgents. It does not read or change a credential. If it stops, the hub does
-not start until you run the same command again, or add `--reverse` to undo it.
+LaunchAgents. It does not print, copy, or change a credential. If it stops, the hub
+does not start until you run the same command again, or add `--reverse` to undo it.
+`999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
+`resume` and `go_back`.
 
-The command changes nothing if the hub is running, if the home holds both sets of
-names, or if a file has an unexpected owner, mode, type, or schema version.
+The command changes nothing if one of these is true:
+
+- The hub is running, or another 999K command uses the home.
+- The home holds both sets of names.
+- A file has an unexpected owner, mode, type, or schema version, or a JSON file that
+  999K writes cannot be read.
+- The volume does not have enough free space for the backup and the schema change.
+- The Keychain is locked, or does not let this program use an item. With `--apply`,
+  macOS never asks. Run the command without `--apply` to get the question.
 
 To return to 0.3.18, stop the services again and run the command with `--reverse --apply`.
 The home keeps its current messages, tokens, and revocations. Finish open requests to

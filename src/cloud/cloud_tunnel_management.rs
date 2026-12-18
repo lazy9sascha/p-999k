@@ -1,3 +1,4 @@
+use p_999k::old_names;
 use serde::Deserialize;
 use std::{
     env,
@@ -8,14 +9,13 @@ use std::{
     process::{Command, Stdio},
 };
 
-const NAME: &str = "999k-cloud-dot";
 const DESCRIPTION: &str = "999K Dot MCP";
 const PENDING: &str = "dot-tunnel-create-attempted";
 const PLATFORM: &str = "Check the selected organization and workspace at https://platform.openai.com/settings/organization/tunnels.";
 
 /// A tunnel that an earlier release created keeps its name.
 fn known_name(name: &str) -> bool {
-    name == NAME || name == p_999k::old_names::OLD_DOT_PRINCIPAL
+    name == old_names::DOT_PRINCIPAL || name == old_names::OLD_DOT_PRINCIPAL
 }
 
 #[derive(Deserialize)]
@@ -243,7 +243,7 @@ pub(crate) fn create_or_reuse(
         "create",
         &[
             "--name",
-            NAME,
+            old_names::dot_principal(home),
             "--description",
             DESCRIPTION,
             "--organization-id",

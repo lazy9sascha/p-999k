@@ -2,11 +2,10 @@
 mod registration_origin;
 
 fn main() {
-    // The current name first. Build hosts can still set an older one.
-    const SETTINGS: [&str; 3] = [
+    // The current name first. Build hosts can still set the earlier one.
+    const SETTINGS: [&str; 2] = [
         "P999K_RELEASE_REGISTRATION_URL",
         "RADIO999K_RELEASE_REGISTRATION_URL",
-        "PIGEONMQ_RELEASE_REGISTRATION_URL",
     ];
     for setting in SETTINGS {
         println!("cargo:rerun-if-env-changed={setting}");

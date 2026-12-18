@@ -144,6 +144,11 @@ def smoke(root):
     fixture = release / name
     good_archive = fixture.read_bytes()
 
+    # Never ask the launchd of the person who runs this test.
+    write_command(scripts / "launchctl", """
+[ "$1" = print ] || exit 64
+case " ${FIXTURE_LOADED:-} " in *" ${2##*/} "*) ;; *) exit 113 ;; esac
+""")
     write_command(scripts / "curl", """
 while [ "$#" -gt 1 ]; do
     if [ "$1" = -o ]; then out=$2; shift; fi
@@ -273,14 +278,18 @@ case $2 in */.999k-install.lock/999k-dot-resolve) echo corrupt > "$3" ;; esac
     upgraded = run("sh", bootstrap, "--upgrade", "--bin-dir", old, env=dict(env, P999K_VERSION=f"v{VERSION}", RADIO999K_VERSION="0.0.2", PIGEONMQ_VERSION="0.0.3"))
     assert f"Upgraded 999K {VERSION} in {old}" in upgraded.stdout
     if platform.system() == "Darwin":
+        # A plist alone does not count. Only the labels that launchd has loaded are printed.
         agents = home / "Library/LaunchAgents"
         agents.mkdir(parents=True)
-        # An upgrade alone leaves an earlier service in place.
-        (agents / "pigeonmq.hub.plist").touch()
-        kept = run("sh", installer, "--upgrade", "--bin-dir", old, env=env)
-        for result, hub in ((upgraded, "p-999k.hub"), (kept, "pigeonmq.hub")):
-            for label in (hub, "p-999k.hosted-connector", "p-999k.email-relay"):
-                assert f'launchctl kickstart -k "gui/$(id -u)/{label}"' in result.stdout
+        for label in ("p-999k.hub", "pigeonmq.hub"):
+            (agents / f"{label}.plist").touch()
+        assert "No 999K service is loaded" in upgraded.stdout
+        for loaded in (["pigeonmq.hub", "pigeonmq.email-relay"], ["p-999k.hub"], ["p-999k.hub", "pigeonmq.hub"]):
+            result = run("sh", installer, "--upgrade", "--bin-dir", old,
+                         env=dict(env, FIXTURE_LOADED=" ".join(loaded)))
+            printed = [line for line in result.stdout.splitlines() if line.startswith("launchctl")]
+            assert printed == [f'launchctl kickstart -k "gui/$(id -u)/{label}"' for label in loaded]
+            assert ("both loaded" in result.stderr) == (len({label[0:4] for label in loaded}) == 2)
     for binary, data in old_bytes.items():
         backup, = old.glob(f"{binary}.bak.*")
         assert backup.read_bytes() == data and str(backup) in upgraded.stdout

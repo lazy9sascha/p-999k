@@ -8,6 +8,7 @@ use std::{
 };
 
 pub(crate) use p_999k::old_names::{HOSTED_LABEL, HUB_LABEL, RELAY_LABEL};
+use p_999k::private_file::publish_new;
 const PLIST_LIMIT: u64 = 32 * 1024;
 
 pub(crate) trait LaunchControl {
@@ -242,27 +243,6 @@ pub(crate) fn ensure_plist(
         }
         Err(error) => Err(error),
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn publish_new(temporary: &Path, destination: &Path) -> io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let temporary = CString::new(temporary.as_os_str().as_bytes())?;
-    let destination = CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both path strings are valid NUL-terminated pointers for the call.
-    let result =
-        unsafe { libc::renamex_np(temporary.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn publish_new(temporary: &Path, destination: &Path) -> io::Result<()> {
-    // The local staging format can be verified without launchd on other Unix targets.
-    fs::hard_link(temporary, destination)?;
-    fs::remove_file(temporary)
 }
 
 #[cfg(any(target_os = "macos", test))]

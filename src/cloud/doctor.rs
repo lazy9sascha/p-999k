@@ -677,6 +677,22 @@ fn evaluate_cli_update(
     )
 }
 
+/// A home that no command opens, because its names need a decision first.
+fn blocked_names(home: &Path) -> Option<Value> {
+    let error = old_names::check(home).err()?;
+    Some(match old_names::stopped(home) {
+        Ok(Some(stopped)) => json!({
+            "state": "migration_unfinished",
+            "direction": if stopped.reverse { "to_0.3.18_names" } else { "to_current_names" },
+            "completed_steps": stopped.done,
+            "hint": "The name migration stopped before its end. The hub does not start until one of these commands finishes.",
+            "resume": stopped.resume,
+            "go_back": stopped.go_back,
+        }),
+        _ => json!({"state": "invalid", "hint": error.to_string()}),
+    })
+}
+
 /// Information only. A home with the old names is healthy.
 fn names(home: &Path) -> Value {
     if !old_names::is_old(home) {
@@ -690,7 +706,7 @@ fn names(home: &Path) -> Value {
     json!({
         "state": "old",
         "hint": "This home uses the file and service names from 0.3.18 and earlier. They keep working. To change them, stop the 999K services and use the command.",
-        "command": format!("999k migrate-names --home '{}'", home.display().to_string().replace('\'', "'\\''")),
+        "command": old_names::migrate_command(home),
     })
 }
 
@@ -704,7 +720,12 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         "hosted_registration":{"state":"unknown"}, "peers":{"state":"unknown"},
         "warnings":[]
     });
-    if let Ok(home) = cloud_setup::require_home(home)
+    if let Some(names) = cloud_setup::private_home(home)
+        .ok()
+        .and_then(|home| blocked_names(&home))
+    {
+        result["names"] = names;
+    } else if let Ok(home) = cloud_setup::require_home(home)
         && let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -851,6 +872,34 @@ mod tests {
         let command = report["command"].as_str().unwrap();
         assert!(command.starts_with("999k migrate-names --home '"));
         assert!(evaluate_peers(dir.path()).1.is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_migration_names_both_ways_out() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::Builder::new().prefix("it's").tempdir().unwrap();
+        assert!(blocked_names(dir.path()).is_none());
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.path().join(old_names::MIGRATION))
+            .unwrap();
+        let journal = old_names::journal_path(dir.path());
+        for (reverse, resume, go_back) in [
+            (false, " --apply", " --reverse --apply"),
+            (true, " --reverse --apply", " --apply"),
+        ] {
+            let state = json!({"reverse": reverse, "done": 3, "complete": false});
+            p_999k::private_file::replace_private(&journal, state.to_string().as_bytes()).unwrap();
+            let report = blocked_names(dir.path()).unwrap();
+            assert_eq!(report["state"], "migration_unfinished");
+            assert_eq!(report["completed_steps"], 3);
+            let command = old_names::migrate_command(dir.path());
+            assert!(command.contains("it'\\''s"), "{command}");
+            assert_eq!(report["resume"], json!(format!("{command}{resume}")));
+            assert_eq!(report["go_back"], json!(format!("{command}{go_back}")));
+        }
+        p_999k::private_file::replace_private(&journal, b"{").unwrap();
+        assert_eq!(blocked_names(dir.path()).unwrap()["state"], "invalid");
     }
 
     #[test]

@@ -32,8 +32,11 @@ async function runWithLocalQueue(app, config) {
   const binary = await fs.realpath(config.binary);
   const db = await fs.realpath(config.queuePath);
   // Both bridge versions must take the same lock on a queue that has its old name.
-  const prefix = db + '.' +
-    (path.basename(db) === 'pigeonmq-cloud-queue.sqlite3' ? oldNamespace : namespace);
+  const oldQueue = path.basename(db) === 'pigeonmq-cloud-queue.sqlite3';
+  const prefix = db + '.' + (oldQueue ? oldNamespace : namespace);
+  // A migrated home can return to 0.3.18, which accepts only the old binding.
+  const canReturn = oldQueue || await fs.access(path.join(path.dirname(db), '.999k-migration'))
+    .then(() => true, () => false);
   const lockPath = prefix + '.lock';
   let lock;
   try { lock = await fs.open(lockPath, 'wx', 0o600); }
@@ -53,7 +56,7 @@ async function runWithLocalQueue(app, config) {
   const target = {thread_id: config.threadId, host_id: config.hostId};
   const bindingFor = name => digest(JSON.stringify([name, target, config.messageId,
     config.sender, config.authorization]));
-  const savedConfig = bindingFor(prefix.endsWith(oldNamespace) ? oldNamespace : namespace);
+  const savedConfig = bindingFor(canReturn ? oldNamespace : namespace);
   try {
     try { state = JSON.parse(await fs.readFile(stateFile, 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
