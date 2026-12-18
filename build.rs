@@ -2,14 +2,26 @@
 mod registration_origin;
 
 fn main() {
-    const SETTING: &str = "RADIO999K_RELEASE_REGISTRATION_URL";
-    println!("cargo:rerun-if-env-changed={SETTING}");
+    // The current name first. Build hosts can still set an older one.
+    const SETTINGS: [&str; 3] = [
+        "P999K_RELEASE_REGISTRATION_URL",
+        "RADIO999K_RELEASE_REGISTRATION_URL",
+        "PIGEONMQ_RELEASE_REGISTRATION_URL",
+    ];
+    for setting in SETTINGS {
+        println!("cargo:rerun-if-env-changed={setting}");
+    }
     println!("cargo:rerun-if-changed=src/cloud/registration_origin.rs");
     println!("cargo:rerun-if-changed=build.rs");
-    let configured = std::env::var(SETTING).unwrap_or_else(|err| match err {
-        std::env::VarError::NotPresent => String::new(),
-        _ => panic!("{SETTING} must contain a public HTTPS origin"),
-    });
+    let configured = SETTINGS
+        .iter()
+        .map(|setting| match std::env::var(setting) {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => String::new(),
+            Err(_) => panic!("{setting} must contain a public HTTPS origin"),
+        })
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
     let origin = if configured.is_empty() {
         String::new()
     } else {

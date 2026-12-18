@@ -128,7 +128,7 @@ def verify_assets(stage, version):
     subprocess.run([sys.executable, "scripts/smoke-orca.py", stage / plugin], check=True)
     with TemporaryDirectory() as scratch:
         binary_dir = Path(scratch) / "bin"
-        env = dict(HOME=scratch, TMPDIR=scratch, PATH=os.environ["PATH"], RADIO999K_VERSION=version)
+        env = dict(HOME=scratch, TMPDIR=scratch, PATH=os.environ["PATH"], P999K_VERSION=version)
         subprocess.run(["sh", stage / "install.sh", "--bin-dir", binary_dir], env=env, check=True)
         subprocess.run(["scripts/smoke-release.sh", "--installed", binary_dir, version], env=env, check=True)
         subprocess.run([sys.executable, "scripts/smoke-paseo.py", binary_dir / "999k"], check=True)
