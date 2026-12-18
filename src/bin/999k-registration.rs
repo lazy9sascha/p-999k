@@ -686,7 +686,7 @@ impl Operator {
         }
         if let Some(unix) = unix {
             response["origin"] = json!({
-                "kind": "unix_v1", "nonce": unix.nonce(),
+                "kind": unix.kind(), "nonce": unix.nonce(),
                 "hub_port": port, "mcp_paths": paths,
             });
         }

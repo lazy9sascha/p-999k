@@ -149,7 +149,7 @@ fn configure_unix(nonce: &str, paths: &[&str]) -> Step {
         .map(|path| {
             json!({
                 "hostname": HOST, "path": format!("^{path}$"),
-                "service": format!("unix:/private/tmp/pmq-{nonce}/hub.sock"),
+                "service": format!("unix:/private/tmp/p999k-{nonce}/hub.sock"),
                 "originRequest": {"httpHostHeader": "127.0.0.1:54843"}
             })
         })
@@ -636,16 +636,16 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
     )
     .body(json!({"config":{"ingress":[
         {"hostname":HOST,"path":"^/dot/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":r"^/\.well-known/oauth-protected-resource/dot/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":"^/muse/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":"^/muse/pair$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"service":"http_status:404"}
     ]}}));
@@ -674,6 +674,61 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
         .await
         .unwrap();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn ingress_names_the_directory_of_the_requested_layout_and_verifies_a_live_legacy_rule() {
+    use crate::hosted_origin::UnixOrigin;
+    let nonce = "0123456789abcdef0123456789abcdef";
+    for (kind, prefix) in [("unix_v1", "pmq-"), ("unix_v2", "p999k-")] {
+        let origin = UnixOrigin::parse_kind(kind, nonce).unwrap();
+        assert_eq!(
+            origin.socket_path(),
+            format!("/private/tmp/{prefix}{nonce}/hub.sock")
+        );
+        let rules = ingress_rules(HOST, 54843, Some(&origin), &["/muse/mcp"]);
+        assert!(rules.iter().take(2).all(|rule| {
+            rule["service"] == json!(format!("unix:/private/tmp/{prefix}{nonce}/hub.sock"))
+        }));
+        // Published rules are verified in the layout that was requested. The other layout
+        // never matches, so an installation cannot silently move its directory.
+        let live = Step::result(
+            "GET",
+            format!("{}/{ID}/configurations", tunnels_path()),
+            json!({"config":{"ingress":rules}}),
+        );
+        let resources = CloudflareResources {
+            tunnel: ResourceState::Known(ID.to_owned()),
+            dns_record: ResourceState::Known(DNS_ID.to_owned()),
+            selected_routes: Some(vec!["/muse/mcp".into()]),
+            ..Default::default()
+        };
+        let other = if kind == "unix_v1" {
+            origin.layout_peer()
+        } else {
+            origin.legacy()
+        };
+        let (provider, server) = fixture(vec![live]).await;
+        let (_, published) = provider
+            .published_routes(&resources, HOST, 54843, Some(&origin), &[])
+            .await
+            .unwrap();
+        assert_eq!(published, ["/muse/mcp"]);
+        server.await.unwrap();
+        let (provider, server) = fixture(vec![Step::result(
+            "GET",
+            format!("{}/{ID}/configurations", tunnels_path()),
+            json!({"config":{"ingress":ingress_rules(HOST, 54843, Some(&origin), &["/muse/mcp"])}}),
+        )])
+        .await;
+        assert!(matches!(
+            provider
+                .published_routes(&resources, HOST, 54843, Some(&other), &[])
+                .await,
+            Err(ProvisionError::Conflict)
+        ));
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -947,7 +1002,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     };
     operator = open();
     let endpoint = format!("/v1/enrollments/{id}/finish-unix");
-    let payload = |routes: &[&str]| Some(json!({"kind":"unix_v1", "nonce":nonce, "routes":routes}));
+    let payload = |routes: &[&str]| Some(json!({"kind":"unix_v2", "nonce":nonce, "routes":routes}));
     let finish = async |operator: &crate::Operator, routes: &[&str]| {
         call(operator, Method::POST, &endpoint, &proof, payload(routes)).await
     };
@@ -1278,7 +1333,7 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
     operator.cloudflare.api = provider.api;
     operator.cloudflare.authorization = provider.authorization;
     let path = format!("/v1/enrollments/{id}/finish-unix");
-    let payload = Some(json!({"kind":"unix_v1","nonce":nonce}));
+    let payload = Some(json!({"kind":"unix_v2","nonce":nonce}));
     assert_eq!(
         crate::tests::call(&operator, Method::POST, &path, &proof, payload.clone())
             .await
@@ -1471,7 +1526,7 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             Method::POST,
             &format!("/v1/enrollments/{id}/finish-unix"),
             &proof,
-            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":requested})),
+            Some(json!({"kind":"unix_v2","nonce":nonce,"routes":requested})),
         )
         .await;
         assert_eq!(actual, status, "request {requested:?}");
@@ -1518,7 +1573,7 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             Method::POST,
             &format!("/v1/enrollments/{id}/finish-unix"),
             &proof,
-            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":routes})),
+            Some(json!({"kind":"unix_v2","nonce":nonce,"routes":routes})),
         )
         .await
     };

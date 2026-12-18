@@ -159,10 +159,9 @@ where
             let proof = installation_proof(&parts.headers).ok_or(RegistrationNotFound)?;
             let payload: UnixInput =
                 serde_json::from_slice(&bounded_body(body).await?).map_err(|_| InvalidRequest)?;
-            if payload.kind != "unix_v1" {
-                return Err(InvalidRequest);
-            }
-            let origin = UnixOrigin::parse(&payload.nonce).ok_or(InvalidRequest)?;
+            // unix_v1 selects the directory of installations made before the rename.
+            let origin =
+                UnixOrigin::parse_kind(&payload.kind, &payload.nonce).ok_or(InvalidRequest)?;
             Ok(RequestKind::FinishUnix {
                 installation_id,
                 proof,
@@ -528,7 +527,16 @@ mod tests {
                 if installation_id.to_string() == ID && proof == PROOF
                     && origin.socket_path() == "/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock"
         ));
+        // unix_v2 names the new directory. An unknown kind never selects a path.
+        let current = r#"{"kind":"unix_v2","nonce":"0123456789abcdef0123456789abcdef"}"#;
+        assert!(matches!(
+            parse_request(installer_request(Method::POST, &path, PROOF, current)).await,
+            Ok(RequestKind::FinishUnix { origin, .. })
+                if origin.socket_path() == "/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock"
+        ));
         for bad in [
+            r#"{"kind":"unix_v3","nonce":"0123456789abcdef0123456789abcdef"}"#,
+            r#"{"kind":"unix_v2 ","nonce":"0123456789abcdef0123456789abcdef"}"#,
             r#"{"kind":"unix_v1","nonce":"/private/tmp/other"}"#,
             r#"{"kind":"unix_v1","nonce":"0123456789ABCDEF0123456789ABCDEF"}"#,
             r#"{"kind":"tcp","nonce":"0123456789abcdef0123456789abcdef"}"#,

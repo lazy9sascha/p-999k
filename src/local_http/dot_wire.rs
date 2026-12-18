@@ -135,7 +135,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
         json!({"port":port,"registration":registration,"relay_command":null,"profiles":{}});
     private_json(&state, baseline.clone());
     let descriptor: crate::hosted_registration::OriginDescriptor = serde_json::from_value(json!({
-        "kind":"unix_v1","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/muse/mcp", "/cue/mcp"],
+        "kind":"unix_v2","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/muse/mcp", "/cue/mcp"],
     }))
     .unwrap();
     let cue = Binding::bundled(
@@ -343,7 +343,7 @@ fn check_hosted_dot(
         .port();
     let installation = uuid::Uuid::new_v4();
     let scope: crate::hosted_registration::OriginDescriptor = serde_json::from_value(json!({
-        "kind":"unix_v1", "nonce":origin.nonce(), "hub_port":port, "mcp_paths":["/dot/mcp"],
+        "kind":"unix_v2", "nonce":origin.nonce(), "hub_port":port, "mcp_paths":["/dot/mcp"],
     }))
     .unwrap();
     let scope = select(home.path(), scope);

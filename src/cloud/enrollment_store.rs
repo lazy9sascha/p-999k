@@ -425,7 +425,7 @@ impl Registry {
             return Err(RegistryError::NotFound);
         }
         let record = provisionable(load(&tx, &id)?, now)?;
-        let origin = unix.map_or("tcp", UnixOrigin::nonce);
+        let origin = unix.map_or_else(|| "tcp".to_owned(), UnixOrigin::pin);
         let prior: Option<String> = tx
             .query_row(
                 "SELECT origin FROM enrollment_origins WHERE installation_id = ?1",
@@ -445,10 +445,11 @@ impl Registry {
         {
             return Err(RegistryError::InvalidRequest);
         }
-        if unix.is_some()
+        // A nonce is never shared across layouts, even though their directories differ.
+        if let Some(unix) = unix
             && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM enrollment_origins WHERE origin = ?1)",
-                [origin],
+                "SELECT EXISTS(SELECT 1 FROM enrollment_origins WHERE origin IN (?1, ?2))",
+                unix.pins(),
                 |row| row.get::<_, bool>(0),
             )?
         {
@@ -1662,6 +1663,61 @@ mod tests {
         );
         assert_eq!(
             registry.bind_origin(legacy_id, &proof(7), 3, Some(&other)),
+            Err(RegistryError::InvalidRequest)
+        );
+    }
+
+    #[test]
+    fn a_pinned_origin_keeps_its_layout_and_a_nonce_is_never_shared_across_layouts() {
+        let home = private_home();
+        let path = home.path().join("registry.db");
+        let mut registry = Registry::open(&path).unwrap();
+        let (old_id, new_id, third) = (
+            approved(&mut registry),
+            approved(&mut registry),
+            approved(&mut registry),
+        );
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let legacy = UnixOrigin::parse_kind("unix_v1", nonce).unwrap();
+        let current = UnixOrigin::parse_kind("unix_v2", nonce).unwrap();
+        let other = UnixOrigin::parse_kind("unix_v2", "0123456789abcdef0123456789abcdee").unwrap();
+        // The pin written by 0.3.18 is the bare nonce, and the new layout is another string.
+        assert_eq!(legacy.pin(), nonce);
+        assert_eq!(current.pin(), format!("p999k-{nonce}"));
+        registry
+            .bind_origin(old_id, &proof(7), 2, Some(&legacy))
+            .unwrap();
+        // The same layout is idempotent. The other layout is refused, so the registrar cannot
+        // publish a second directory for an installation.
+        registry
+            .bind_origin(old_id, &proof(7), 2, Some(&legacy))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(old_id, &proof(7), 2, Some(&current)),
+            Err(RegistryError::InvalidRequest)
+        );
+        // Another installation cannot reuse the nonce in either layout.
+        assert_eq!(
+            registry.bind_origin(new_id, &proof(7), 2, Some(&current)),
+            Err(RegistryError::InvalidRequest)
+        );
+        registry
+            .bind_origin(new_id, &proof(7), 2, Some(&other))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(new_id, &proof(7), 2, Some(&other.legacy())),
+            Err(RegistryError::InvalidRequest)
+        );
+        drop(registry);
+        let mut registry = Registry::open(&path).unwrap();
+        registry
+            .bind_origin(old_id, &proof(7), 3, Some(&legacy))
+            .unwrap();
+        registry
+            .bind_origin(new_id, &proof(7), 3, Some(&other))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(third, &proof(7), 3, Some(&other.legacy())),
             Err(RegistryError::InvalidRequest)
         );
     }
