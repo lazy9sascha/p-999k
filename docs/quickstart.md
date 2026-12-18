@@ -226,7 +226,7 @@ Use a new path. The commands stop if the folder already exists.
 export CLOUD_HOME="$HOME/.999k-instinct"
 mkdir -m 700 "$CLOUD_HOME" &&
 (umask 077; printf '%s\n' '{"instinct":{"mailbox":"instinct","revoked":false}}' \
-	> "$CLOUD_HOME/pigeonmq-cloud-registration.json") &&
+	> "$CLOUD_HOME/999k-cloud-registration.json") &&
 "$P999K_BIN" init --home "$CLOUD_HOME" &&
 "$P999K_BIN" init instinct --home "$CLOUD_HOME" --operational &&
 "$P999K_BIN" run --home "$CLOUD_HOME" --local-only
@@ -267,12 +267,12 @@ Before you start, read the [tunnl.gg limits and requirements](tunnels.md#use-tun
 The runner uses `stable@`. Register the SSH key you plan to use.
 
 ```sh
-ssh-keygen -t ed25519 -N '' -f "$CLOUD_HOME/pigeonmq-cloud-tunnel-ed25519"
+ssh-keygen -t ed25519 -N '' -f "$CLOUD_HOME/999k-cloud-tunnel-ed25519"
 ```
 
 Use a key dedicated to this hub. Register its public key with your
 tunnl.gg account. Save the server’s verified host key in
-`$CLOUD_HOME/pigeonmq-cloud-tunnel-known_hosts` with mode `0600`.
+`$CLOUD_HOME/999k-cloud-tunnel-known_hosts` with mode `0600`.
 Compare the fingerprint with the provider’s documentation before connecting.
 [tunnl.gg SSH setup](https://tunnl.gg/docs#verify-the-host-key)
 
@@ -281,14 +281,14 @@ Compare the fingerprint with the provider’s documentation before connecting.
 For a reverse tunnel on your own domain:
 
 ```sh
-RADIO999K_TUNNEL=external RADIO999K_PUBLIC_URL=https://radio.example.com \
+P999K_TUNNEL=external P999K_PUBLIC_URL=https://radio.example.com \
 	"$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For tunnl.gg testing:
 
 ```sh
-RADIO999K_TUNNEL=tunnl "$P999K_BIN" run --home "$CLOUD_HOME"
+P999K_TUNNEL=tunnl "$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For loopback testing only:
@@ -304,7 +304,7 @@ In another terminal, set the same `CLOUD_HOME` and `P999K_BIN`. Check the local 
 ```
 
 `"local_ready":true` means the loopback hub answered. It does not check the tunnel or agent.
-For tunnl.gg, check for `"state":"connected"` and `public_origin` in `$CLOUD_HOME/pigeonmq-cloud-state.json`.
+For tunnl.gg, check for `"state":"connected"` and `public_origin` in `$CLOUD_HOME/999k-cloud-state.json`.
 Your agent's endpoint is that origin plus its route, for example `https://<name>.tunnl.gg/muse/mcp`.
 
 Only one `run` can own a folder. Use `--port` to change the loopback port (default 54843).
@@ -325,7 +325,7 @@ For example, add this entry to [Claude Code's `.mcp.json`](https://code.claude.c
       "type": "http",
       "url": "http://127.0.0.1:54843/instinct/mcp",
       "headers": {
-        "Authorization": "Bearer ${RADIO999K_TOKEN}"
+        "Authorization": "Bearer ${P999K_TOKEN}"
       }
     }
   }
@@ -333,11 +333,11 @@ For example, add this entry to [Claude Code's `.mcp.json`](https://code.claude.c
 ```
 
 For a different profile or a remote client, replace the URL with the exact route.
-Supply `RADIO999K_TOKEN` from your credential store or the protected token file in that client's environment.
+Supply `P999K_TOKEN` from your credential store or the protected token file in that client's environment.
 For a local Claude Code session, with shell tracing off, you can start it as follows:
 
 ```sh
-RADIO999K_TOKEN="$(cat /absolute/path/to/protected-token-file)" claude
+P999K_TOKEN="$(cat /absolute/path/to/protected-token-file)" claude
 ```
 
 Do not paste the token into chat, source, config, or a command line.

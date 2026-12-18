@@ -38,7 +38,7 @@ If a private manifest remaps the route, use that path. Keep files in owner-only 
 
 ```sh
 # Dot only: add the approved binding to an existing private manifest.
-999k dot-prepare --queue "$CLOUD_HOME/pigeonmq-cloud-queue.sqlite3" \
+999k dot-prepare --queue "$CLOUD_HOME/999k-cloud-queue.sqlite3" \
   --auth-policy "$DOT_POLICY" --profiles-file "$PROFILES_FILE"
 ```
 

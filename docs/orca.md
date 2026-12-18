@@ -45,13 +45,14 @@ sh ./install.sh --upgrade
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
 After a manual upgrade on macOS, run the restart command for each loaded
-service. Skip services you do not use. If a restart fails, resolve the error
+service. Skip services you do not use. The installer prints the names for this
+Mac. A home from 0.3.18 or earlier uses `pigeonmq.` instead of `p-999k.`. If a restart fails, resolve the error
 and retry it before checking the version and hub.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.email-relay"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hub"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/p-999k.email-relay"
 ```
 
 ```sh

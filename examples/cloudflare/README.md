@@ -59,7 +59,7 @@ The configuration PUT replaces ingress. Do not apply this example to an existing
 
 ## 3. Select the external origin in 999K
 
-Follow [Switch the runner](../../docs/tunnels.md#switch-the-runner). Select `external` and set `RADIO999K_PUBLIC_URL` to the HTTPS origin, such as `https://p999k.example.com`.
+Follow [Switch the runner](../../docs/tunnels.md#switch-the-runner). Select `external` and set `P999K_PUBLIC_URL` to the HTTPS origin, such as `https://p999k.example.com`.
 Keep the hub home, queue, port, and profile settings. Keep all tokens outside the 999K env file.
 Run `cloudflared` separately.
 

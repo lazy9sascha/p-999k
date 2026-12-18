@@ -12,7 +12,7 @@ Remove tokens, webhook URLs, tunnel URLs, and message bodies before posting.
 
 ## Report a bug
 
-Include the commit, macOS version, steps to reproduce, expected and actual result, and the `reason` from `pigeonmq-cloud-state.json` if relevant.
+Include the commit, macOS version, steps to reproduce, expected and actual result, and the `reason` from `999k-cloud-state.json` if relevant.
 
 ## Pull requests
 
