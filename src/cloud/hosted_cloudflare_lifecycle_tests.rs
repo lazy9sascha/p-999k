@@ -602,3 +602,131 @@ async fn lifecycle_refuses_a_similar_marker_or_name_without_any_delete() {
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_mixed_exact_pair_is_refused_by_revoke_and_expiry_and_nothing_is_deleted() {
+    // Each side is an exact form of this installation, but not the same form. Provisioning
+    // refuses this pair, so the lifecycle must too. Only the reads are scripted: any DELETE
+    // would be an unexpected request and fail the fixture.
+    let resources = saved_resources();
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-21T00:00:00Z")
+        .unwrap()
+        .timestamp();
+    for (tunnel, record) in [
+        (ResourceNames::Current, ResourceNames::Legacy),
+        (ResourceNames::Legacy, ResourceNames::Current),
+    ] {
+        let idle_down = || {
+            let mut step = tunnel_exact_as(tunnel, "GET", "down");
+            step.result["conns_inactive_at"] = json!("2027-01-01T00:00:00Z");
+            step
+        };
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(tunnel, "GET", "healthy"),
+            dns_exact_as(record, "GET"),
+        ])
+        .await;
+        let outcome = provider.revoke(&saved(&resources)).await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "revoke {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![dns_exact_as(record, "GET"), idle_down()]).await;
+        let outcome = provider
+            .expire_idle(&saved(&resources), now, 14 * 24 * 60 * 60)
+            .await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "idle {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![
+            dns_exact_as(record, "GET"),
+            tunnel_exact_as(tunnel, "GET", "inactive"),
+        ])
+        .await;
+        let outcome = provider.expire_unopened(&saved(&resources)).await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "unopened {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(tunnel, "GET", "healthy"),
+            dns_exact_as(record, "GET"),
+        ])
+        .await;
+        assert!(matches!(
+            provider.inspect_owned(&saved(&resources)).await,
+            Err(ProvisionError::Conflict)
+        ));
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn one_remaining_resource_is_deleted_in_either_form() {
+    // An interrupted deletion leaves only one side. It has no partner to compare with.
+    let resources = saved_resources();
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-21T00:00:00Z")
+        .unwrap()
+        .timestamp();
+    for names in ResourceNames::BOTH {
+        let tunnel_gone = || {
+            let mut step = tunnel_exact_as(names, "GET", "down");
+            step.status = 404;
+            step
+        };
+        let dns_gone = || dns_exact_as(names, "GET").status(404);
+        // Revoke with only the tunnel left, then with only the record left.
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(names, "GET", "healthy"),
+            dns_gone(),
+            connector_list("GET", json!([])),
+            tunnel_exact_as(names, "DELETE", "healthy"),
+            tunnel_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider.revoke(&saved(&resources)).await.unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "tunnel only {names:?}"
+        );
+        server.await.unwrap();
+        let (provider, server) = fixture(vec![
+            tunnel_gone(),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider.revoke(&saved(&resources)).await.unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "record only {names:?}"
+        );
+        server.await.unwrap();
+        // Idle reclaim with only the record left.
+        let (provider, server) = fixture(vec![
+            dns_exact_as(names, "GET"),
+            tunnel_gone(),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider
+                .expire_idle(&saved(&resources), now, 14 * 24 * 60 * 60)
+                .await
+                .unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "idle, record only {names:?}"
+        );
+        server.await.unwrap();
+    }
+}
