@@ -353,7 +353,7 @@ impl Registry {
                 id.to_string(),
                 request_id.to_string(),
                 digest.as_slice(),
-                code_digest(id, user_code).as_slice(),
+                new_generation(&code_digest(id, user_code)),
                 expires_at
             ],
         )?;
@@ -510,7 +510,7 @@ impl Registry {
                 if active {
                     return Ok(None);
                 }
-                let value = Uuid::new_v4().as_bytes().to_vec();
+                let value = new_generation(Uuid::new_v4().as_bytes());
                 tx.execute(
                     "UPDATE enrollments SET code_digest = ?2 WHERE id = ?1",
                     params![text, value],
@@ -1097,11 +1097,34 @@ fn proof_digest(proof: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(decoded).into())
 }
 
+// An attempt carries its context in the stored generation, so a server upgrade never changes the
+// link a browser already holds. A generation written before the rename is 16 or 32 bytes and has
+// the old context. A new one has a leading tag byte, and so is 17 or 33 bytes.
+const HANDOFF_CONTEXT_V1: &[u8] = b"pigeonmq/install-browser-handoff/v1";
+const HANDOFF_CONTEXT_V2: &[u8] = b"p-999k/install-browser-handoff/v2";
+const GENERATION_TAG_V2: u8 = 2;
+
+fn new_generation(seed: &[u8]) -> Vec<u8> {
+    let mut generation = Vec::with_capacity(seed.len() + 1);
+    generation.push(GENERATION_TAG_V2);
+    generation.extend_from_slice(seed);
+    generation
+}
+
+/// The context for this generation, or none when the bytes are not a known form.
+fn handoff_context(generation: &[u8]) -> Option<&'static [u8]> {
+    match generation {
+        [_, ..] if matches!(generation.len(), 16 | 32) => Some(HANDOFF_CONTEXT_V1),
+        [GENERATION_TAG_V2, ..] if matches!(generation.len(), 17 | 33) => Some(HANDOFF_CONTEXT_V2),
+        _ => None,
+    }
+}
+
 // Domain separation keeps this capability distinct from the installer proof.
 fn browser_handoff(id: Uuid, digest: &[u8], generation: &[u8]) -> Option<String> {
     use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<Sha256>::new_from_slice(digest).ok()?;
-    mac.update(b"pigeonmq/install-browser-handoff/v1");
+    mac.update(handoff_context(generation)?);
     mac.update(id.as_bytes());
     mac.update(generation);
     Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
@@ -1665,6 +1688,213 @@ mod tests {
             registry.bind_origin(legacy_id, &proof(7), 3, Some(&other)),
             Err(RegistryError::InvalidRequest)
         );
+    }
+
+    /// The link context of 0.3.18, spelled out so that a change to the production label fails here.
+    fn handoff_with(label: &[u8], id: Uuid, proof: &str, generation: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&proof_digest(proof).unwrap()).unwrap();
+        mac.update(label);
+        mac.update(id.as_bytes());
+        mac.update(generation);
+        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    }
+
+    const OLD_LABEL: &[u8] = b"pigeonmq/install-browser-handoff/v1";
+    const NEW_LABEL: &[u8] = b"p-999k/install-browser-handoff/v2";
+
+    fn generation(registry: &Registry, id: Uuid) -> Option<Vec<u8>> {
+        registry
+            .connection
+            .query_row(
+                "SELECT code_digest FROM enrollments WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What 0.3.18 stored when it began an enrollment or reopened an unopened one.
+    fn as_0_3_18(registry: &Registry, id: Uuid, generation: Vec<u8>) {
+        registry
+            .connection
+            .execute(
+                "UPDATE enrollments SET code_digest = ?2 WHERE id = ?1",
+                params![id.to_string(), generation],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_attempt_uses_the_new_context_and_never_accepts_the_old_one() {
+        let home = private_home();
+        let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        let stored = generation(&registry, id).unwrap();
+        assert_eq!(stored.len(), 33);
+        let handoff = registry
+            .handoff_url_secret(id, &proof(7), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(handoff, handoff_with(NEW_LABEL, id, &proof(7), &stored));
+        let old = handoff_with(OLD_LABEL, id, &proof(7), &stored);
+        assert_ne!(handoff, old);
+        // The old context does not open a new attempt, and the refusal keeps it available.
+        assert_eq!(
+            registry
+                .start_handoff_attempt(id, &old, "a@example.test", &OTP_KEY, 1)
+                .err(),
+            Some(RegistryError::NotFound)
+        );
+        let attempt = registry
+            .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 1)
+            .unwrap();
+        // A replay of the link finds no generation.
+        assert_eq!(
+            registry
+                .start_handoff_attempt(id, &handoff, "b@example.test", &OTP_KEY, 2)
+                .err(),
+            Some(RegistryError::NotFound)
+        );
+        registry.mark_email_sent(attempt.id, id, 2).unwrap();
+        // A reopened link after an expired attempt is new again.
+        let later = BROWSER_SECONDS + 3;
+        let reopened = registry
+            .handoff_url_secret(id, &proof(7), later)
+            .unwrap()
+            .unwrap();
+        let fresh = generation(&registry, id).unwrap();
+        assert_eq!(fresh.len(), 17);
+        assert_eq!(reopened, handoff_with(NEW_LABEL, id, &proof(7), &fresh));
+    }
+
+    #[test]
+    fn an_attempt_that_began_with_the_old_context_finishes_with_it_and_only_it() {
+        for old_generation in [
+            code_digest(Uuid::nil(), CODE).to_vec(),
+            Uuid::new_v4().as_bytes().to_vec(),
+        ] {
+            let home = private_home();
+            let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+            let id = registry
+                .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+                .unwrap()
+                .id;
+            as_0_3_18(&registry, id, old_generation.clone());
+            // Reopening the link on the new server keeps the context the link began with.
+            let handoff = registry
+                .handoff_url_secret(id, &proof(7), 1)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                handoff,
+                handoff_with(OLD_LABEL, id, &proof(7), &old_generation)
+            );
+            let new = handoff_with(NEW_LABEL, id, &proof(7), &old_generation);
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &new, "a@example.test", &OTP_KEY, 1)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+            let attempt = registry
+                .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 1)
+                .unwrap();
+            registry.mark_email_sent(attempt.id, id, 1).unwrap();
+            let approved = registry
+                .verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, 2, 32)
+                .unwrap();
+            assert_eq!(approved.state, EnrollmentState::Approved);
+            // The one-time code is spent, and so is the link.
+            assert_eq!(
+                registry
+                    .verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, 3, 32)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 3)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_generation_form_has_no_context() {
+        let home = private_home();
+        let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        for bad in [vec![2; 15], vec![2; 18], vec![3; 33], vec![3; 17], vec![]] {
+            as_0_3_18(&registry, id, bad.clone());
+            assert_eq!(
+                registry.handoff_url_secret(id, &proof(7), 1).err(),
+                Some(RegistryError::Unavailable),
+                "{bad:?}"
+            );
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &"A".repeat(43), "a@example.test", &OTP_KEY, 1)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn expiry_stops_an_old_or_new_attempt() {
+        for old in [false, true] {
+            let home = private_home();
+            let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+            let id = registry
+                .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+                .unwrap()
+                .id;
+            if old {
+                as_0_3_18(&registry, id, code_digest(id, CODE).to_vec());
+            }
+            let handoff = registry
+                .handoff_url_secret(id, &proof(7), 1)
+                .unwrap()
+                .unwrap();
+            // The enrollment itself expires.
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(
+                        id,
+                        &handoff,
+                        "a@example.test",
+                        &OTP_KEY,
+                        PENDING_SECONDS + 1
+                    )
+                    .err(),
+                Some(RegistryError::Expired)
+            );
+            // So does a started attempt.
+            let attempt = registry
+                .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 2)
+                .unwrap();
+            registry.mark_email_sent(attempt.id, id, 2).unwrap();
+            assert_eq!(
+                registry
+                    .verify_email_code(
+                        id,
+                        attempt.id,
+                        &attempt.code,
+                        &OTP_KEY,
+                        BROWSER_SECONDS + 3,
+                        32
+                    )
+                    .err(),
+                Some(RegistryError::Expired)
+            );
+        }
     }
 
     #[test]
