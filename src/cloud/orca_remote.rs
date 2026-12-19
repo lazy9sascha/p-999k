@@ -150,7 +150,7 @@ const CONFIGURE_ROUTE: &str = "For operator-hosted setup, repeat the selected-pe
 
 // The one guidance for a missing or invalid hosted Dot login email. Both the
 // terminal prompt and the hosted configuration path must print it unchanged.
-pub(super) const DOT_LOGIN_EMAIL_ERROR: &str = "No valid Dot login email. Run the same setup command again with --orca-dot-email <EMAIL>. Replace <EMAIL> with your address. Use an inbox you can open.";
+pub(super) const DOT_LOGIN_EMAIL_ERROR: &str = "No valid Dot login email. Run your 999k init command again with --orca-dot-email <EMAIL>. Replace <EMAIL> with an address where you can receive a code.";
 
 fn peer_endpoint(
     home: &Path,
@@ -466,7 +466,7 @@ fn prepare_dot(
         "Read the OAuth data notice at https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#oauth-sign-in-and-message-data\n",
         "In ChatGPT, add the dot value from your private orca-ingress.json as the private app URL. ",
         "When prompted for email, use the exact email saved in cloudflare-access.json. ",
-        "This is the email you chose during hosted setup. ",
+        "For hosted Dot, this is the email you chose during setup. ",
         "Sign in, then approve the connection. ",
         "Verify authenticated tools and a linked reply in the original project."
     )))
@@ -744,7 +744,7 @@ mod tests {
         assert!(notice.contains("dot value"));
         assert!(notice.contains("orca-ingress.json"));
         assert!(notice.contains("cloudflare-access.json"));
-        assert!(notice.contains("email you chose during hosted setup"));
+        assert!(notice.contains("For hosted Dot, this is the email you chose during setup."));
         assert!(notice.contains("Sign in"));
         assert!(!instructions.contains("fixture.example"));
         assert!(!instructions.contains("fixture.cloudflareaccess.com"));
@@ -761,9 +761,14 @@ mod tests {
     #[test]
     fn dot_login_email_error_is_actionable_and_carries_no_personal_data() {
         assert!(DOT_LOGIN_EMAIL_ERROR.starts_with("No valid Dot login email."));
-        assert!(DOT_LOGIN_EMAIL_ERROR.contains("--orca-dot-email <EMAIL>"));
-        assert!(DOT_LOGIN_EMAIL_ERROR.contains("Replace <EMAIL> with your address."));
-        assert!(DOT_LOGIN_EMAIL_ERROR.contains("Use an inbox you can open."));
+        assert!(
+            DOT_LOGIN_EMAIL_ERROR
+                .contains("Run your 999k init command again with --orca-dot-email <EMAIL>.")
+        );
+        assert!(
+            DOT_LOGIN_EMAIL_ERROR
+                .contains("Replace <EMAIL> with an address where you can receive a code.")
+        );
         assert!(!DOT_LOGIN_EMAIL_ERROR.contains("owner"));
         assert!(!DOT_LOGIN_EMAIL_ERROR.contains('@'));
     }
