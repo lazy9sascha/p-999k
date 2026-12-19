@@ -28,6 +28,7 @@ const RECOVERY: &[&str] = &[
     "recovery_loop_mailbox_socket_survives_restart",
     "recovery_loop_changed_binding_skips_reserved_work",
     "recovery_loop_malformed_reservation_fails_closed",
+    "cloud_transport::providers::tests::recovery_loop_tunnel_preflight_follows_the_home_spelling",
 ];
 
 // Unit and integration cases share the `async_relay::` filter.
