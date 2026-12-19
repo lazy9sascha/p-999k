@@ -1,6 +1,8 @@
 //! Staged registration of existing built-in profiles and explicit launchd activation.
 #[path = "lifecycle/jobs.rs"]
 mod jobs;
+#[cfg(any(target_os = "macos", test))]
+use crate::lifecycle_service::{HOSTED_LABEL, RELAY_LABEL};
 #[cfg(target_os = "macos")]
 use jobs::system_jobs_for;
 use jobs::{Jobs, hosted_job, managed_hub_job, schedule_jobs, system_jobs};
@@ -9,7 +11,7 @@ use {crate::lifecycle_service::LaunchControl, jobs::InstallPaths};
 
 use crate::{
     lifecycle_profile,
-    lifecycle_service::{HOSTED_LABEL, RELAY_LABEL, SystemLaunchctl, verify_plist},
+    lifecycle_service::{SystemLaunchctl, verify_plist},
     mailbox_startup::{Binding, Manifest, QUEUE, REGISTRATION, bindings, file, valid_route},
 };
 use p_999k::{

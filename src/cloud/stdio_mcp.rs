@@ -14,7 +14,7 @@ use std::{
             net::{UnixListener, UnixStream},
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -220,8 +220,18 @@ fn verified_socket_peer(path: &Path, stream: &UnixStream, owner: &Owner) -> bool
         && peer_matches(stream, owner.pid)
 }
 
-/// The device, inode, and process of one hub socket.
-type Hub = (u64, u64, u32);
+/// The path, device, inode, process, and socket change time of one hub. The
+/// path separates two homes, and the change time separates a recreated socket
+/// at the same path; Linux hands a deleted socket's inode to the next socket
+/// at once. The owner file keeps its recorded format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hub {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    pid: u32,
+    change: (i64, u64),
+}
 
 fn connect(home: &Path, route: &str) -> io::Result<(UnixStream, Hub)> {
     let owner: Owner = serde_json::from_slice(&read_private(&home.join(OWNER))?)
@@ -241,7 +251,19 @@ fn connect(home: &Path, route: &str) -> io::Result<(UnixStream, Hub)> {
     if !verified_socket_peer(&socket, &stream, &owner) {
         return Err(fail("local MCP socket peer does not match the hub"));
     }
-    Ok((stream, (owner.device, owner.inode, owner.pid)))
+    Ok((
+        stream,
+        Hub {
+            path: socket,
+            device: owner.device,
+            inode: owner.inode,
+            pid: owner.pid,
+            change: (
+                checked.ctime(),
+                u64::try_from(checked.ctime_nsec()).unwrap_or(u64::MAX),
+            ),
+        },
+    ))
 }
 
 pub(crate) fn named_route(route: &str) -> bool {
@@ -263,34 +285,37 @@ fn route_for(mailbox: &str) -> io::Result<String> {
 /// identity, so its answer is read again.
 static CURRENT_NAMES: Mutex<Option<(Hub, bool)>> = Mutex::new(None);
 
-fn uses_current_names(hub: Hub) -> Option<bool> {
+fn uses_current_names(hub: &Hub) -> Option<bool> {
     let known = CURRENT_NAMES
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    known
-        .filter(|(known, _)| *known == hub)
-        .map(|(_, current)| current)
+    match &*known {
+        Some((known, current)) if known == hub => Some(*current),
+        _ => None,
+    }
 }
 
 fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Result<Value> {
     use p_999k::mailbox_tools::legacy_tool_name;
 
-    let connection = connect(home, route)?;
+    let (stream, hub) = connect(home, route)?;
     if request["method"] != "tools/call" {
-        return exchange_on(connection, route, token, request);
+        return exchange_on((stream, hub), route, token, request);
     }
     // Choose the spelling from a read-only list before the call. The call itself is sent once.
-    let hub = connection.1;
-    let (connection, current) = match uses_current_names(hub) {
-        Some(current) => (connection, current),
+    let (connection, current) = match uses_current_names(&hub) {
+        Some(current) => ((stream, hub), current),
         None => {
             let list = json!({"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}});
-            exchange_on(connection, route, token, &list)?;
-            let connection = connect(home, route)?;
-            if connection.1 != hub {
+            exchange_on((stream, hub.clone()), route, token, &list)?;
+            let (stream, repeated) = connect(home, route)?;
+            if repeated != hub {
                 return Err(fail("local MCP hub restarted; try again"));
             }
-            (connection, uses_current_names(hub).unwrap_or_default())
+            (
+                (stream, repeated),
+                uses_current_names(&hub).unwrap_or_default(),
+            )
         }
     };
     let mut request = request.clone();
@@ -839,5 +864,36 @@ mod tests {
         let denied = orca_recipients(home.path(), "codex-cloud", &bearer_file).unwrap_err();
         assert_eq!(denied.to_string(), "local MCP hub returned HTTP 401");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_changed_path_or_change_time_is_not_the_recorded_hub() {
+        let recorded = Hub {
+            path: PathBuf::from("/tmp/first/mcp.sock"),
+            device: 1,
+            inode: 2,
+            pid: 3,
+            change: (4, 5),
+        };
+        *CURRENT_NAMES
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((recorded.clone(), false));
+        // The same device, inode, and process serve another home's socket.
+        let other_home = Hub {
+            path: PathBuf::from("/tmp/second/mcp.sock"),
+            ..recorded.clone()
+        };
+        assert_eq!(uses_current_names(&other_home), None);
+        // The same path, device, inode, and process, but a recreated socket.
+        let recreated = Hub {
+            change: (6, 7),
+            ..recorded.clone()
+        };
+        assert_eq!(uses_current_names(&recreated), None);
+        // The recorded hub still gets its own cached answer.
+        assert_eq!(uses_current_names(&recorded), Some(false));
+        *CURRENT_NAMES
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 }
