@@ -707,6 +707,10 @@ it recognizes profile manifests, Bearer and connector policies, Codex and A2A
 receiver bindings, and companion settings by their format. Personal copies in
 these formats also get updated, even if a policy is disabled or expired.
 
+The command reads a JSON file of up to 4 MiB. The relay journal,
+`orca-ask-journal.json` at the top of the home, can be up to 8 MiB. A larger
+999K file stops the move. A larger file that you named stays unchanged.
+
 Each file must contain one JSON object. Use the required fields, types and
 operation names. Write each nested entry as an object. Unknown or repeated
 fields keep a file you named out of the move. If `not_changed` lists a file

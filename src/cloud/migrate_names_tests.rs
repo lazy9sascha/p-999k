@@ -1000,6 +1000,114 @@ fn an_unreadable_json_file_of_999k_stops_and_another_file_is_listed() {
 }
 
 #[test]
+fn recovery_loop_a_migration_reads_the_whole_relay_journal() {
+    if !alone() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let at = |name: &str| fixture.home.join(name);
+    let padded = |bytes: &[u8], length: u64| {
+        let mut bytes = bytes.to_vec();
+        bytes.resize(length as usize, b' ');
+        bytes
+    };
+    let cut = |bytes: &[u8], limit: u64| {
+        let mut bytes = padded(bytes, limit);
+        bytes.push(b'x');
+        bytes
+    };
+    let journal = crate::async_relay::JOURNAL;
+    let relay_limit = crate::async_relay::JOURNAL_LIMIT;
+    let loads = || {
+        let state = crate::async_relay::diagnostics(&fixture.home);
+        assert_eq!(state["unconfirmed"], 0, "{state}");
+    };
+
+    // Answered rows in the compact form of the relay, beyond the ordinary limit.
+    let requests: BTreeMap<_, _> = (0..42_000)
+        .map(|row| {
+            let entry = json!({"peer":"grok-bot","handle":"term_fixture","phase":"answered",
+                "original_id":format!("msg_o{row:011}"),"updated_at":0});
+            (format!("msg_{row:012}"), entry)
+        })
+        .collect();
+    let relay = serde_json::to_vec(&json!({"requests":requests})).unwrap();
+    assert!((JSON_LIMIT..relay_limit).contains(&(relay.len() as u64)));
+    private(&at(journal), &relay);
+    loads();
+    let old = fixture.tree();
+
+    // Interrupt, damage a journal, retry twice, repair it, and continue.
+    crash_at(&fixture, false, 7).unwrap();
+    let record = old_names::journal_path(&fixture.home);
+    for (path, limit, reason) in [
+        (at(journal), relay_limit, journal),
+        (record, 1 << 20, "migration journal"),
+    ] {
+        let saved = fs::read(&path).unwrap();
+        private(&path, &cut(&saved, limit));
+        for _ in 0..2 {
+            let error = fixture.go(false).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        private(&path, &saved);
+    }
+    fixture.go(false).unwrap();
+    fixture.assert_current();
+    assert_eq!(fs::read(at(journal)).unwrap(), relay);
+    loads();
+    fixture.go(true).unwrap();
+    assert_eq!(fs::read(at(journal)).unwrap(), relay);
+    assert_eq!(fixture.tree(), old);
+
+    // Only the journal of the relay, at the top of the home, has the larger limit.
+    let managed = [
+        (journal, relay_limit),
+        ("orca-ingress.json", JSON_LIMIT),
+        ("local-mailboxes/orca-ask-journal.json", JSON_LIMIT),
+    ];
+    for (name, limit) in managed {
+        for bytes in [cut(b"{}", limit), padded(b"{}", limit + 1)] {
+            private(&at(name), &bytes);
+            assert!(refusal(&fixture, false).contains(name), "{name}");
+            assert_eq!(fs::read(at(name)).unwrap(), bytes, "{name}");
+        }
+        private(&at(name), b"{}");
+    }
+
+    // At the exact limit a file is read. A person's file beyond it stays as it is.
+    let policy = serde_json::to_vec(&json!({"principal":"muse","mailbox":"muse",
+        "token_sha256":"keychain","operations":["read"],"enabled":false,"expires_at_ms":1,
+        "registration":at("pigeonmq-cloud-registration.json")}))
+    .unwrap();
+    let mine = [
+        ("cut-policy.json", cut(&policy, JSON_LIMIT)),
+        ("long-policy.json", padded(&policy, JSON_LIMIT + 1)),
+    ];
+    let mut kept = mine.to_vec();
+    kept.extend(managed.map(|(name, limit)| {
+        let start: &[u8] = if name == journal { &relay } else { b"{}" };
+        (name, padded(start, limit))
+    }));
+    for (name, bytes) in &kept {
+        private(&at(name), bytes);
+    }
+    loads();
+    let unchanged = || {
+        for (name, bytes) in &kept {
+            assert!(&fs::read(at(name)).unwrap() == bytes, "{name}");
+        }
+    };
+    let listed = fixture.go(false).unwrap()["not_changed"].to_string();
+    for (name, _) in &mine {
+        assert!(listed.contains(&format!("{name} (could not")), "{listed}");
+    }
+    unchanged();
+    fixture.go(true).unwrap();
+    unchanged();
+}
+
+#[test]
 fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
     if !alone() {
         return;

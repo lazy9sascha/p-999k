@@ -22,7 +22,7 @@ use std::{
 
 pub(crate) const JOURNAL: &str = "orca-ask-journal.json";
 pub(crate) const SENDER: &str = "codex-cloud";
-const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
+pub(crate) const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 const JOURNAL_RESERVED_BYTES: usize = 256;
 const MAX_ATTEMPTS: u8 = 3;
 const REVIEW_AFTER_SECS: i64 = 10 * 60;
