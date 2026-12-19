@@ -5,7 +5,7 @@
 use crate::{
     a2a_receiver, auth,
     cloud_credentials::{self, Item, ItemNames, SLUGS, SystemItems},
-    cloud_service::CompanionsManifest,
+    cloud_service::{CompanionsManifest, RUN_LOCK},
     cloud_setup, lifecycle_profile,
     lifecycle_service::{LaunchControl, SystemLaunchctl, ensure_plist, installed_args},
     mailbox_startup::ManifestFile,
@@ -164,7 +164,14 @@ fn migrate(home: &Path, reverse: bool, apply: bool, outside: &Outside<'_>) -> io
         (true, false) => 0,
         (false, _) => done,
     };
-    // Every lock stays held until the end, so no 999K process can start work in this home.
+    // No journal refuses other commands until the backup ends. Until then only locks keep the
+    // runner and lifecycle commands out, so make theirs when missing. A first forward run sees
+    // one spelling of each name. Later runs and reversals have no backup to cover.
+    if complete && !reverse {
+        run.add_writer_locks()?;
+    }
+    // Held until the end. This does not stop every writer: one that takes no lock here, or that
+    // passed its check before the journal and opens its lock after a rename, is not excluded.
     let _locks = run.hold_locks()?;
     run.sweep(complete)?;
     if complete {
@@ -458,6 +465,31 @@ impl Move<'_> {
     }
 
     // ---- Locks ----
+
+    /// Make the runner and lifecycle locks that are missing, for `hold_locks` to take. They
+    /// stay as empty files and follow the renames, as the other lock files do.
+    fn add_writer_locks(&self) -> io::Result<()> {
+        let lifecycle = old_names::file(&self.home, LIFECYCLE);
+        match fs::DirBuilder::new().mode(0o700).create(&lifecycle) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        for path in [
+            old_names::file(&self.home, RUN_LOCK),
+            lifecycle.join("lifecycle.lock"),
+        ] {
+            let made = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path);
+            match made {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 
     fn hold_locks(&self) -> io::Result<Vec<File>> {
         self.hold_locks_around(|| {})

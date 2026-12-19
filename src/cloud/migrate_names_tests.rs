@@ -242,7 +242,11 @@ impl Fixture {
         while let Some(directory) = pending.pop() {
             for entry in fs::read_dir(directory).unwrap() {
                 let path = entry.unwrap().path();
-                if path.ends_with(MIGRATION) || path.to_string_lossy().ends_with(".hub.lock") {
+                // The migration makes a missing hub or runner lock and leaves it, empty.
+                let name = path.to_string_lossy();
+                let made = name.ends_with(".hub.lock")
+                    || name.ends_with("-cloud-run.lock") && path.metadata().unwrap().len() == 0;
+                if path.ends_with(MIGRATION) || made {
                     continue;
                 }
                 let bytes = if path.is_dir() {
@@ -1344,6 +1348,73 @@ fn recovery_loop_a_migration_holds_every_lock_or_stops() {
     reset();
     fixture.go(false).unwrap();
     fixture.assert_current();
+
+    // The backup comes before the journal that refuses other commands. A runner and a
+    // lifecycle command must find their locks held, also where no file or directory existed.
+    let names = [
+        "pigeonmq-cloud-run.lock",
+        ".pigeonmq-lifecycle/lifecycle.lock",
+    ];
+    // As those commands do: make what is missing, then try the lock without waiting.
+    let taken = |home: &Path| {
+        names.map(|name| {
+            let path = home.join(name);
+            if !path.parent().unwrap().exists() {
+                mkdir(path.parent().unwrap());
+            }
+            if !path.exists() {
+                private(&path, b"");
+            }
+            try_lock(&path).unwrap().is_some()
+        })
+    };
+    for keep_directory in [true, false] {
+        let fixture = Fixture::new();
+        let directory = fixture.home.join(".pigeonmq-lifecycle");
+        if keep_directory {
+            fs::remove_file(directory.join("lifecycle.lock")).unwrap();
+        } else {
+            fs::remove_dir_all(&directory).unwrap();
+        }
+        let sibling = tempfile::tempdir().unwrap();
+        fs::set_permissions(sibling.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let seen = RefCell::new(Vec::new());
+        let during_backup = |stop: bool| {
+            fixture.go_with(false, true, &|| {
+                if fixture.home.join(MIGRATION).join("journal.json").exists() {
+                    return Ok(());
+                }
+                seen.borrow_mut()
+                    .push((taken(&fixture.home), taken(sibling.path())));
+                if stop {
+                    Err(fail("synthetic crash"))
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        for _ in 0..2 {
+            let error = during_backup(true).unwrap_err();
+            assert_eq!(error.to_string(), "synthetic crash");
+            assert!(old_names::journal(&fixture.home).unwrap().is_none());
+        }
+        during_backup(false).unwrap();
+        assert_eq!(
+            *seen.borrow(),
+            [([false; 2], [true; 2]); 3],
+            "directory kept: {keep_directory}"
+        );
+        fixture.assert_current();
+        for name in names {
+            assert!(!fixture.home.join(name).exists(), "{name}");
+        }
+        fixture.go(true).unwrap();
+        for name in names {
+            assert!(fixture.home.join(name).exists(), "{name}");
+        }
+        assert!(!fixture.home.join("999k-cloud-run.lock").exists());
+        assert!(!fixture.home.join(".999k-lifecycle").exists());
+    }
 }
 
 #[test]

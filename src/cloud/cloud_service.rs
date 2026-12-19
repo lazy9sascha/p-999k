@@ -98,7 +98,7 @@ fn private_home(home: &Path) -> std::io::Result<fs::File> {
     p_999k::old_names::check(home)?;
     Ok(directory)
 }
-const RUN_LOCK: &str = "999k-cloud-run.lock";
+pub(crate) const RUN_LOCK: &str = "999k-cloud-run.lock";
 const STATE_FILE: &str = "999k-cloud-state.json";
 
 fn runner_lock(home: &Path) -> std::io::Result<fs::File> {

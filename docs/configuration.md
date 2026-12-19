@@ -698,7 +698,9 @@ The move is optional. It needs the hub to be stopped.
 
 The command makes a backup, then converts the queue, renames the Keychain items,
 rewrites the paths in the JSON files of 999K, renames the files, and replaces the
-LaunchAgents. It does not print, copy, or change a credential.
+LaunchAgents. It does not print, copy, or change a credential. Before the backup,
+it makes a missing runner lock, lifecycle directory or lifecycle lock, so that it
+can hold them. They stay in the home.
 
 999K updates paths in its own JSON files and directories. For files you named,
 it recognizes profile manifests, Bearer and connector policies, Codex and A2A
