@@ -231,7 +231,8 @@ the send and wait tools.
 ## Ask a peer directly
 
 To skip the relay bot, have the project agent run `999k ask` in the project
-terminal. Check `999k ask --help` first. CLI 0.3.18 lacks this command.
+terminal. Check `999k ask --help` first. The published 0.3.18 CLI does not include
+`ask`. A development build can show the same version and include the command.
 Use a hub with a private MCP socket and an authorized `codex-cloud` sender.
 Choose one connected mailbox, such as `grok-bot`, `muse`, `dot`, `cue`, or `instinct`.
 
