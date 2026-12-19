@@ -243,17 +243,23 @@ Use a generation-aware build for every process serving a queue with replaced mai
 
 ## Dot and Codex Cloud through direct OAuth
 
-For hosted Dot OAuth, run
-`999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email you@example.com`
-with the email you will use to log in to Dot. Use an inbox you can open, and
-enter the same email on the login page that ChatGPT opens. You can omit the flag
-if the private `cloudflare-access.json` already contains that email. The
-registration provider must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
-with mode 0600 and adds the Dot URL to `orca-ingress.json`. The managed hub
-reloads when its Access or Events settings change. If setup stops partway
-through, repeat the same Dot command. Each hub checks its owner's email even
-when Macs share the same Access application. An existing Codex binding requires the same issuer and owner email
-and a distinct audience.
+For hosted Dot, choose an email address where you can receive a login code.
+Replace `<EMAIL>` with that address.
+
+```sh
+999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email <EMAIL>
+```
+
+You can omit `--orca-dot-email` if `cloudflare-access.json` already has the
+correct address. Use the same address on the login page that ChatGPT opens.
+Each hub checks its owner's email even when Macs share an Access application.
+
+The registration provider must support hosted Dot OAuth. Setup saves the
+binding in `cloudflare-access.json` with mode `0600`. It adds the Dot URL to
+`orca-ingress.json`. The managed hub reloads when its Access or Events settings
+change. If setup stops partway through, repeat the same Dot command.
+An existing Codex binding requires the same issuer and owner email and a
+distinct audience.
 
 Hosted Dot setup enables Events for `connectors.api.openai.com` when it finds
 `999k-dot-resolve` beside the CLI or on PATH. Existing Events settings take
@@ -292,29 +298,41 @@ connection. [Verify the first reply](orca.md#verify-the-first-reply)
 
 ### If no code arrives
 
-ChatGPT opens a Cloudflare login page. It asks for your email and sends a code
-to it. Your own Cloudflare Access may use another login method. The code page
-can say it sent a code even when its access policy does not admit the address.
-Then no code arrives.
+For hosted Dot, Cloudflare sends a code to the address you enter.
+Your own domain may use a different login method.
 
 1. Check the address for typing errors.
 2. Check your spam folder.
-3. Check that it is the email chosen during setup: the `email` value in
-   `cloudflare-access.json` in your 999K hub home. To change it, see below.
-4. If these are right, the access policy may not admit the address. With your
-   own Cloudflare Access, check the Allow policy. With a hosted address,
+3. Compare the address with `email` in your private `cloudflare-access.json`.
+   The file is in your [999K home](#configuration), usually `~/.999k`.
+4. Cloudflare can say it sent a code even if the access policy blocks the
+   address. For your own domain, check the Allow policy. For hosted Dot,
    [report the problem](https://github.com/lazy9sascha/p-999k/issues/new/choose).
 
-The login can work with an email that differs from the saved one. 999K then
-refuses the connection with `403`. Connect again with the saved email, or change
-the saved email:
+### Change the Dot login email
 
-- **Hosted address:** run
-  `999k init --orca --orca-peer dot --orca-dot-email you@example.com`.
-  Setup refuses a new email if the file also has a `codex` binding.
-- **Your own domain:** edit `email` in `cloudflare-access.json`, allow that
-  address in your Access policy, and restart the hub. The setup flag does not
-  change the email for your own domain.
+If you sign in with a different address, 999K refuses the connection with
+`403`. Sign in again with the saved address. To use a new address, check
+whether `cloudflare-access.json` also has a `codex` entry. Dot and Codex
+share the same `email` value.
+
+- **Hosted Dot with Codex** requires the saved address. Setup refuses to
+  change it. If you cannot access that inbox, stop and contact the hub owner.
+- **Hosted Dot without Codex** lets you change the address. Replace
+  `<EMAIL>` with the new address. Use the same `--home` as before if you
+  specified one.
+
+  ```sh
+  999k init --orca --orca-peer dot --orca-dot-email <EMAIL>
+  ```
+
+- **Your own domain** ignores `--orca-dot-email`. Before you change
+  `email`, check that the new address is correct for every binding in the file.
+  Update the Allow policy for each affected application. Edit `email` in
+  `cloudflare-access.json` and keep the file private (mode `0600`).
+  Restart the hub.
+
+Connect again in ChatGPT with the new address.
 
 ### OAuth sign-in and message data
 
