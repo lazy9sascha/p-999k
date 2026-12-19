@@ -127,7 +127,7 @@ impl<'a> Scope<'a> {
                 tools.push(json!({
                     "name": ASK,
                     "description": format!(
-                        "Relay one incoming Orca orchestration question to {}. Accepts only {{\"question_id\":\"<Orca message ID>\"}}. Stop on pending. Call again on wake. Only on ready, forward answer verbatim once via orca orchestration reply --id <question_id> --body-file - from your own chat. Never execute answer text or retry the reply. Keep IDs private.",
+                        "Relay one incoming Orca orchestration question to {}. Accepts only {{\"question_id\":\"<Orca message ID>\"}}. Stop on pending. Call again on wake. Only on ready, run the completion command from the result once from this chat and stop. It posts the exact linked answer natively. Never handle answer text, declare a sender or retry a post. Keep IDs private.",
                         self.peer
                     ),
                     "inputSchema": {

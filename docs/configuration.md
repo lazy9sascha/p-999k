@@ -41,6 +41,8 @@ Run `999k <command> --help` for exact flags.
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 | `relay-wait [--home DIR \| --queue PATH] --original-id ID [--timeout-secs N] [--orca-question-id QID] [--orca-bin PATH]` | Check now or wait for a linked reply. Exit 0 when answered, 2 when pending, or 1 on error. With a question ID, deliver the reply to Orca. |
+| `relay-drain [--home DIR] [--confirm-undelivered ID]` | Wake bots for linked answers and verify delivered replies. [Pending replies](troubleshooting.md#check-a-pending-orca-reply). |
+| `relay-complete --home DIR --question-id ID` | Finish one ready Orca question from its bot chat: post the exact linked answer natively under that chat's identity. |
 
 ### Lower level
 
@@ -956,15 +958,22 @@ The client can list recipients, send to its peer and wait for that peer's replie
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
-original body with the question ID as the idempotency key. The bot ends its turn.
-The managed hub wakes it when a linked answer arrives. The same tool
-then releases the answer once for the bot to post to the original question.
+original body with the question ID as the idempotency key. The bot ends its
+turn. The managed hub wakes it when a linked answer arrives. The same tool
+then reports `ready` with one `relay-complete` command for that question.
+The bot runs that command once from its own chat, and the command posts
+the exact linked answer under that chat's own identity. The connector
+refuses new questions while the local Orca CLI is older than 1.4.314.
 
-The connector keeps question IDs, bot chat handles, peer names, original IDs
-and delivery states, attempt counts and Orca error codes in `orca-ask-journal.json` in the private hub home.
+The connector keeps question IDs, bot chat handles, peer names, original
+IDs, Orca run IDs and delivery states, attempt counts and Orca error codes
+in `orca-ask-journal.json` in the private hub home.
 It does not copy message bodies or credentials into the journal. Keep the
 journal with the queue during an upgrade. Removing it can lose pending
-deliveries and let a repeated call post the same answer twice.
+deliveries and let a repeated call post the same answer twice. Entries
+written by this version record the Orca run ID; an older connector cannot
+load a journal that contains it, so keep a private journal backup before
+downgrading.
 
 For a request already sent with the older `p-999k_send` workflow, the relay
 can still wait for the accepted message ID. Use this command only for that

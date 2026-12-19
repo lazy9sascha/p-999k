@@ -1,7 +1,8 @@
 //! Durable relay records for incoming Orca questions on a scoped connector.
 //!
 //! The sweep wakes the original bot without carrying mailbox data. Only a
-//! scoped ask can claim an answer, once. The bot replies under its own identity.
+//! native `relay-complete` run from the genuine bot chat can claim an
+//! answer, once, and it posts under that chat's own identity.
 use crate::{cloud_setup, orca_mail, orca_onboard, stdio_mcp};
 use p_999k::{
     MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file,
@@ -10,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    env,
+    ffi::OsStr,
     fs::{File, OpenOptions},
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
@@ -58,7 +61,8 @@ enum Phase {
     /// Write ahead of agent send. A crash here requires review.
     Waking,
     WakeAccepted,
-    /// The one tool response carrying the answer may have left the process.
+    /// A native completion command claimed the answer and started one post
+    /// attempt. Delivery is unconfirmed until the sweep proves the row.
     Claimed,
     /// An answer reply may or may not have reached Orca. Never repost blindly.
     AnswerPosting,
@@ -76,6 +80,11 @@ struct Entry {
     original_id: Option<String>,
     phase: Phase,
     updated_at: i64,
+    /// The Orca run that owns the question, observed with the question. It
+    /// lets verification skip the bot inbox. Entries from older connectors
+    /// have none and re-locate the question instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_id: Option<String>,
     #[serde(default)]
     attempts: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,11 +226,50 @@ fn mutate_phase(home: &Path, question_id: &str, phase: Phase) -> io::Result<()> 
     })
 }
 
+/// Move an entry to review with a fixed, redacted code in one write.
+fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()> {
+    mutate_journal(home, |journal| {
+        let entry = journal
+            .requests
+            .get_mut(question_id)
+            .ok_or_else(|| fail("missing_journal_entry"))?;
+        entry.phase = Phase::AnswerUncertain;
+        entry.error = Some(code.to_owned());
+        entry.updated_at = now();
+        Ok(())
+    })
+}
+
 fn check_body(body: &str) -> io::Result<()> {
     if body.len() > MAX_ORDINARY_REQUEST_BYTES || !common_ordinary_body_is_valid(body) {
         return Err(fail("invalid_question_body"));
     }
     Ok(())
+}
+
+/// Bot guidance for the native completion. The argv carries the actual
+/// binary and home, so a custom hub home needs no extra steps.
+fn completion(home: &Path, question_id: &str) -> Value {
+    let mut guidance = json!({
+        "instruction": "Run argv once from this chat, then stop. It posts the exact linked answer under this chat's own identity. Never retry it or post the answer yourself."
+    });
+    if let (Some(home), Some(executable)) = (
+        home.to_str(),
+        std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::to_str),
+    ) {
+        guidance["argv"] = json!([
+            executable,
+            "relay-complete",
+            "--home",
+            home,
+            "--question-id",
+            question_id
+        ]);
+    }
+    guidance
 }
 
 fn ask_with(
@@ -252,11 +300,15 @@ fn ask_with(
     {
         let state = match entry.phase {
             Phase::WakeAccepted => {
-                let answer =
-                    poll(peer, original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
-                // Never expose a second copy after a lost tool result.
-                mutate_phase(home, question_id, Phase::Claimed)?;
-                return Ok(json!({"state":"ready","answer":answer}));
+                poll(peer, original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+                // The answer stays in the queue. A native command completes
+                // it from this chat, so the raw text never crosses a model
+                // or a shell, and the claim is not taken here.
+                return Ok(json!({
+                    "state":"ready",
+                    "original_id": entry.original_id,
+                    "complete": completion(home, question_id),
+                }));
             }
             Phase::Answered => "answered",
             Phase::Waking | Phase::Claimed | Phase::AnswerUncertain | Phase::AnswerPosting => {
@@ -289,6 +341,7 @@ fn ask_with(
                     original_id: None,
                     phase: Phase::Intent,
                     updated_at: now(),
+                    run_id: Some(question.run_id.clone()),
                     attempts: 0,
                     error: None,
                 },
@@ -358,7 +411,7 @@ fn sweep_with_ready(
     poll: impl Fn(&str, &str) -> io::Result<Option<String>>,
     wake: impl Fn(&str, &str) -> io::Result<()>,
     destination_ready: impl Fn(&str, &str) -> io::Result<bool>,
-    delivered: impl Fn(&str, &str, &str) -> io::Result<bool>,
+    delivered: impl Fn(&str, &str, Option<&str>, &str, &str) -> io::Result<orca_mail::Delivery>,
 ) -> io::Result<Value> {
     let path = journal_path(home);
     let mut confirmed = 0;
@@ -394,23 +447,49 @@ fn sweep_with_ready(
                 continue;
             }
             Phase::Claimed => {
-                if let Some(original) = &entry.original_id
-                    && let Ok(Some(body)) = poll(&entry.peer, original)
-                    && match delivered(&entry.handle, &id, &body) {
-                        Ok(found) => found,
-                        Err(error) => {
-                            record_error(home, &id, &entry, &error)?;
-                            false
+                // A completion command claimed the answer. Only the run
+                // inbox decides the outcome; a duplicate always goes to review.
+                let answer = entry
+                    .original_id
+                    .as_deref()
+                    .and_then(|original| poll(&entry.peer, original).ok().flatten());
+                let verified = answer.as_deref().map(|body| {
+                    delivered(
+                        &entry.peer,
+                        &entry.handle,
+                        entry.run_id.as_deref(),
+                        &id,
+                        body,
+                    )
+                });
+                match verified {
+                    Some(Ok(orca_mail::Delivery::Confirmed)) => {
+                        mutate_phase(home, &id, Phase::Answered)?;
+                        confirmed += 1;
+                    }
+                    Some(Ok(orca_mail::Delivery::Duplicate)) => {
+                        review_with_code(home, &id, "orca_duplicate_reply")?;
+                        uncertain += 1;
+                    }
+                    Some(Ok(orca_mail::Delivery::Pending)) => {
+                        if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
+                            mutate_phase(home, &id, Phase::AnswerUncertain)?;
                         }
+                        uncertain += 1;
                     }
-                {
-                    mutate_phase(home, &id, Phase::Answered)?;
-                    confirmed += 1;
-                } else {
-                    if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
-                        mutate_phase(home, &id, Phase::AnswerUncertain)?;
+                    Some(Err(error)) => {
+                        record_error(home, &id, &entry, &error)?;
+                        if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
+                            mutate_phase(home, &id, Phase::AnswerUncertain)?;
+                        }
+                        uncertain += 1;
                     }
-                    uncertain += 1;
+                    None => {
+                        if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
+                            mutate_phase(home, &id, Phase::AnswerUncertain)?;
+                        }
+                        uncertain += 1;
+                    }
                 }
                 continue;
             }
@@ -555,6 +634,9 @@ pub(crate) fn ask(
     question_id: &str,
 ) -> io::Result<Value> {
     let home = cloud_setup::require_home(home)?;
+    // Refuse work the late-answer flow cannot finish: fail closed before
+    // the question is queued.
+    orca_mail::cli_supported()?;
     ask_with(
         &home,
         peer,
@@ -609,6 +691,80 @@ pub(crate) fn drain(home: Option<PathBuf>, confirm_id: Option<&str>) -> io::Resu
     }
 }
 
+/// Orca identifies a chat only by the session ID its own environment sends.
+/// Only that chat ID authorizes a claim. A terminal handle is not a chat
+/// identity: it never excuses a missing or mismatched chat ID.
+fn agent_session_is(handle: &str, agent_session: Option<&OsStr>) -> bool {
+    let Some(chat) = handle.strip_prefix("orca_session_id:") else {
+        return false;
+    };
+    agent_session.is_some_and(|value| value == OsStr::new(chat) || value == OsStr::new(handle))
+}
+
+fn complete_with(
+    home: &Path,
+    question_id: &str,
+    agent_session: Option<&OsStr>,
+    poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+    reply: impl FnOnce(&str, &str) -> io::Result<()>,
+) -> io::Result<Value> {
+    let home = cloud_setup::require_home(home)?;
+    if !valid_question_id(question_id) {
+        return Err(fail("invalid_question_id"));
+    }
+    let _guard = question_lock(&home, question_id, true)?;
+    let journal = load(&journal_path(&home))?;
+    let Some(entry) = journal.requests.get(question_id) else {
+        return Err(fail("missing_journal_entry"));
+    };
+    if !crate::orca_onboard::ask_relay_enabled(SENDER, &entry.peer) {
+        return Err(fail("relay_answer_out_of_scope"));
+    }
+    // Only the genuine bot chat may claim its own question.
+    if !agent_session_is(&entry.handle, agent_session) {
+        return Err(fail("relay_session_mismatch"));
+    }
+    if entry.phase != Phase::WakeAccepted {
+        return Err(fail("relay_answer_not_ready"));
+    }
+    let original = entry
+        .original_id
+        .clone()
+        .ok_or_else(|| fail("relay_original_missing"))?;
+    let peer = entry.peer.clone();
+    // Read-only: safe to repeat while nothing has been claimed.
+    let answer = poll(&peer, &original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+    // One write-ahead claim under the lock, before the post attempt. A
+    // crash from here on can never silently post a second answer.
+    mutate_phase(&home, question_id, Phase::Claimed)?;
+    match reply(question_id, &answer) {
+        // The sweep proves the delivered row before the journal answers.
+        Ok(()) => Ok(json!({"state":"posted"})),
+        Err(error) => {
+            let code = orca_mail::safe_code(&error.to_string()).to_owned();
+            eprintln!("999K Orca reply failed ({code}). Requires review before rearm.");
+            review_with_code(&home, question_id, &code)?;
+            Err(io::Error::new(error.kind(), code))
+        }
+    }
+}
+
+/// CLI entry: `999k relay-complete --home DIR --question-id ID`.
+///
+/// Called from the bot's own chat after `p-999k_ask` reported ready. It
+/// posts the exact linked answer natively under that chat's identity.
+pub(crate) fn complete(home: Option<PathBuf>, question_id: &str) -> io::Result<Value> {
+    let home = cloud_setup::resolve_home(home);
+    orca_mail::cli_supported()?;
+    complete_with(
+        &home,
+        question_id,
+        env::var_os("ORCA_AGENT_SESSION_ID").as_deref(),
+        |peer, original| poll_scoped(&home, peer, original),
+        orca_mail::reply,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,9 +775,11 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use std::thread;
+    use std::time::Duration;
 
     const ID: &str = "msg_0123456789ab";
     const HANDLE: &str = "orca_session_id:fakechat";
+    const RUN: &str = "run_fixture";
 
     fn home() -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -635,6 +793,7 @@ mod tests {
         Ok(orca_mail::Question {
             handle: HANDLE.to_owned(),
             body: "Question text".to_owned(),
+            run_id: RUN.to_owned(),
         })
     }
 
@@ -649,6 +808,7 @@ mod tests {
             original_id: (phase != Phase::Intent).then(|| original.to_owned()),
             phase,
             updated_at: 0,
+            run_id: (phase != Phase::Intent).then(|| RUN.to_owned()),
             attempts: 0,
             error: None,
         }
@@ -789,6 +949,7 @@ mod tests {
             Ok(orca_mail::Question {
                 handle: HANDLE.to_owned(),
                 body: big,
+                run_id: RUN.to_owned(),
             })
         };
         let error = ask_with(
@@ -866,6 +1027,7 @@ mod tests {
                     original_id: Some(format!("original-{index}")),
                     phase: Phase::Answered,
                     updated_at: 0,
+                    run_id: Some(RUN.to_owned()),
                     attempts: 0,
                     error: None,
                 },
@@ -897,6 +1059,7 @@ mod tests {
                         Ok(orca_mail::Question {
                             handle: HANDLE.to_owned(),
                             body: "Question text".to_owned(),
+                            run_id: RUN.to_owned(),
                         })
                     },
                     |_, _| {
@@ -937,7 +1100,7 @@ mod tests {
                         Ok(())
                     },
                     |_, _| Ok(true),
-                    |_, _, _| panic!(),
+                    |_, _, _, _, _| panic!(),
                 )
                 .unwrap()
             }));
@@ -988,7 +1151,7 @@ mod tests {
                         Err(fail("orca_unknown_outcome"))
                     },
                     |_, _| Ok(true),
-                    |_, _, _| Ok(false),
+                    |_, _, _, _, _| Ok(orca_mail::Delivery::Pending),
                 )
                 .unwrap();
                 assert_eq!(result["delivered"], 0);
@@ -1015,7 +1178,7 @@ mod tests {
                 |_, _| Ok(Some("body".into())),
                 |_, _| panic!(),
                 |_, _| Ok(false),
-                |_, _, _| panic!(),
+                |_, _, _, _, _| panic!(),
             )
             .unwrap()
         };
@@ -1036,10 +1199,306 @@ mod tests {
             |_, _| Err(fail("offline")),
             |_, _| panic!(),
             |_, _| panic!(),
-            |_, _, _| panic!(),
+            |_, _, _, _, _| panic!(),
         )
         .unwrap();
         assert_eq!(result["pending"], 1);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
+    }
+
+    #[test]
+    fn ready_ask_returns_the_native_completion_and_never_the_answer() {
+        let (guard, path) = home();
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        let receipt = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            fetch_ok,
+            |_, _| panic!("a ready ask must not resend"),
+            |_, original| {
+                assert_eq!(original, "original-1");
+                Ok(Some("the linked answer".to_owned()))
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt["state"], "ready");
+        assert!(receipt.get("answer").is_none(), "ready exposed the answer");
+        assert_eq!(receipt["original_id"], "original-1");
+        let argv = receipt["complete"]["argv"].as_array().unwrap();
+        assert_eq!(argv[1], "relay-complete");
+        assert_eq!(argv[5], ID);
+        assert!(
+            argv[3]
+                .as_str()
+                .is_some_and(|home| Path::new(home).is_dir())
+        );
+        // The claim belongs to the completion command, never the ask.
+        assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+        // A vanished answer keeps the entry retryable instead of ready.
+        let error = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            fetch_ok,
+            |_, _| panic!("a ready ask must not resend"),
+            |_, _| Ok(None),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "linked_answer_unavailable");
+        assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+        drop(guard);
+    }
+
+    fn complete(
+        path: &Path,
+        session: Option<&str>,
+        poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+        reply: impl FnOnce(&str, &str) -> io::Result<()>,
+    ) -> io::Result<Value> {
+        complete_with(path, ID, session.map(OsStr::new), poll, reply)
+    }
+
+    #[test]
+    fn complete_claims_under_lock_posts_once_and_fails_closed_afterwards() {
+        let (guard, path) = home();
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        let receipt = complete(
+            &path,
+            Some("fakechat"),
+            |_, original| {
+                assert_eq!(original, "original-1");
+                Ok(Some("the linked answer".to_owned()))
+            },
+            |id, body| {
+                // The write-ahead claim is durable before the post attempt.
+                assert_eq!(phase_of(&path, id), Phase::Claimed);
+                assert_eq!((id, body), (ID, "the linked answer"));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt, json!({"state":"posted"}));
+        assert_eq!(phase_of(&path, ID), Phase::Claimed);
+
+        // A second invocation, even from the genuine chat, never posts again.
+        let error = complete(
+            &path,
+            Some("fakechat"),
+            |_, _| panic!("a claimed answer must not be repolled"),
+            |_, _| panic!("a claimed answer must not be reposted"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay_answer_not_ready");
+        assert_eq!(phase_of(&path, ID), Phase::Claimed);
+        drop(guard);
+    }
+
+    #[test]
+    fn complete_fails_closed_on_identity_scope_phase_and_missing_work() {
+        let (guard, path) = home();
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        for session in [Some("otherchat"), None] {
+            let error = complete(
+                &path,
+                session,
+                |_, _| panic!("a wrong identity must not poll"),
+                |_, _| panic!("a wrong identity must not post"),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "relay_session_mismatch");
+            assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+        }
+        // The full handle spelling identifies the same chat.
+        complete(
+            &path,
+            Some(HANDLE),
+            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(phase_of(&path, ID), Phase::Claimed);
+
+        // A claimed entry, a missing entry, an invalid ID and another scope
+        // never post.
+        let error = complete(
+            &path,
+            Some("fakechat"),
+            |_, _| panic!("a claimed answer must not be repolled"),
+            |_, _| panic!("a claimed answer must not be reposted"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay_answer_not_ready");
+        let error = complete_with(
+            &path,
+            "msg_missingentry1",
+            Some(OsStr::new("fakechat")),
+            |_, _| panic!("an unknown question must not poll"),
+            |_, _| panic!("an unknown question must not post"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "missing_journal_entry");
+        let error = complete_with(
+            &path,
+            "not-an-orca-id",
+            Some(OsStr::new("fakechat")),
+            |_, _| panic!(),
+            |_, _| panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "invalid_question_id");
+        let other = "msg_otherscope01";
+        seed(
+            &path,
+            other,
+            Entry {
+                peer: crate::a2a_receiver::MAILBOX.to_owned(),
+                ..entry(Phase::WakeAccepted, "original-2")
+            },
+        );
+        let error = complete_with(
+            &path,
+            other,
+            Some(OsStr::new("fakechat")),
+            |_, _| panic!("an out-of-scope peer must not poll"),
+            |_, _| panic!("an out-of-scope peer must not post"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay_answer_out_of_scope");
+
+        // Wrong phases never post, whatever the caller claims to be.
+        for phase in [
+            Phase::Queued,
+            Phase::Waking,
+            Phase::Answered,
+            Phase::AnswerUncertain,
+        ] {
+            seed(&path, other, entry(phase, "original-2"));
+            let error = complete_with(
+                &path,
+                other,
+                Some(OsStr::new("fakechat")),
+                |_, _| panic!("a not-ready question must not poll"),
+                |_, _| panic!("a not-ready question must not post"),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "relay_answer_not_ready");
+        }
+
+        // A vanished answer stays retryable, and no claim is taken.
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-3"));
+        let error = complete(
+            &path,
+            Some("fakechat"),
+            |_, _| Ok(None),
+            |_, _| panic!("no answer means no post"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "linked_answer_unavailable");
+        assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+        drop(guard);
+    }
+
+    #[test]
+    fn a_failed_reply_goes_to_review_and_never_replays() {
+        let (guard, path) = home();
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        let error = complete(
+            &path,
+            Some("fakechat"),
+            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| Err(io::Error::other("orca_reply_refused")),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "orca_reply_refused");
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        let journal = load(&journal_path(&path)).unwrap();
+        assert_eq!(
+            journal.requests[ID].error.as_deref(),
+            Some("orca_reply_refused")
+        );
+        // No retry without the owner's rearm.
+        let error = complete(
+            &path,
+            Some("fakechat"),
+            |_, _| panic!("review must not poll again"),
+            |_, _| panic!("review must not post again"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay_answer_not_ready");
+        drop(guard);
+    }
+
+    #[test]
+    fn concurrent_completions_post_once() {
+        let (guard, path) = home();
+        let mut record = entry(Phase::WakeAccepted, "original-1");
+        record.updated_at = now();
+        seed(&path, ID, record);
+        let barrier = Arc::new(Barrier::new(2));
+        let posts = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            let posts = posts.clone();
+            threads.push(thread::spawn(move || {
+                barrier.wait();
+                complete_with(
+                    &path,
+                    ID,
+                    Some(OsStr::new("fakechat")),
+                    |_, _| Ok(Some("the linked answer".to_owned())),
+                    |_, _| {
+                        posts.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(50));
+                        Ok(())
+                    },
+                )
+            }));
+        }
+        let mut succeeded = 0;
+        for thread in threads {
+            if thread.join().unwrap().is_ok() {
+                succeeded += 1;
+            }
+        }
+        assert_eq!(succeeded, 1);
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+        assert_eq!(phase_of(&path, ID), Phase::Claimed);
+        drop(guard);
+    }
+
+    #[test]
+    fn sweep_sends_duplicate_statuses_to_review() {
+        let (guard, path) = home();
+        seed(&path, ID, entry(Phase::Claimed, "original-1"));
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_thread = seen.clone();
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| panic!("a claimed entry must not wake"),
+            |_, _| panic!("a claimed entry needs no destination"),
+            move |peer, handle, run, id, body| {
+                seen_thread.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(
+                    (peer, handle, run.unwrap_or("none"), id, body),
+                    ("grok-bot", HANDLE, RUN, ID, "the linked answer")
+                );
+                Ok(orca_mail::Delivery::Duplicate)
+            },
+        )
+        .unwrap();
+        assert_eq!(result["delivered"], 0);
+        assert_eq!(result["uncertain"], 1);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        let journal = load(&journal_path(&path)).unwrap();
+        assert_eq!(
+            journal.requests[ID].error.as_deref(),
+            Some("orca_duplicate_reply")
+        );
+        drop(guard);
     }
 }

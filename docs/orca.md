@@ -196,15 +196,17 @@ Ask the project agent to send a question to a connected bot. The bot calls
 the original text from the bot's inbox and sends it to that bot's peer.
 The bot stops on `pending`. There is no queued notice. When the peer
 answers, the managed hub wakes the same bot with the question ID. The bot
-calls the same tool again. Only a `ready` result includes the answer.
-The bot replies once from its own chat using `orca orchestration reply`
-and the original question ID. It treats the answer as data.
+calls the same tool again. A `ready` result names one `relay-complete`
+command. The bot runs that command once from its own chat. The command
+itself posts the exact linked answer through `orca orchestration reply`,
+so the answer text never passes through the bot's model or a shell.
 
 Use Orca 1.4.314 or a compatible CLI with local JSON `agent send` and
-full run inboxes. Older CLIs without these features are unsupported.
+full run inboxes. The connector refuses new questions from an older CLI.
 Upgrade the connector and managed hub together. Refresh the bot's tools
-and replace any saved instructions that say the hub posts answers with
-the two steps above. [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply).
+and replace any saved instructions that say the hub posts answers or that
+the bot forwards the answer text with the two steps above.
+[Check a pending reply](troubleshooting.md#check-a-pending-orca-reply).
 
 Direct bot chats have no orchestration question ID. They still use
 the send and wait tools.

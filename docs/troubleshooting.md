@@ -148,18 +148,24 @@ following command on the hub Mac. Use the same home as the connector.
 Check the JSON counts from the sweep.
 
 - `pending` includes requests waiting for the peer, an open bot chat or
-  a bot that accepted a wake but has yet to claim its answer.
+  a bot that accepted a wake but has yet to run its completion command.
 - `awaiting_retry` means the send receipt is missing. Retry `p-999k_ask`
   with the same question ID on the same bot.
-- `uncertain` includes interrupted wakes and claimed answers without proof.
-- `delivered` counts new exact matches in the original Orca run inbox.
+- `uncertain` includes interrupted wakes, claimed answers without proof
+  and duplicate replies.
+- `delivered` counts new single exact matches in the original Orca run inbox.
 
-Check `999k doctor` under `orca_relay.errors` for wake errors. Upgrade
-Orca if `agent send` lacks JSON support. A refusal that explicitly says
-nothing changed gets up to three attempts. An unknown result goes to
-review immediately. A wake or claim without confirmation goes to review
-after ten minutes. The inbox check needs the original question and reply
-within the latest 1024 messages of their respective inboxes.
+Check `999k doctor` under `orca_relay.errors` for wake and reply errors,
+and its `warnings` for a `relay` entry whenever something needs review.
+Upgrade Orca if `agent send` lacks JSON support. The connector also
+refuses new questions from an Orca CLI older than 1.4.314. A refusal that
+explicitly says nothing changed gets up to three attempts. An unknown
+result goes to review immediately. A wake or claim without confirmation
+goes to review after ten minutes. The inbox check reads the run recorded
+with the question and narrows its statuses through concise previews (type
+and both handles) before fetching full rows, so a busy inbox does not
+block confirmation. It needs the original question and reply within the
+latest 1024 rows of their inboxes.
 
 For an old `answer_uncertain` entry or an interrupted attempt, check the
 original thread and the bot's activity first. Wait for any queued or

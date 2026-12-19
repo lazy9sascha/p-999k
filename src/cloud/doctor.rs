@@ -176,6 +176,20 @@ fn file_warning(peer: &str, filename: &str) -> PeerWarning {
     }
 }
 
+/// The relay diagnostics stay redacted; surface them as a warning so a
+/// stranded answer or a failed wake is visible even while the hub is healthy.
+fn relay_warning(relay: &Value) -> Option<PeerWarning> {
+    let errors = relay["errors"]
+        .as_object()
+        .is_some_and(|codes| !codes.is_empty());
+    let unconfirmed = relay["unconfirmed"].as_u64().unwrap_or(0);
+    (errors || unconfirmed > 0 || relay.get("error").is_some()).then(|| PeerWarning {
+        peer: "relay".to_owned(),
+        state: PeerLiveness::Attention,
+        hint: "The Orca relay has failed calls or unconfirmed answers. Run 999k relay-drain --home <hub-home> and inspect orca_relay in this report.".to_owned(),
+    })
+}
+
 fn load_mailboxes(home: &Path) -> Result<Option<registration::Registrations>, ()> {
     let path = file(home, crate::mailbox_startup::REGISTRATION);
     if !present(&path)? {
@@ -735,6 +749,9 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
+        if let Some(warning) = relay_warning(&result["orca_relay"]) {
+            warnings.push(warning);
+        }
         let ((health, _), fetched_latest) = runtime.block_on(async {
             tokio::join!(report(&home, probe_public), async {
                 if probe_public {
@@ -857,6 +874,22 @@ mod tests {
         ] {
             assert_eq!(connector_health(&mut tunnel, running), healthy);
             assert_eq!(tunnel, json!({"connector":{"state":state}}));
+        }
+    }
+
+    #[test]
+    fn relay_diagnostics_become_a_warning_without_private_detail() {
+        let quiet = json!({"errors":{},"unconfirmed":0});
+        assert!(relay_warning(&quiet).is_none());
+        for report in [
+            json!({"errors":{"orca_duplicate_reply":2},"unconfirmed":0}),
+            json!({"errors":{},"unconfirmed":3}),
+            json!({"error":"journal_unavailable"}),
+        ] {
+            let warning = relay_warning(&report).expect("relay trouble must warn");
+            assert_eq!(warning.peer, "relay");
+            assert_eq!(warning.state, PeerLiveness::Attention);
+            assert!(!warning.hint.contains("msg_"));
         }
     }
 
