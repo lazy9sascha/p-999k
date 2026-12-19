@@ -2,6 +2,21 @@ use super::*;
 use crate::cloud_transport;
 use crate::mailbox_startup::REGISTRATION;
 use std::os::unix::fs::PermissionsExt;
+fn args(home: &Path) -> Args {
+    Args {
+        home: home.to_owned(),
+        binary: home.join("p999k-cloud-fixture"),
+        auth_policy: None,
+        port: 54843,
+        transport: Transport::Managed(Provider::named("tunnl").unwrap()),
+        manifest: None,
+        companions: None,
+        delivery_enabled: Value::Null,
+        health_public_paths: Value::Null,
+        watchdog_interval: diagnostics::WATCH_INTERVAL,
+        operator_health: false,
+    }
+}
 fn fixture(script: &str) -> (tempfile::TempDir, Args) {
     let d = tempfile::tempdir().unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -24,19 +39,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
         .unwrap();
         fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let a = Args {
-        home: d.path().to_owned(),
-        binary: d.path().join("p999k-cloud-fixture"),
-        auth_policy: None,
-        port: 54843,
-        transport: Transport::Managed(Provider::named("tunnl").unwrap()),
-        manifest: None,
-        companions: None,
-        delivery_enabled: Value::Null,
-        health_public_paths: Value::Null,
-        watchdog_interval: diagnostics::WATCH_INTERVAL,
-        operator_health: false,
-    };
+    let a = args(d.path());
     (d, a)
 }
 #[tokio::test]
@@ -1157,4 +1160,116 @@ async fn connected_fixture_records_only_origin_and_detects_host_exit() {
         managed.public_origin
     );
     assert_eq!(value["muse_endpoint"], "https://fixture.tunnl.gg/muse/mcp");
+}
+#[tokio::test]
+async fn recovery_loop_service_refuses_unsafe_tunnel_files_before_ssh() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    const INPUTS: [&str; 2] = ["999k-cloud-tunnel-ed25519", "999k-cloud-tunnel-known_hosts"];
+    for legacy in [false, true] {
+        for (index, input) in INPUTS.into_iter().enumerate() {
+            let (_dir, a) = fixture(
+                "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
+            );
+            let home = a.home.clone();
+            if legacy {
+                for name in [
+                    QUEUE,
+                    catalog::by_adapter(catalog::Adapter::Muse).policy_file,
+                    INPUTS[0],
+                    INPUTS[1],
+                ] {
+                    let old = p_999k::old_names::old_name(name).unwrap();
+                    fs::rename(home.join(name), home.join(old)).unwrap();
+                }
+            }
+            let path = file(&home, input);
+            assert_eq!(path.file_name().unwrap().to_str().unwrap() != input, legacy);
+            let set_mode = |mode| {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            // One input is readable by others. The other one is missing.
+            let aside = path.with_extension("partial");
+            if index == 0 {
+                set_mode(0o640);
+            } else {
+                fs::rename(&path, &aside).unwrap();
+            }
+            let spawned = home.join("tunnel-spawned");
+            // Two refused runs, then one run with the repaired file.
+            for repaired in [false, false, true] {
+                if repaired {
+                    if index == 0 {
+                        set_mode(0o600);
+                    } else {
+                        fs::rename(&aside, &path).unwrap();
+                    }
+                }
+                let calls = Arc::new(AtomicUsize::new(0));
+                let count = calls.clone();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let task = tokio::spawn(run_with(
+                    args(&home),
+                    move |a, _| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let mut command = Command::new("/bin/sh");
+                        command.args([
+                            "-c",
+                            ": > \"$1/tunnel-spawned\"; printf '%s\\n' '{\"event\":\"tunnel\",\"stable\":true,\"url\":\"https://fixture.tunnl.gg\"}'; exec /bin/sleep 30",
+                            "fixture-tunnel",
+                        ]);
+                        command.arg(&a.home);
+                        command
+                    },
+                    async {
+                        let _ = stopped.await;
+                    },
+                ));
+                let wanted = if repaired { "connected" } else { "failed" };
+                let state = timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Ok(bytes) = fs::read(file(&home, STATE_FILE))
+                            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+                            && (value["tunnel"] == wanted
+                                || (!repaired && calls.load(Ordering::SeqCst) > 0))
+                        {
+                            break value;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                let pid = state["host_pid"].as_u64().unwrap() as i32;
+                if !repaired {
+                    // Outlast several supervisor ticks: no later attempt may follow.
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    assert_eq!(calls.load(Ordering::SeqCst), 0, "{input} {legacy}");
+                    assert!(!spawned.exists());
+                    assert_eq!(state["reason"], "unsafe_private_path");
+                    assert!(state["tunnel_pid"].is_null());
+                    assert!(state["public_origin"].is_null());
+                } else {
+                    assert_eq!(calls.load(Ordering::SeqCst), 1);
+                    assert!(spawned.exists());
+                    assert_eq!(state["public_origin"], "https://fixture.tunnl.gg");
+                }
+                assert_eq!(state["local_hub"], "running");
+                assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+                stop.send(()).unwrap();
+                assert_eq!(
+                    timeout(Duration::from_secs(5), task)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    0
+                );
+                assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+                // The next run must not read this run's state.
+                fs::remove_file(file(&home, STATE_FILE)).unwrap();
+            }
+        }
+    }
 }

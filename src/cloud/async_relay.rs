@@ -418,6 +418,7 @@ fn sweep_with_ready(
     let mut pending = 0;
     let mut uncertain = 0;
     let mut awaiting = 0;
+    let mut skipped = 0;
     for (id, snapshot) in load(&path)?.requests {
         if snapshot.phase == Phase::Answered {
             continue;
@@ -426,6 +427,8 @@ fn sweep_with_ready(
             return Err(fail("invalid_question_id"));
         }
         let Some(_guard) = question_lock(home, &id, false)? else {
+            // Another process holds this lock. Its outcome is unknown here.
+            skipped += 1;
             continue;
         };
         let Some(entry) = load(&path)?.requests.remove(&id) else {
@@ -562,16 +565,23 @@ fn sweep_with_ready(
             Ok(())
         })?;
     }
-    Ok(summary(confirmed, pending, uncertain, awaiting))
+    Ok(summary(confirmed, pending, uncertain, awaiting, skipped))
 }
 
-fn summary(delivered: usize, pending: usize, uncertain: usize, awaiting: usize) -> Value {
+fn summary(
+    delivered: usize,
+    pending: usize,
+    uncertain: usize,
+    awaiting: usize,
+    skipped: usize,
+) -> Value {
     json!({
         "state": "swept",
         "delivered": delivered,
         "pending": pending,
         "uncertain": uncertain,
         "awaiting_retry": awaiting,
+        "skipped": skipped,
     })
 }
 
@@ -678,7 +688,7 @@ fn confirm_undelivered(home: &Path, id: &str) -> io::Result<Value> {
         entry.phase = Phase::Queued;
         entry.attempts = 0;
         entry.updated_at = now();
-        Ok(summary(0, 1, 0, 0))
+        Ok(summary(0, 1, 0, 0, 0))
     })
 }
 
@@ -1192,7 +1202,7 @@ mod tests {
     #[test]
     fn downtime_leaves_pending_entry_untouched() {
         let (_guard, path) = home();
-        assert_eq!(sweep(&path).unwrap(), summary(0, 0, 0, 0));
+        assert_eq!(sweep(&path).unwrap(), summary(0, 0, 0, 0, 0));
         seed(&path, ID, entry(Phase::Queued, "original"));
         let result = sweep_with_ready(
             &path,
@@ -1467,6 +1477,61 @@ mod tests {
         assert_eq!(posts.load(Ordering::SeqCst), 1);
         assert_eq!(phase_of(&path, ID), Phase::Claimed);
         drop(guard);
+    }
+
+    #[test]
+    fn a_lock_contended_question_is_skipped_until_its_holder_finishes() {
+        let (_guard, path) = home();
+        let neighbor = "msg_neighbor0001";
+        assert_ne!(question_stripe(ID), question_stripe(neighbor));
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        seed(&path, neighbor, entry(Phase::Queued, "original-2"));
+        let wakes = RefCell::new(Vec::new());
+        let sweep = |delivery: fn() -> orca_mail::Delivery| {
+            sweep_with_ready(
+                &path,
+                |_, _| Ok(Some("the linked answer".to_owned())),
+                |_, id| {
+                    wakes.borrow_mut().push(id.to_owned());
+                    Ok(())
+                },
+                |_, _| Ok(true),
+                move |_, _, _, _, _| Ok(delivery()),
+            )
+            .unwrap()
+        };
+        let counts = |delivered: u8, pending: u8, uncertain: u8, skipped: u8| {
+            json!({"state":"swept", "delivered":delivered, "pending":pending,
+                "uncertain":uncertain, "awaiting_retry":0, "skipped":skipped})
+        };
+        let mut posts = 0;
+        complete(
+            &path,
+            Some("fakechat"),
+            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| {
+                posts += 1;
+                // The completion still holds the question lock. Its claim is
+                // not proof of delivery, whatever the inbox would say.
+                for _ in 0..2 {
+                    assert_eq!(sweep(|| orca_mail::Delivery::Confirmed), counts(0, 1, 0, 1));
+                    assert_eq!(phase_of(&path, ID), Phase::Claimed);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        // The released question is checked, and only proof counts it.
+        for _ in 0..2 {
+            assert_eq!(sweep(|| orca_mail::Delivery::Pending), counts(0, 1, 1, 0));
+        }
+        assert_eq!(sweep(|| orca_mail::Delivery::Confirmed), counts(1, 1, 0, 0));
+        assert_eq!(sweep(|| orca_mail::Delivery::Confirmed), counts(0, 1, 0, 0));
+        assert_eq!(phase_of(&path, ID), Phase::Answered);
+        assert_eq!(phase_of(&path, neighbor), Phase::WakeAccepted);
+        assert_eq!(posts, 1);
+        assert_eq!(*wakes.borrow(), [neighbor]);
     }
 
     #[test]
