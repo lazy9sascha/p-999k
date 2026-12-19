@@ -27,6 +27,8 @@ Choose the direct or tunnel procedure in [Dot owner setup](references/owner-setu
 
 Follow [Check the Dot connection](references/check.md). Report discovery,
 message delivery, and automatic wake separately.
+No login code, or refused after login? See [If no code arrives](../../docs/configuration.md#if-no-code-arrives).
+The hub accepts only the email saved in `cloudflare-access.json`. Do not print it.
 
 ## 4. Read and reply
 

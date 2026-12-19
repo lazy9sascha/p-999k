@@ -170,14 +170,32 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 "$HOME/.local/bin/999k" init --orca --orca-peer muse --orca-reserve-address
 ```
 
-For hosted Dot, use the email you sign in to Cloudflare Access with on this Mac.
+For hosted Dot, choose the email you will use to log in to Dot. Use an inbox you can open.
 
 ```sh
 999k init --orca --orca-peer dot --orca-reserve-address
 ```
 
 Setup uses the email saved in the private Access configuration or prompts for it in the terminal. For unattended setup, pass `--orca-dot-email <EMAIL>`. When the terminal reports **OAuth discovery ready**, add the
-protected Dot URL to ChatGPT.
+protected Dot URL to ChatGPT. ChatGPT opens a Cloudflare login page. Enter the
+email you chose during setup, then the code sent to it.
+
+**If no code arrives**, check the address for typing errors and check your spam
+folder. Check that it is the email chosen during setup: the `email` value in
+`cloudflare-access.json` in your 999K home. The page can say it sent a code even
+when its access policy does not admit the address. Then no code arrives. To
+change the saved email, see below.
+
+If the login works but the email differs from the saved one, 999K refuses the
+connection. Connect again with the saved email, or change the saved email. For a
+hosted address, run this command:
+
+```sh
+999k init --orca --orca-peer dot --orca-dot-email you@example.com
+```
+
+For your own domain or a Codex binding, see
+[changing the email](configuration.md#if-no-code-arrives).
 
 For managed Cue and Instinct setup, enter the arrival email when prompted or press Enter for manual pull. For unattended setup, pass `--orca-email-recipient <EMAIL>` if the profile has no saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command.
 

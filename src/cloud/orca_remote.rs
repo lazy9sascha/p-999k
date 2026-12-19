@@ -339,7 +339,7 @@ pub(crate) fn configure_hosted_dot(
     let email = email
         .or(saved_email)
         .filter(|s| valid_dot_email(s))
-        .ok_or("Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner.")?
+        .ok_or("No valid Dot login email. Run the same setup command again with --orca-dot-email <EMAIL>, using an inbox you can open.")?
         .to_owned();
     if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())
         && (settings.get("issuer") != Some(&json!(oauth.issuer))
@@ -461,6 +461,7 @@ fn prepare_dot(
         "Approval gives ChatGPT access to its 999K mailbox. The message queue stays on your Mac.\n",
         "Read the OAuth data notice at https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#oauth-sign-in-and-message-data\n",
         "Add the configured Dot URL in ChatGPT and approve the connection. ",
+        "On the login page, enter the email you chose during Dot setup. ",
         "Verify authenticated tools and a linked reply in the original project."
     )))
 }

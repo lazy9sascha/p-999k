@@ -244,10 +244,11 @@ Use a generation-aware build for every process serving a queue with replaced mai
 ## Dot and Codex Cloud through direct OAuth
 
 For hosted Dot OAuth, run
-`999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email owner@example.com`
-with your own Access sign-in address. You can omit the flag if the private
-`cloudflare-access.json` already contains that email. The registration provider
-must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
+`999k init --orca --orca-peer dot --orca-reserve-address --orca-dot-email you@example.com`
+with the email you will use to log in to Dot. Use an inbox you can open, and
+enter the same email on the login page that ChatGPT opens. You can omit the flag
+if the private `cloudflare-access.json` already contains that email. The
+registration provider must support hosted Dot OAuth. Setup saves the binding in `cloudflare-access.json`
 with mode 0600 and adds the Dot URL to `orca-ingress.json`. The managed hub
 reloads when its Access or Events settings change. If setup stops partway
 through, repeat the same Dot command. Each hub checks its owner's email even
@@ -288,6 +289,32 @@ binding. Run `999k init --orca --orca-peer dot` and wait for
 `OAuth discovery ready`. Add the endpoint as a private MCP app in ChatGPT.
 Review [what OAuth uses](#oauth-sign-in-and-message-data), then approve the
 connection. [Verify the first reply](orca.md#verify-the-first-reply)
+
+### If no code arrives
+
+ChatGPT opens a Cloudflare login page. It asks for your email and sends a code
+to it. Your own Cloudflare Access may use another login method. The code page
+can say it sent a code even when its access policy does not admit the address.
+Then no code arrives.
+
+1. Check the address for typing errors.
+2. Check your spam folder.
+3. Check that it is the email chosen during setup: the `email` value in
+   `cloudflare-access.json` in your 999K hub home. To change it, see below.
+4. If these are right, the access policy may not admit the address. With your
+   own Cloudflare Access, check the Allow policy. With a hosted address,
+   [report the problem](https://github.com/lazy9sascha/p-999k/issues/new/choose).
+
+The login can work with an email that differs from the saved one. 999K then
+refuses the connection with `403`. Connect again with the saved email, or change
+the saved email:
+
+- **Hosted address:** run
+  `999k init --orca --orca-peer dot --orca-dot-email you@example.com`.
+  Setup refuses a new email if the file also has a `codex` binding.
+- **Your own domain:** edit `email` in `cloudflare-access.json`, allow that
+  address in your Access policy, and restart the hub. The setup flag does not
+  change the email for your own domain.
 
 ### OAuth sign-in and message data
 

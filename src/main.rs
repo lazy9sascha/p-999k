@@ -279,7 +279,7 @@ enum Command {
         /// Set up one peer in Orca.
         #[arg(long, requires = "orca", value_parser = clap::builder::PossibleValuesParser::new(orca_onboard::PEERS.map(|(id, _)| id)))]
         orca_peer: Option<String>,
-        /// Cloudflare Access sign-in email for hosted Dot. Defaults to the saved email.
+        /// Email you will use to log in to Dot. Use an inbox you can open. Defaults to the saved email.
         #[arg(long, requires = "orca_peer", value_name = "EMAIL")]
         orca_dot_email: Option<String>,
         /// Request owner-approved hosted setup for exactly this peer.
