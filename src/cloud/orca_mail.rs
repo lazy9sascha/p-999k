@@ -550,6 +550,18 @@ fn preview_status(row: &Value, handle: &str, target: &str) -> bool {
     row["type"] == "status" && row["from"] == handle && row["to"] == target
 }
 
+// The two reads are separate snapshots. An arrival between them shifts the
+// newest-first window and can push an older match past the limit, so the full
+// rows count only when they are exactly the previewed rows, id for id.
+fn same_window(preview: &[Value], full: &[Value]) -> bool {
+    preview.len() == full.len()
+        && preview.iter().zip(full).all(|(before, after)| {
+            before["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && after["id"] == id)
+        })
+}
+
 fn delivered_via(
     cli: &Path,
     peer: &str,
@@ -570,7 +582,7 @@ fn delivered_via(
     validate_chat_id(&run)?;
     let target = format!("run:{run}");
     // Narrow by the fields the preview actually has, then fetch full rows
-    // only as deep as the newest candidate. Rows that shift underneath, or
+    // only as deep as the oldest candidate. Rows that shift underneath, or
     // a window beyond the output bound, simply confirm nothing: the sweep
     // retries later and no unverified row is ever accepted.
     let preview = inbox_rows(cli, &target, false, INBOX_ROWS)?;
@@ -582,6 +594,9 @@ fn delivered_via(
         return Ok(Delivery::Pending);
     };
     let rows = inbox_rows(cli, &target, true, depth)?;
+    if !same_window(&preview[..depth], &rows) {
+        return Ok(Delivery::Pending);
+    }
     let matches = rows
         .iter()
         .filter(|row| status_matches(row, handle, &target, &run, id, body))
@@ -664,8 +679,9 @@ exit 1
         script(dir, "inbox-orca", &source)
     }
 
-    fn status_row(body: &str) -> Value {
+    fn status_row(id: &str, body: &str) -> Value {
         json!({
+            "id":id,
             "type":"status",
             "from_handle":"orca_session_id:fakechat",
             "to_handle":"run:run_fixture",
@@ -885,24 +901,103 @@ exit 1
         assert_eq!(error.to_string(), "orca_unknown_outcome");
     }
 
+    /// The concise rows Orca 1.4.314 actually returns: body (previewed),
+    /// from, handled, id, subject, to and type. No thread or run ids.
+    fn concise(row: &Value) -> Value {
+        json!({
+            "id":row["id"],
+            "type":row["type"],
+            "from":row["from_handle"],
+            "to":row["to_handle"],
+            "subject":"fixture",
+            "handled":true,
+            "body":row["body"].as_str().unwrap().chars().take(200).collect::<String>()
+        })
+    }
+
+    fn verify_window(preview: &[Value], full: &[Value]) -> Delivery {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = json!({"ok":true,"result":{"messages":[]}});
+        let preview = json!({"ok":true,"result":{"messages":preview}});
+        let full = json!({"ok":true,"result":{"messages":full}});
+        let cli = run_inbox_cli(dir.path(), &full, &preview, &empty, &empty);
+        delivered_via(&cli, "grok-bot", HANDLE, Some("run_fixture"), ID, ANSWER).unwrap()
+    }
+
+    #[test]
+    fn a_shifted_or_incomplete_full_window_confirms_nothing() {
+        let newer = status_row("msg_answer000002", ANSWER);
+        let older = status_row("msg_answer000001", ANSWER);
+        let arrival = status_row("msg_arrival00001", "unrelated");
+        let preview = [concise(&newer), concise(&older)];
+
+        // An arrival between the two reads pushes the older duplicate past
+        // the limit. One visible match is not proof of a single delivery.
+        assert_eq!(
+            verify_window(&preview, &[arrival.clone(), newer.clone()]),
+            Delivery::Pending
+        );
+        // The stable window shows both rows again.
+        let settled = [arrival.clone(), newer.clone(), older.clone()];
+        let settled_preview: Vec<Value> = settled.iter().map(concise).collect();
+        assert_eq!(
+            verify_window(&settled_preview, &settled),
+            Delivery::Duplicate
+        );
+
+        // A short, long or reordered window is not the previewed one.
+        for full in [
+            vec![newer.clone()],
+            vec![],
+            vec![newer.clone(), older.clone(), arrival.clone()],
+            vec![older.clone(), newer.clone()],
+        ] {
+            assert_eq!(
+                verify_window(&preview, &full),
+                Delivery::Pending,
+                "{full:?}"
+            );
+        }
+
+        // Every row through the deepest candidate needs a matching, nonempty
+        // id, including rows that are not candidates themselves.
+        let window = [arrival, newer];
+        let good: Vec<Value> = window.iter().map(concise).collect();
+        assert_eq!(verify_window(&good, &window), Delivery::Confirmed);
+        for index in 0..window.len() {
+            for bad in [None, Some(json!("")), Some(json!(7))] {
+                let mut preview = good.clone();
+                let mut full = window.to_vec();
+                for row in [&mut preview[index], &mut full[index]] {
+                    match &bad {
+                        Some(value) => row["id"] = value.clone(),
+                        None => drop(row.as_object_mut().unwrap().remove("id")),
+                    }
+                }
+                // Absent or unusable on both sides, then on either side alone.
+                for (preview, full) in [
+                    (&preview[..], &full[..]),
+                    (&preview[..], &window[..]),
+                    (&good[..], &full[..]),
+                ] {
+                    assert_eq!(
+                        verify_window(preview, full),
+                        Delivery::Pending,
+                        "row {index} with id {bad:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn delivered_narrows_by_preview_fields_and_verifies_exact_full_rows() {
-        let answer = status_row(ANSWER);
-        let ack = status_row("Queued");
+        let answer = status_row("msg_answer000001", ANSWER);
+        let second = status_row("msg_answer000002", ANSWER);
+        let ack = status_row("msg_queued000001", "Queued");
         let run_full = json!({"ok":true,"result":{"messages":[ack.clone(), answer.clone()]}});
         // The concise rows Orca 1.4.314 actually returns: body (previewed),
         // from, handled, id, subject, to and type. No thread or run ids.
-        let concise = |row: &Value| {
-            json!({
-                "id":row.get("id").cloned().unwrap_or(json!("msg_preview0001")),
-                "type":row["type"],
-                "from":row["from_handle"],
-                "to":row["to_handle"],
-                "subject":"fixture",
-                "handled":true,
-                "body":row["body"].as_str().unwrap().chars().take(200).collect::<String>()
-            })
-        };
         let run_preview =
             json!({"ok":true,"result":{"messages":[concise(&ack), concise(&answer)]}});
         let question = question_row("the question");
@@ -925,8 +1020,8 @@ exit 1
 
         // A second exact row is a duplicate that requires review.
         let duplicate =
-            json!({"ok":true,"result":{"messages":[ack.clone(), answer.clone(), answer.clone()]}});
-        let duplicate_preview = json!({"ok":true,"result":{"messages":[concise(&ack), concise(&answer), concise(&answer)]}});
+            json!({"ok":true,"result":{"messages":[ack.clone(), answer.clone(), second.clone()]}});
+        let duplicate_preview = json!({"ok":true,"result":{"messages":[concise(&ack), concise(&answer), concise(&second)]}});
         let dir = tempfile::tempdir().unwrap();
         let cli = run_inbox_cli(
             dir.path(),
@@ -943,10 +1038,10 @@ exit 1
         // A changed body, thread or sender confirms nothing. A preview row
         // from another sender is not even a candidate: no full fetch runs.
         let mutations = {
-            let changed_body = status_row("a different answer");
-            let mut changed_thread = status_row(ANSWER);
+            let changed_body = status_row("msg_changed00001", "a different answer");
+            let mut changed_thread = status_row("msg_changed00002", ANSWER);
             changed_thread["thread_id"] = json!("msg_other");
-            let mut changed_sender = status_row(ANSWER);
+            let mut changed_sender = status_row("msg_changed00003", ANSWER);
             changed_sender["from_handle"] = json!("orca_session_id:other");
             vec![changed_body, changed_thread, changed_sender]
         };

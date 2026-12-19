@@ -163,9 +163,16 @@ explicitly says nothing changed gets up to three attempts. An unknown
 result goes to review immediately. A wake or claim without confirmation
 goes to review after ten minutes. The inbox check reads the run recorded
 with the question and narrows its statuses through concise previews (type
-and both handles) before fetching full rows, so a busy inbox does not
-block confirmation. It needs the original question and reply within the
-latest 1024 rows of their inboxes.
+and both handles) before fetching full rows. It needs the original question
+and reply within the latest 1024 rows of their inboxes, and a duplicate
+older than that is not seen.
+
+The preview and the full rows are two separate reads. A check confirms only
+when both return the same rows in the same order, down to the oldest
+candidate. If a message arrives between the reads, or a row has no ID, the
+request stays `uncertain` and a later sweep checks again. A run inbox that
+stays busy can prevent confirmation. After ten minutes the request goes to
+review.
 
 For an old `answer_uncertain` entry or an interrupted attempt, check the
 original thread and the bot's activity first. Wait for any queued or

@@ -269,42 +269,44 @@ impl Harness {
         fs::write(self.home.path().join("orca-version.txt"), version).unwrap();
     }
 
-    /// The run inbox the sweep verifies: identical rows, with full or previewed bodies.
+    /// The run inbox the sweep verifies, newest first. Every row has its own
+    /// id, and both reads agree on it.
     fn set_run_rows(&self, bodies: &[&str]) {
-        let row = |body: &str| {
-            json!({
-                "type":"status",
-                "from_handle":HANDLE,
-                "to_handle":format!("run:{RUN}"),
-                "run_id":RUN,
-                "thread_id":QUESTION_ID,
-                "body":body
-            })
+        let rows: Vec<Value> = bodies
+            .iter()
+            .enumerate()
+            .map(|(index, body)| run_row(&format!("msg_run{index:08}"), body))
+            .collect();
+        self.write_run_inbox("orca-run-full.json", &rows);
+        self.write_run_inbox("orca-run-preview.json", &rows);
+    }
+
+    /// Write one read of the run inbox. A `preview` file keeps only the
+    /// display fields Orca 1.4.314 returns: body (previewed), from, handled,
+    /// id, subject, to and type. No thread or run ids.
+    fn write_run_inbox(&self, name: &str, rows: &[Value]) {
+        let rows: Vec<Value> = if name == "orca-run-preview.json" {
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "id":row["id"],
+                        "type":row["type"],
+                        "from":row["from_handle"],
+                        "to":row["to_handle"],
+                        "subject":"status",
+                        "handled":true,
+                        "body":row["body"].as_str().unwrap().chars().take(200).collect::<String>()
+                    })
+                })
+                .collect()
+        } else {
+            rows.to_vec()
         };
-        // The concise rows Orca 1.4.314 actually returns: body (previewed),
-        // from, handled, id, subject, to and type. No thread or run ids.
-        let preview = |body: &str| {
-            json!({
-                "id":"msg_preview0001",
-                "type":"status",
-                "from":HANDLE,
-                "to":format!("run:{RUN}"),
-                "subject":"status",
-                "handled":true,
-                "body":body.chars().take(200).collect::<String>()
-            })
-        };
-        for (name, build) in [
-            ("orca-run-full.json", row as fn(&str) -> Value),
-            ("orca-run-preview.json", preview),
-        ] {
-            let rows: Vec<Value> = bodies.iter().map(|body| build(body)).collect();
-            fs::write(
-                self.home.path().join(name),
-                json!({"ok":true,"result":{"messages":rows}}).to_string(),
-            )
-            .unwrap();
-        }
+        fs::write(
+            self.home.path().join(name),
+            json!({"ok":true,"result":{"messages":rows}}).to_string(),
+        )
+        .unwrap();
     }
 
     fn reply_bytes(&self) -> Vec<u8> {
@@ -421,6 +423,18 @@ fn question_row() -> Value {
     json!({
         "id":QUESTION_ID, "type":"question", "run_id":RUN,
         "from_handle":"orca_session_id:caller", "to_handle":HANDLE, "body":QUESTION
+    })
+}
+
+fn run_row(id: &str, body: &str) -> Value {
+    json!({
+        "id":id,
+        "type":"status",
+        "from_handle":HANDLE,
+        "to_handle":format!("run:{RUN}"),
+        "run_id":RUN,
+        "thread_id":QUESTION_ID,
+        "body":body
     })
 }
 
@@ -831,6 +845,36 @@ fn duplicate_exact_statuses_require_review() {
     assert_eq!(report["orca_relay"]["errors"]["orca_duplicate_reply"], 1);
     assert_eq!(ask(&mut bot)["state"], "uncertain");
     assert_eq!(h.sent_questions(), 1);
+}
+
+#[test]
+fn an_arrival_between_reads_cannot_hide_a_duplicate_reply() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.set_journal_phase("claimed");
+    let newer = run_row("msg_answer000002", ANSWER);
+    let older = run_row("msg_answer000001", ANSWER);
+    let arrival = run_row("msg_arrival00001", "unrelated");
+    // The preview precedes the arrival; the full read follows it, so the
+    // fake's limit cuts the older duplicate off.
+    h.write_run_inbox("orca-run-preview.json", &[newer.clone(), older.clone()]);
+    let shifted = [arrival, newer, older];
+    h.write_run_inbox("orca-run-full.json", &shifted);
+    h.answer();
+    let summary = drain_json(&h);
+    assert_eq!(summary["delivered"], 0);
+    assert_eq!(summary["uncertain"], 1);
+    assert_eq!(h.journal()["requests"][QUESTION_ID]["phase"], "claimed");
+    assert!(h.calls().contains("run:run_fixture\t--limit\t2\t--full"));
+
+    // A later sweep over the settled inbox sees both replies.
+    h.write_run_inbox("orca-run-preview.json", &shifted);
+    assert_eq!(drain_until_delivered(&h, 3), 0);
+    let entry = &h.journal()["requests"][QUESTION_ID];
+    assert_eq!(entry["phase"], "answer_uncertain");
+    assert_eq!(entry["error"], "orca_duplicate_reply");
 }
 
 #[test]
