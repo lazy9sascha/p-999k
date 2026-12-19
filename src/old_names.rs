@@ -244,17 +244,22 @@ pub fn strays(home: &Path) -> Vec<String> {
     found
 }
 
+/// The file that SQLite makes for this queue path, resolved from the working directory. None
+/// means that SQLite keeps the queue in memory or in a temporary file.
+fn on_disk(queue: &Path) -> Option<PathBuf> {
+    if queue.as_os_str().is_empty() || queue == Path::new(":memory:") {
+        return None;
+    }
+    Some(std::path::absolute(queue).unwrap_or_else(|_| queue.into()))
+}
+
 /// A queue that is created under an old name, or in a home that still has old names.
 pub(crate) fn uses_old_queue(path: &Path) -> bool {
     let named_old = path
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| current_name(name).is_some());
-    named_old
-        || path
-            .parent()
-            .filter(|home| !home.as_os_str().is_empty())
-            .is_some_and(is_old)
+    named_old || on_disk(path).is_some_and(|queue| queue.parent().is_some_and(is_old))
 }
 
 /// Resolve a current file name to the spelling that this home uses.
@@ -342,13 +347,7 @@ pub fn unfinished(home: &Path) -> io::Result<()> {
 /// A migration stopped, or its record cannot be read, in the home of this queue. The queue of
 /// added mailboxes, `local-mailboxes/mailboxes.sqlite3`, belongs to the home one level up.
 pub(crate) fn closes(queue: &Path) -> bool {
-    // SQLite keeps these in memory or in a temporary file.
-    if queue.as_os_str().is_empty() || queue == Path::new(":memory:") {
-        return false;
-    }
-    // SQLite resolves a relative name from the working directory.
-    let queue = std::path::absolute(queue).unwrap_or_else(|_| queue.into());
-    closed_at(&linked(queue.clone())) || closed_at(&queue)
+    on_disk(queue).is_some_and(|queue| closed_at(&linked(queue.clone())) || closed_at(&queue))
 }
 
 /// SQLite follows a link at the queue name, also to a file that it then creates.

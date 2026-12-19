@@ -101,6 +101,15 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// A queue path names a file. The bundled SQLite reads a leading `file:` as a URI, which names
+/// another file, so that spelling is refused before anything opens or creates one.
+fn refuse_uri(path: &Path) -> Result<()> {
+    if path.as_os_str().as_encoded_bytes().starts_with(b"file:") {
+        return Err(Error::Invalid("unsupported_queue_uri"));
+    }
+    Ok(())
+}
+
 enum ReceiveSelection<'a> {
     Observed(i64, &'a str, Option<bool>),
     FirstRequest { id: &'a str, sender: &'a str },
@@ -367,6 +376,8 @@ impl Queue {
     /// Open the current queue only. Never create a database or migrate its schema.
     // Q-001: open existing queue. No creation, no migration.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        refuse_uri(path)?;
         let connection = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -382,6 +393,7 @@ impl Queue {
     /// Open a current queue or create an empty queue. Never convert an existing schema.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        refuse_uri(path)?;
         // A new queue has no schema to check yet. Do not create one in a closed home.
         if old_names::closes(path) {
             return Err(Error::Invalid("home_name_migration_unfinished"));

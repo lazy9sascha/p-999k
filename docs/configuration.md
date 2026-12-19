@@ -59,6 +59,9 @@ The optional generic `/mcp` route requires a JSON object for tool arguments. Use
 
 Pass `--db` to `codex-queue` to select its queue database.
 
+A `--db` or `--queue` value is a file path, not a SQLite URI. 999K does not open or create a
+queue from a path that starts with `file:`. For a file with such a name, write `./file:name`.
+
 ### Replacements for retired CLI commands
 
 Use a Bearer token for a profile or API that already allows the operation.

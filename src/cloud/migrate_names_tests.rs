@@ -596,6 +596,13 @@ fn open_from(directory: &Path, path: &str) -> [bool; 2] {
     [words.next().unwrap(), words.next().unwrap()]
 }
 
+fn version_of(queue: &Path) -> i64 {
+    rusqlite::Connection::open(queue)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
 /// The volume of this home reads two spellings of a name as one file.
 fn folds_case(home: &Path) -> bool {
     home.join(".999K-MIGRATION").exists()
@@ -661,12 +668,40 @@ fn recovery_loop_unfinished_migration_closes_the_added_mailbox_queue() {
     let fixture = Fixture::new();
     let queue = fixture.home.join(LOCAL_QUEUE);
     fs::remove_file(&queue).unwrap();
-    crash_at(&fixture, false, 1).unwrap();
-    let stopped = fixture.tree();
     let local = fixture.home.join(LOCAL_MAILBOXES);
     // The snapshot reads every file below the fixture root, so dangling links live elsewhere.
     let links = tempfile::tempdir().unwrap();
     let outside = links.path().canonicalize().unwrap();
+    // A bare name gets the schema of the directory that it lands in, as an absolute path does.
+    for (directory, name, version) in [
+        (
+            &fixture.home,
+            "synthetic-bare.sqlite3",
+            old_names::OLD_SCHEMA_VERSION,
+        ),
+        (&local, "mailboxes.sqlite3", old_names::OLD_SCHEMA_VERSION),
+        (&outside, "synthetic-bare.sqlite3", p_999k::SCHEMA_VERSION),
+    ] {
+        assert_eq!(open_from(directory, name), [false, true]);
+        assert_eq!(version_of(&directory.join(name)), version, "{directory:?}");
+        fs::remove_file(directory.join(name)).unwrap();
+    }
+    // SQLite would read a `file:` URI as another name, so no queue is opened from one.
+    assert_eq!(
+        open_from(&outside, "file:synthetic-uri.sqlite3"),
+        [false; 2]
+    );
+    assert!(!outside.join("synthetic-uri.sqlite3").exists());
+    assert_eq!(open_from(&outside, "./file:literal.sqlite3"), [false, true]);
+    assert!(outside.join("file:literal.sqlite3").is_file());
+    crash_at(&fixture, false, 1).unwrap();
+    let stopped = fixture.tree();
+    let uri = format!("file:{}/synthetic-uri.sqlite3", fixture.home.display());
+    let writable = format!("{uri}?mode=rwc");
+    assert!(matches!(
+        Queue::open(&uri),
+        Err(p_999k::Error::Invalid("unsupported_queue_uri"))
+    ));
     // Other names for the home queue, the added queue, and the directory of the added queue.
     std::os::unix::fs::symlink(fixture.home.join(QUEUE), outside.join("home-queue")).unwrap();
     std::os::unix::fs::symlink(&queue, outside.join("added-queue")).unwrap();
@@ -682,6 +717,9 @@ fn recovery_loop_unfinished_migration_closes_the_added_mailbox_queue() {
         (&outside, "home-queue"),
         (&outside, "added-queue"),
         (&outside, "added/mailboxes.sqlite3"),
+        (&outside, uri.as_str()),
+        (&outside, writable.as_str()),
+        (&local, "file:mailboxes.sqlite3"),
     ];
     if folds_case(&fixture.home) {
         absent.extend([
