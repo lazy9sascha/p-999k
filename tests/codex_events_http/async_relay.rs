@@ -878,6 +878,40 @@ fn an_arrival_between_reads_cannot_hide_a_duplicate_reply() {
 }
 
 #[test]
+fn a_large_run_window_confirms_once_after_an_over_limit_read() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.set_journal_phase("claimed");
+    let filler = "x".repeat(8192);
+    let mut rows: Vec<Value> = (0..600)
+        .map(|index| run_row(&format!("msg_filler{index:06}"), &filler))
+        .collect();
+    rows[599] = run_row("msg_answer000001", ANSWER);
+    h.write_run_inbox("orca-run-preview.json", &rows);
+    // One unrelated body beyond the whole window's bound: nothing confirms,
+    // on the first sweep or on a retry, and nothing is sent again.
+    let mut over = rows.clone();
+    over[0]["body"] = json!("x".repeat(27 * 1024 * 1024));
+    h.write_run_inbox("orca-run-full.json", &over);
+    h.answer();
+    for _ in 0..2 {
+        let summary = drain_json(&h);
+        assert_eq!(summary["delivered"], 0);
+        assert_eq!(summary["uncertain"], 1);
+        assert_eq!(h.journal()["requests"][QUESTION_ID]["phase"], "claimed");
+    }
+    assert_eq!(h.calls().matches("CALL\tagent\tsend").count(), 0);
+    assert_eq!(h.reply_posts(), 0);
+
+    h.write_run_inbox("orca-run-full.json", &rows);
+    assert_eq!(drain_until_delivered(&h, 3), 1);
+    assert_eq!(h.journal()["requests"][QUESTION_ID]["phase"], "answered");
+    assert_eq!(h.sent_questions(), 1);
+}
+
+#[test]
 fn an_oversized_bot_inbox_still_confirms_a_legacy_claimed_entry() {
     let mut h = Harness::new();
     let mut bot = h.start_mcp();

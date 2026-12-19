@@ -40,6 +40,7 @@ const RELAY_RECOVERY: &[&str] = &[
     "async_relay::tests::same_question_id_is_rejected_across_peer_scopes_before_send",
     "async_relay::tests::complete_fails_closed_on_identity_scope_phase_and_missing_work",
     "async_relay::an_arrival_between_reads_cannot_hide_a_duplicate_reply",
+    "async_relay::a_large_run_window_confirms_once_after_an_over_limit_read",
     "async_relay::duplicate_exact_statuses_require_review",
     "async_relay::closed_chat_gets_no_wake_and_lost_result_requires_review",
     "async_relay::malformed_wake_receipt_is_not_accepted",
@@ -52,6 +53,7 @@ const RELAY_RECOVERY: &[&str] = &[
 const RELAY_VERIFICATION: &[&str] = &[
     "orca_mail::tests::a_shifted_or_incomplete_full_window_confirms_nothing",
     "orca_mail::tests::delivered_narrows_by_preview_fields_and_verifies_exact_full_rows",
+    "orca_mail::tests::large_selected_windows_confirm_within_a_row_sized_bound",
 ];
 
 fn main() -> io::Result<()> {

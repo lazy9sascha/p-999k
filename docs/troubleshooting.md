@@ -167,6 +167,11 @@ and both handles) before fetching full rows. It needs the original question
 and reply within the latest 1024 rows of their inboxes, and a duplicate
 older than that is not seen.
 
+Each inbox read must finish within five seconds. Previews are limited to
+4 MiB. The full run inbox read is limited to 4 MiB plus 36 KiB for each row
+requested, at most 40 MiB. A larger response confirms nothing. The question
+lookup in the bot inbox keeps the 4 MiB limit.
+
 The preview and the full rows are two separate reads. A check confirms only
 when both return the same rows in the same order, down to the oldest
 candidate. If a message arrives between the reads, or a row has no ID, the

@@ -26,6 +26,9 @@ const INBOX_ROWS: usize = 1024;
 const MINIMUM_ORCA_VERSION: (u64, u64, u64) = (1, 4, 314);
 /// Terminal replies can hold 16 KiB, unlike the 8 KiB ordinary request bound.
 const MAX_ANSWER_BYTES: usize = 16384;
+/// Added to the output bound for each full run-inbox row requested: one
+/// supported answer with every byte escaped once, plus the row's other fields.
+const FULL_ROW_BYTES: usize = 2 * MAX_ANSWER_BYTES + 4096;
 
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -128,22 +131,28 @@ fn resolve_cli() -> std::io::Result<PathBuf> {
 
 // Drain both pipes concurrently. A full inbox can exceed the OS pipe buffer,
 // and a stalled CLI must not block the managed hub's next sweep indefinitely.
-fn read_pipe(pipe: impl Read + Send + 'static) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+fn read_pipe(
+    pipe: impl Read + Send + 'static,
+    max: usize,
+) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        pipe.take((MAX_OUTPUT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_OUTPUT_BYTES {
+        pipe.take((max + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > max {
             return Err(Error::other("Orca output is too large"));
         }
         Ok(bytes)
     })
 }
 
-fn wait_bounded(mut child: Child, timeout: Duration) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)> {
+fn wait_bounded(
+    mut child: Child,
+    timeout: Duration,
+    max_stdout: usize,
+) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)> {
     let start = Instant::now();
-    let stdout = read_pipe(child.stdout.take().unwrap());
-    let stderr = read_pipe(child.stderr.take().unwrap());
+    let stdout = read_pipe(child.stdout.take().unwrap(), max_stdout);
+    let stderr = read_pipe(child.stderr.take().unwrap(), MAX_OUTPUT_BYTES);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => {
@@ -179,6 +188,10 @@ pub(crate) fn safe_code(code: &str) -> &str {
 }
 
 fn run_json(cli: &Path, args: &[&str]) -> std::io::Result<Value> {
+    run_json_bounded(cli, args, MAX_OUTPUT_BYTES)
+}
+
+fn run_json_bounded(cli: &Path, args: &[&str], max_stdout: usize) -> std::io::Result<Value> {
     let mut command = Command::new(cli);
     command
         .env_clear()
@@ -193,8 +206,8 @@ fn run_json(cli: &Path, args: &[&str]) -> std::io::Result<Value> {
     let child = command
         .spawn()
         .map_err(|_| Error::new(ErrorKind::NotFound, "orca_cli_unavailable"))?;
-    let (success, stdout, stderr) = wait_bounded(child, SUBPROCESS_TIMEOUT)?;
-    let receipt: Value = serde_json::from_slice(&stdout)
+    let (success, stdout, stderr) = wait_bounded(child, SUBPROCESS_TIMEOUT, max_stdout)?;
+    let mut receipt: Value = serde_json::from_slice(&stdout)
         .or_else(|_| serde_json::from_slice(&stderr))
         .map_err(|_| Error::other("orca_json_required"))?;
     if !success || receipt["ok"] != true {
@@ -214,9 +227,10 @@ fn run_json(cli: &Path, args: &[&str]) -> std::io::Result<Value> {
             code.to_owned(),
         ));
     }
+    // Move the result out: a large inbox is never held as two parsed trees.
     receipt
-        .get("result")
-        .cloned()
+        .get_mut("result")
+        .map(Value::take)
         .ok_or_else(|| Error::other("Invalid Orca response"))
 }
 
@@ -235,7 +249,7 @@ fn run_plain(cli: &Path, args: &[&str], timeout: Duration) -> std::io::Result<St
     let child = command
         .spawn()
         .map_err(|_| Error::new(ErrorKind::NotFound, "orca_cli_unavailable"))?;
-    let (success, stdout, _) = wait_bounded(child, timeout)?;
+    let (success, stdout, _) = wait_bounded(child, timeout, MAX_OUTPUT_BYTES)?;
     if !success {
         return Err(Error::other("orca_cli_unsupported"));
     }
@@ -449,7 +463,7 @@ fn reply_with(cli: &Path, id: &str, body: &str, timeout: Duration) -> std::io::R
         // not a separate failure.
         let _ = pipe.write_all(payload.as_bytes());
     });
-    let waited = wait_bounded(child, timeout);
+    let waited = wait_bounded(child, timeout, MAX_OUTPUT_BYTES);
     let _ = writer.join();
     // A timeout or a lost output read leaves the outcome unknown.
     let (success, stdout, stderr) = waited.map_err(|_| Error::other("orca_unknown_outcome"))?;
@@ -492,6 +506,12 @@ pub(crate) enum Delivery {
 }
 
 fn inbox_rows(cli: &Path, terminal: &str, full: bool, limit: usize) -> std::io::Result<Vec<Value>> {
+    // Full rows carry whole bodies, so their bound follows the rows requested.
+    let max_stdout = if full {
+        MAX_OUTPUT_BYTES + limit.min(INBOX_ROWS) * FULL_ROW_BYTES
+    } else {
+        MAX_OUTPUT_BYTES
+    };
     let limit = limit.to_string();
     let mut args: Vec<&str> = vec![
         "orchestration",
@@ -504,12 +524,11 @@ fn inbox_rows(cli: &Path, terminal: &str, full: bool, limit: usize) -> std::io::
     if full {
         args.push("--full");
     }
-    let inbox = run_json(cli, &args)?;
-    inbox
-        .get("messages")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| Error::other("Invalid Orca response"))
+    let mut inbox = run_json_bounded(cli, &args, max_stdout)?;
+    match inbox.get_mut("messages").map(Value::take) {
+        Some(Value::Array(rows)) => Ok(rows),
+        _ => Err(Error::other("Invalid Orca response")),
+    }
 }
 
 fn status_matches(
@@ -988,6 +1007,49 @@ exit 1
                 }
             }
         }
+    }
+
+    #[test]
+    fn large_selected_windows_confirm_within_a_row_sized_bound() {
+        let check = |full: &[Value], preview: &[Value]| {
+            let dir = tempfile::tempdir().unwrap();
+            let empty = json!({"ok":true,"result":{"messages":[]}});
+            let full = json!({"ok":true,"result":{"messages":full}});
+            let preview = json!({"ok":true,"result":{"messages":preview}});
+            let cli = run_inbox_cli(dir.path(), &full, &preview, &empty, &empty);
+            delivered_via(&cli, "grok-bot", HANDLE, Some("run_fixture"), ID, ANSWER)
+        };
+        // 600 statuses from the same bot with 8 KiB bodies; the only exact
+        // match is the oldest, so the full read must cover every row.
+        let filler = "x".repeat(8192);
+        let mut rows: Vec<Value> = (0..600)
+            .map(|index| status_row(&format!("msg_filler{index:06}"), &filler))
+            .collect();
+        rows[599] = status_row("msg_answer000001", ANSWER);
+        assert!(serde_json::to_vec(&rows).unwrap().len() > MAX_OUTPUT_BYTES);
+        let preview: Vec<Value> = rows.iter().map(concise).collect();
+        assert_eq!(check(&rows, &preview).unwrap(), Delivery::Confirmed);
+
+        rows[0] = status_row("msg_answer000002", ANSWER);
+        let preview: Vec<Value> = rows.iter().map(concise).collect();
+        assert_eq!(check(&rows, &preview).unwrap(), Delivery::Duplicate);
+
+        // The bound follows the rows requested: one huge row is still refused.
+        let huge = status_row("msg_huge00000001", &"x".repeat(5 * 1024 * 1024));
+        let window = [huge, status_row("msg_answer000001", ANSWER)];
+        let preview: Vec<Value> = window.iter().map(concise).collect();
+        assert_eq!(
+            check(&window, &preview).unwrap_err().to_string(),
+            "Orca output is too large"
+        );
+
+        // Concise reads keep the generic cap.
+        let mut wide = preview;
+        wide[0]["subject"] = json!("x".repeat(MAX_OUTPUT_BYTES));
+        assert_eq!(
+            check(&window, &wide).unwrap_err().to_string(),
+            "Orca output is too large"
+        );
     }
 
     #[test]
