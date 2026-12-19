@@ -59,8 +59,8 @@ The optional generic `/mcp` route requires a JSON object for tool arguments. Use
 
 Pass `--db` to `codex-queue` to select its queue database.
 
-A `--db` or `--queue` value is a file path, not a SQLite URI. 999K does not open or create a
-queue from a path that starts with `file:`. For a file with such a name, write `./file:name`.
+Use a file path for `--db` and `--queue`. The queue library rejects SQLite
+URIs that start with `file:`. To open a file named `file:name`, use `./file:name`.
 
 ### Replacements for retired CLI commands
 
@@ -684,7 +684,10 @@ The move is optional. It needs the hub to be stopped.
    `changes` shows each rename. `blocked` shows what stops the move. `not_changed`
    lists files that keep an old name and JSON files that could not be read.
    `stop_first` and `start_after` show the `launchctl` commands for this home.
-2. Stop the services in `stop_first`, and any other 999K command that uses this home.
+   Check `changes` for personal copies of settings. Move any copies you want to
+   keep unchanged outside the home and run the preview again.
+2. Stop the services in `stop_first` and any other 999K command that uses this home.
+   Keep them stopped until the move finishes.
 3. Make the changes.
 
    ```sh
@@ -697,22 +700,21 @@ The command makes a backup, then converts the queue, renames the Keychain items,
 rewrites the paths in the JSON files of 999K, renames the files, and replaces the
 LaunchAgents. It does not print, copy, or change a credential.
 
-The JSON files of 999K are the files that it names and the files in its own
-directories. A file that you named counts only if it has the format of a profile
-manifest, a Bearer or connector policy, a Codex or A2A receiver binding, or a
-companions file. It must be one JSON object with every required field, the expected
-types, and no unknown or repeated field at any level. Write nested entries as objects,
-not lists of values. Operation names must be known ones. The command does not check
-other values, so a disabled or expired policy also moves. A file of your own that
-has one of these formats moves too. Other JSON files stay as they are. `not_changed` lists those that hold an old name. If a
-file for 999K is in that list, change its paths yourself.
+999K updates paths in its own JSON files and directories. For files you named,
+it recognizes profile manifests, Bearer and connector policies, Codex and A2A
+receiver bindings, and companion settings by their format. Personal copies in
+these formats also get updated, even if a policy is disabled or expired.
 
-If the command stops, the hub
-does not start until you run the same command again, or add `--reverse` to undo it.
-`999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
-`resume` and `go_back`.
-The [local mailboxes](#stage-local-mailboxes) of that home stay closed too. `init`, `remove`,
-and `serve-hub --mailbox-home` refuse until the move or the reversal finishes.
+Each file must contain one JSON object. Use the required fields, types and
+operation names. Write each nested entry as an object. Unknown or repeated
+fields keep a file you named out of the move. If `not_changed` lists a file
+that you use with 999K, update its paths yourself.
+
+If the move stops midway, the hub and its [local mailboxes](#stage-local-mailboxes)
+stay closed. Run the same command again to resume, or add `--reverse` to undo
+the move. When `999k doctor` shows `"names":{"state":"migration_unfinished"}`,
+it gives both commands in `resume` and `go_back`. Until one finishes, `init`,
+`remove` and `serve-hub --mailbox-home` refuse to use those mailboxes.
 
 The command changes nothing if one of these is true:
 
