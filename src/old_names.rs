@@ -342,14 +342,63 @@ pub fn unfinished(home: &Path) -> io::Result<()> {
 /// A migration stopped, or its record cannot be read, in the home of this queue. The queue of
 /// added mailboxes, `local-mailboxes/mailboxes.sqlite3`, belongs to the home one level up.
 pub(crate) fn closes(queue: &Path) -> bool {
-    let Some(directory) = queue.parent().filter(|path| !path.as_os_str().is_empty()) else {
+    // SQLite keeps these in memory or in a temporary file.
+    if queue.as_os_str().is_empty() || queue == Path::new(":memory:") {
+        return false;
+    }
+    // SQLite resolves a relative name from the working directory.
+    let queue = std::path::absolute(queue).unwrap_or_else(|_| queue.into());
+    closed_at(&linked(queue.clone())) || closed_at(&queue)
+}
+
+/// SQLite follows a link at the queue name, also to a file that it then creates.
+fn linked(mut path: PathBuf) -> PathBuf {
+    for _ in 0..32 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        path = path
+            .parent()
+            .map_or(target.clone(), |from| from.join(&target));
+    }
+    path
+}
+
+fn closed_at(queue: &Path) -> bool {
+    let (Some(directory), Some(name)) = (queue.parent(), queue.file_name()) else {
         return false;
     };
-    let added = directory.ends_with("local-mailboxes") && queue.ends_with("mailboxes.sqlite3");
-    [Some(directory), directory.parent().filter(|_| added)]
-        .into_iter()
-        .flatten()
-        .any(|home| !matches!(stopped(home), Ok(None)))
+    let unfinished = |home: &Path| !matches!(stopped(home), Ok(None));
+    // The directory as written, and the one that it leads to.
+    std::iter::once(directory.into())
+        .chain(fs::canonicalize(directory))
+        .any(|directory: PathBuf| {
+            unfinished(&directory)
+                || directory
+                    .parent()
+                    .is_some_and(|home| is_added(home, &directory, name) && unfinished(home))
+        })
+}
+
+/// This is the queue of added mailboxes of `home`, under any spelling that the volume reads as
+/// that file. Where the volume keeps two spellings apart, they are two files.
+fn is_added(home: &Path, directory: &Path, name: &std::ffi::OsStr) -> bool {
+    const DIRECTORY: &str = "local-mailboxes";
+    const FILE: &str = "mailboxes.sqlite3";
+    if directory.file_name() == Some(DIRECTORY.as_ref()) && name == FILE {
+        return true;
+    }
+    let expected = home.join(DIRECTORY);
+    same_file(directory, &expected)
+        && (same_file(&directory.join(name), &expected.join(FILE))
+            // A queue that does not exist yet has no identity. Ask how the volume reads case.
+            || name.eq_ignore_ascii_case(FILE)
+                && same_file(&home.join(DIRECTORY.to_ascii_uppercase()), &expected))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    let identity = |path| fs::metadata(path).map(|file| (file.dev(), file.ino())).ok();
+    identity(left).is_some_and(|left| identity(right) == Some(left))
 }
 
 /// Stop when a home holds names of both sets.
