@@ -31,12 +31,8 @@ impl ItemNames for ItemFiles {
     }
 }
 
-/// The program that is stopped. It does nothing in a normal test run.
-#[test]
-fn child() {
-    let Some(root) = std::env::var_os("KILL_ROOT").map(PathBuf::from) else {
-        return;
-    };
+/// The program that is stopped. It is a second process of a kill case, with `KILL_ROOT` set.
+fn stopped_program(root: &Path) {
     let result = migrate(
         &root.join("home"),
         std::env::var_os("KILL_REVERSE").is_some(),
@@ -67,12 +63,19 @@ enum Stop {
 struct Place<'a> {
     fixture: Fixture,
     library: &'a Path,
+    /// The kill case. It runs again as the program that is stopped.
+    test: String,
 }
 
 impl Place<'_> {
     fn new(library: &Path) -> Place<'_> {
         let fixture = Fixture::new();
-        let place = Place { fixture, library };
+        let test = std::thread::current().name().unwrap().to_owned();
+        let place = Place {
+            fixture,
+            library,
+            test,
+        };
         mkdir(&place.root().join("items"));
         let items = ItemFiles(place.root().join("items"));
         for item in place.fixture.fake.items.borrow().iter() {
@@ -101,7 +104,7 @@ impl Place<'_> {
     fn run(&self, reverse: bool, stop: Stop, log: Option<&Path>) -> (ExitStatus, String) {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", "migrate_names::tests::killed::child"])
+            .args(["--exact", &self.test])
             .args(["--nocapture", "--test-threads=1"])
             .env("DYLD_INSERT_LIBRARIES", self.library)
             .env("KILL_ROOT", self.root());
@@ -124,6 +127,9 @@ impl Place<'_> {
         }
         let output = command.output().unwrap();
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        // A name that matches no test also exits with success.
+        let ran = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
+        assert!(ran || !output.status.success(), "{}: {text}", self.test);
         (output.status, text)
     }
 
@@ -204,6 +210,9 @@ fn library(directory: &Path) -> PathBuf {
 
 /// Stop one direction at each call. `again` starts from a home that has an earlier backup.
 fn stop_at_each_call(reverse: bool, again: bool) {
+    if let Some(root) = std::env::var_os("KILL_ROOT") {
+        return stopped_program(Path::new(&root));
+    }
     if !alone() {
         return;
     }

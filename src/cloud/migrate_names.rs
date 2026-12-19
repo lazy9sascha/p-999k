@@ -15,6 +15,7 @@ use p_999k::{
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
     os::{
@@ -46,6 +47,8 @@ const LOCAL_MAILBOXES: &str = "local-mailboxes";
 const JSON_LIMIT: u64 = 4 << 20;
 /// Room for the rewritten JSON files, the plists, the journal, and the guard.
 const SPARE_BYTES: u64 = 8 << 20;
+/// The journal of the Codex receiver. Its state directory can be anywhere in a home.
+const CODEX_JOURNAL: &str = "codex-local-receiver.json";
 /// JSON files at the top of a home that 999K writes under one name in every release.
 const OWN_JSON: [&str; 6] = [
     "cloudflare-access.json",
@@ -358,7 +361,7 @@ impl Move<'_> {
             "home": self.home,
             "direction": if self.reverse { "to_0.3.18_names" } else { "to_current_names" },
             "changes": changes,
-            "not_changed": self.not_changed(&json.others)?,
+            "not_changed": self.not_changed(&json)?,
             "blocked": blocked,
             "stop_first": stop,
             "start_after": start,
@@ -373,7 +376,7 @@ impl Move<'_> {
     }
 
     /// Entries that carry an old name but belong to a person or to a stored identity.
-    fn not_changed(&self, unread: &[PathBuf]) -> io::Result<Vec<String>> {
+    fn not_changed(&self, json: &JsonFiles) -> io::Result<Vec<String>> {
         let mut kept: Vec<_> = self
             .walk(&|name| {
                 ["pigeonmq", "radio999k"]
@@ -384,11 +387,19 @@ impl Move<'_> {
             .iter()
             .map(|path| self.shown(path))
             .collect();
-        kept.extend(
-            unread
-                .iter()
-                .map(|path| format!("{} (could not be read as JSON)", self.shown(path))),
-        );
+        for (paths, why) in [
+            (&json.others, "could not be read as JSON"),
+            (
+                &json.foreign,
+                "not a 999K file, so its paths were not changed",
+            ),
+        ] {
+            kept.extend(
+                paths
+                    .iter()
+                    .map(|path| format!("{} ({why})", self.shown(path))),
+            );
+        }
         kept.push("queue storage identities and the Dot event owner".into());
         Ok(kept)
     }
@@ -444,18 +455,18 @@ impl Move<'_> {
     // ---- Locks ----
 
     fn hold_locks(&self) -> io::Result<Vec<File>> {
-        let mut held = Vec::new();
-        for path in self.walk(&|name| name.ends_with(".lock"))? {
-            held.push(try_lock(&path)?.ok_or_else(|| {
-                fail(format!(
-                    "{} is in use. Nothing was changed",
-                    self.shown(&path)
-                ))
-            })?);
-        }
+        self.hold_locks_around(|| {})
+    }
+
+    /// `enumerated` runs after the first look for lock files. Tests act as another process there.
+    fn hold_locks_around(&self, enumerated: impl FnOnce()) -> io::Result<Vec<File>> {
+        let mut held = BTreeMap::new();
+        self.hold_lock_files(&mut held)?;
+        enumerated();
         for queue in self.queues()? {
             // A hub that never ran here left no lock file. Create and hold it. An interrupted
-            // run can have renamed the lock before the queue, and then it is held already.
+            // run can have renamed the lock before the queue. A second spelling would then stop
+            // the rename of the locks, so make none.
             let name = format!("{}.hub.lock", self.shown(&queue));
             let spellings = [
                 old_names::old_name(&name),
@@ -467,10 +478,49 @@ impl Move<'_> {
                 .flatten()
                 .any(|name| self.home.join(name).symlink_metadata().is_ok())
             {
-                held.push(crate::local_http::lock_hub_queue(&queue)?.0);
+                let (file, _) = crate::local_http::lock_hub_queue(&queue).map_err(|error| {
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        self.in_use(&crate::local_http::hub_queue_lock_path(&queue))
+                    } else {
+                        error
+                    }
+                })?;
+                held.insert(identity(&file.metadata()?), file);
             }
         }
-        Ok(held)
+        // A lock file that exists is not a lock that is held. Another process can have made one,
+        // or put one at the path of a held file, after the first look.
+        self.hold_lock_files(&mut held)?;
+        if self.bridge_lock()? {
+            return Err(fail(
+                "A Codex app bridge holds this queue. Nothing was changed",
+            ));
+        }
+        Ok(held.into_values().collect())
+    }
+
+    /// Lock each lock file that is not held yet. The held files are known by their identity.
+    fn hold_lock_files(&self, held: &mut BTreeMap<(u64, u64), File>) -> io::Result<()> {
+        for path in self.walk(&|name| name.ends_with(".lock"))? {
+            if held.contains_key(&identity(&path.symlink_metadata()?)) {
+                continue;
+            }
+            let file = try_lock(&path)?.ok_or_else(|| self.in_use(&path))?;
+            let locked = identity(&file.metadata()?);
+            // The path can lead to another file since it was opened.
+            if locked != identity(&path.symlink_metadata()?) {
+                return Err(self.in_use(&path));
+            }
+            held.insert(locked, file);
+        }
+        Ok(())
+    }
+
+    fn in_use(&self, lock: &Path) -> io::Error {
+        fail(format!(
+            "{} is in use. Nothing was changed",
+            self.shown(lock)
+        ))
     }
 
     fn sockets(&self) -> io::Result<Vec<PathBuf>> {
@@ -629,19 +679,20 @@ impl Move<'_> {
         }
     }
 
-    /// A JSON file that 999K writes, as opposed to one that a person keeps in the home.
+    /// A JSON file that 999K writes, known by its place or its name.
     fn writes_json(&self, path: &Path) -> bool {
         let inside = path.strip_prefix(&self.home).unwrap_or(path);
-        let mut names = inside.components().map(|part| part.as_os_str().to_str());
-        let first = inside.components().next().map(|part| part.as_os_str());
-        first.is_some_and(|name| name == LOCAL_MAILBOXES)
-            || inside.components().count() == 1
-                && OWN_JSON.iter().any(|name| inside == Path::new(name))
-            || names.any(|name| {
-                name.is_some_and(|name| {
-                    old_names::old_name(name).is_some() || old_names::current_name(name).is_some()
-                })
+        let first = inside.components().next();
+        // The first part is a 999K file at the top, or a directory that 999K owns.
+        first
+            .and_then(|part| part.as_os_str().to_str())
+            .is_some_and(|name| {
+                name == LOCAL_MAILBOXES
+                    || old_names::old_name(name).is_some()
+                    || old_names::current_name(name).is_some()
             })
+            || OWN_JSON.iter().any(|name| inside == Path::new(name))
+            || inside.file_name().is_some_and(|name| name == CODEX_JOURNAL)
     }
 
     fn json_files(&self) -> io::Result<JsonFiles> {
@@ -660,9 +711,15 @@ impl Move<'_> {
                 }
                 continue;
             };
-            if self.rewrite(&mut value, "") {
+            let ours = self.writes_json(&path) || is_input(&value);
+            if !self.rewrite(&mut value, "") {
+                continue;
+            }
+            if ours {
                 // Compact output keeps the file within the size limit of its reader.
                 found.changes.push((path, serde_json::to_vec(&value)?));
+            } else {
+                found.foreign.push(path);
             }
         }
         Ok(found)
@@ -903,6 +960,8 @@ struct JsonFiles {
     unread: Vec<PathBuf>,
     /// The same for files that 999K does not write. They are only listed.
     others: Vec<PathBuf>,
+    /// A person's documents that hold a name to move. They are only listed.
+    foreign: Vec<PathBuf>,
 }
 
 impl JsonFiles {
@@ -927,6 +986,51 @@ fn read_json(path: &Path) -> Option<Value> {
         .read_to_end(&mut bytes)
         .ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// A document that 999K reads from a path that a person chooses. Each loader rejects other
+/// keys, so a document with one more key belongs to that person.
+fn is_input(value: &Value) -> bool {
+    let has = |value: &Value, required: &str, optional: &str| {
+        value.as_object().is_some_and(|map| {
+            required.split(' ').all(|key| map.contains_key(key))
+                && map.keys().all(|key| {
+                    let mut known = required.split(' ').chain(optional.split(' '));
+                    known.any(|known| known == key)
+                })
+        })
+    };
+    let each = |key: &str, required, optional| {
+        value[key]
+            .as_array()
+            .is_some_and(|list| list.iter().all(|item| has(item, required, optional)))
+    };
+    // Hub profile manifest.
+    has(value, "profiles", "registration")
+        && each("profiles", "adapter route policy", "wake_files_dir")
+        // Bearer policy.
+        || has(value, "principals", "events")
+            && each(
+                "principals",
+                "id token_sha256 operations",
+                "send_to mailboxes revoked",
+            )
+        // Connector policy.
+        || has(
+            value,
+            "principal mailbox token_sha256 enabled",
+            "operations senders expires_at_ms registration events",
+        )
+        // Codex receiver binding.
+        || has(value, "thread_id endpoint cwd registration", "approved_inputs")
+        // A2A receiver binding.
+        || has(
+            value,
+            "hub_port hub_token_file",
+            "mailbox endpoint agent_card_url stream agent_token_file",
+        )
+        // Run companions.
+        || has(value, "version queue_identity", "dot_tunnel codex_tunnel email_relay")
 }
 
 fn bootstrap(agents: &Path, label: &str) -> String {
@@ -996,6 +1100,10 @@ fn try_lock(path: &Path) -> io::Result<Option<File>> {
         error if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         error => Err(error),
     }
+}
+
+fn identity(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
 }
 
 fn sync_directory(entry: &Path) -> io::Result<()> {

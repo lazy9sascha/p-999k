@@ -689,8 +689,13 @@ The move is optional. It needs the hub to be stopped.
 4. Run each `start_after` command. Check the hub with `999k doctor --home "$CLOUD_HOME"`.
 
 The command makes a backup, then converts the queue, renames the Keychain items,
-rewrites the paths in the JSON files, renames the files, and replaces the
-LaunchAgents. It does not print, copy, or change a credential. If it stops, the hub
+rewrites the paths in the JSON files of 999K, renames the files, and replaces the
+LaunchAgents. It does not print, copy, or change a credential.
+
+The JSON files of 999K are its own files and directories, and the profile manifest,
+connector policy, and receiver or companion files that you wrote for it. Other JSON
+files stay as they are. `not_changed` lists those that hold an old name. A file for
+999K with an extra field counts as your own file, so change its paths yourself. If it stops, the hub
 does not start until you run the same command again, or add `--reverse` to undo it.
 `999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
 `resume` and `go_back`.

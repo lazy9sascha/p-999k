@@ -746,6 +746,237 @@ fn an_unreadable_json_file_of_999k_stops_and_another_file_is_listed() {
 }
 
 #[test]
+fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
+    if !alone() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let at = |name: &str| fixture.home.join(name);
+    for directory in ["archive", "codex-state"] {
+        mkdir(&at(directory));
+    }
+    // A person's documents. The last three are close to an input of 999K, and are not one.
+    let documents = |registration: &str, policy: &str| {
+        let registration = at(registration);
+        [
+            (
+                "my-notes.json",
+                json!({"copied_from":registration,"file":policy,"keychain_service":"PigeonMQ Cloud"}),
+            ),
+            (
+                "archive/pigeonmq-cloud-registration.json",
+                json!([registration, policy]),
+            ),
+            (
+                "profile-notes.json",
+                json!({"profiles":[{"adapter":"cue","route":"/cue/mcp","policy":policy}],"note":"mine"}),
+            ),
+            (
+                "routes.json",
+                json!({"profiles":[{"name":"work","policy":policy}]}),
+            ),
+            (
+                "team.json",
+                json!({"principal":"me","mailbox":"desk","registration":registration}),
+            ),
+        ]
+    };
+    let write = |registration: &str, policy: &str| {
+        documents(registration, policy).map(|(name, value)| {
+            let bytes = serde_json::to_vec_pretty(&value).unwrap();
+            private(&at(name), &bytes);
+            (name, bytes)
+        })
+    };
+    // Inputs of 999K under names that a person chose. Each holds paths that must follow the home.
+    let inputs = |registration: &str, policy: &str, token: &str| {
+        let (registration, policy, token) = (at(registration), at(policy), at(token));
+        [
+            (
+                "profiles.json",
+                json!({"registration":registration,
+                    "profiles":[{"adapter":"muse","route":"/muse/mcp","policy":policy}]}),
+            ),
+            (
+                "approved-policy.json",
+                json!({"principal":"p","mailbox":"muse","token_sha256":"0","enabled":true,
+                    "operations":[],"expires_at_ms":1,"registration":registration}),
+            ),
+            (
+                "bearers.json",
+                json!({"principals":[],"events":{"callback_hosts":[],"resolver":token}}),
+            ),
+            (
+                "codex-binding.json",
+                json!({"thread_id":"t","endpoint":"/tmp/app.sock","cwd":"/tmp",
+                    "registration":registration}),
+            ),
+            (
+                "a2a.json",
+                json!({"hub_port":1,"hub_token_file":token,"endpoint":"https://agent.example.com"}),
+            ),
+            (
+                "companions.json",
+                json!({"version":1,"queue_identity":{"device":1,"inode":1},
+                    "email_relay":{"registration":registration,"command":"/usr/bin/true"}}),
+            ),
+            (
+                "codex-state/codex-local-receiver.json",
+                json!({"binding":{"registration":registration},"completed":false}),
+            ),
+        ]
+    };
+    let read =
+        |name: &str| -> Value { serde_json::from_slice(&fs::read(at(name)).unwrap()).unwrap() };
+    let old = [
+        "pigeonmq-cloud-registration.json",
+        "pigeonmq-cloud-muse-policy.json",
+        "pigeonmq-cloud-dot-token",
+    ];
+    let new = [
+        "999k-cloud-registration.json",
+        "999k-cloud-muse-policy.json",
+        "999k-cloud-dot-token",
+    ];
+    for (name, value) in inputs(old[0], old[1], old[2]) {
+        private(&at(name), &serde_json::to_vec(&value).unwrap());
+    }
+    let mine = write(old[0], old[1]);
+    let untouched = |mine: &[(&str, Vec<u8>)], note: &str| {
+        for (name, bytes) in mine {
+            assert_eq!(&fs::read(at(name)).unwrap(), bytes, "{note}: {name}");
+        }
+    };
+
+    // Stop after the JSON step began, then continue.
+    crash_at(&fixture, false, 9).unwrap();
+    untouched(&mine, "stopped migration");
+    let plan = fixture.go(false).unwrap();
+    untouched(&mine, "migration");
+    for (name, value) in inputs(new[0], new[1], new[2]) {
+        assert_eq!(read(name), value, "{name}");
+    }
+    let kept = plan["not_changed"].to_string();
+    for (name, _) in &mine[..2] {
+        assert!(kept.contains(&format!("{name} (")), "{name}: {kept}");
+    }
+    // The documents change to current paths. A reversal keeps them too, when stopped and twice.
+    let mine = write(new[0], new[1]);
+    assert_eq!(fixture.go(false).unwrap()["state"], "current");
+    for stop in [3, 9] {
+        crash_at(&fixture, true, stop).unwrap();
+        untouched(&mine, "stopped reversal");
+        fixture.go(false).unwrap();
+        untouched(&mine, "resumed migration");
+    }
+    fixture.go(true).unwrap();
+    assert_eq!(fixture.go(true).unwrap()["state"], "old");
+    untouched(&mine, "reversal");
+    for (name, value) in inputs(old[0], old[1], old[2]) {
+        assert_eq!(read(name), value, "{name}");
+    }
+}
+
+#[test]
+fn recovery_loop_a_migration_holds_every_lock_or_stops() {
+    if !alone() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let outside = Outside {
+        agents: None,
+        service: &fixture.fake,
+        items: &fixture.fake,
+        free: &free_bytes,
+        checkpoint: &|| Ok(()),
+    };
+    let run = Move {
+        home: fixture.home.clone(),
+        reverse: false,
+        outside: &outside,
+    };
+    let old_queue = fixture.home.join(old_names::old_queue());
+    let hub = crate::local_http::hub_queue_lock_path(&old_queue);
+    let renamed = crate::local_http::hub_queue_lock_path(&fixture.home.join(QUEUE));
+    let life = fixture.home.join(".pigeonmq-lifecycle/lifecycle.lock");
+    let runner = fixture.home.join("pigeonmq-cloud-run.lock");
+    let bridge = fixture
+        .home
+        .join("pigeonmq-cloud-queue.sqlite3.pigeonmq-cloud-codex.lock");
+    let take = |path: &Path| {
+        if !path.exists() {
+            private(path, b"");
+        }
+        try_lock(path).unwrap().unwrap()
+    };
+    let reset = || {
+        for path in [&hub, &renamed, &runner, &bridge] {
+            let _ = fs::remove_file(path);
+        }
+    };
+    let mut admitted = Vec::new();
+
+    // A process that started after the plan and before the locks.
+    let other = take(&life);
+    for _ in 0..2 {
+        assert!(run.hold_locks().unwrap_err().to_string().contains("in use"));
+    }
+    drop(other);
+
+    // Another process acts after the look for lock files. Each case is tried twice.
+    type Act<'a> = &'a dyn Fn() -> Option<File>;
+    let cases: [(&str, Act<'_>); 5] = [
+        ("a hub took the missing hub lock", &|| Some(take(&hub))),
+        ("a runner lock appeared", &|| Some(take(&runner))),
+        ("a held lock file was replaced", &|| {
+            fs::remove_file(&life).unwrap();
+            Some(take(&life))
+        }),
+        ("the hub lock has the other spelling", &|| {
+            Some(take(&renamed))
+        }),
+        ("an app bridge started", &|| {
+            private(&bridge, b"");
+            None
+        }),
+    ];
+    for (name, act) in cases {
+        for _ in 0..2 {
+            reset();
+            let other = RefCell::new(None);
+            if run
+                .hold_locks_around(|| *other.borrow_mut() = act())
+                .is_ok()
+            {
+                admitted.push(name);
+            }
+        }
+    }
+    assert!(admitted.is_empty(), "{admitted:?}");
+
+    // A lock file that nothing holds is not held by the migration until it locks it.
+    reset();
+    let held = run.hold_locks_around(|| private(&hub, b"")).unwrap();
+    assert!(try_lock(&hub).unwrap().is_none());
+    drop(held);
+    // An interrupted run renamed the lock and not the queue. Hold it, and make no second one.
+    reset();
+    private(&renamed, b"");
+    let held = run.hold_locks().unwrap();
+    assert!(try_lock(&renamed).unwrap().is_none());
+    assert!(!hub.exists());
+    drop(held);
+    // With no lock file, the hub lock is made and held.
+    reset();
+    let held = run.hold_locks().unwrap();
+    assert!(try_lock(&hub).unwrap().is_none());
+    drop(held);
+    reset();
+    fixture.go(false).unwrap();
+    fixture.assert_current();
+}
+
+#[test]
 fn a_repeated_run_removes_only_its_own_staged_files() {
     if !alone() {
         return;
@@ -878,6 +1109,10 @@ mod real_keychain {
     #[test]
     #[ignore = "makes a temporary Keychain file"]
     fn a_rename_needs_an_unlocked_keychain_and_never_asks() {
+        // This test runs again with a temporary HOME and a Keychain file of its own.
+        if let Some(file) = std::env::var_os("P999K_TEST_KEYCHAIN") {
+            return rename_in(file.to_str().unwrap());
+        }
         let person = PathBuf::from(std::env::var_os("HOME").unwrap());
         let list = || security(&person, &["list-keychains"]);
         let before = list();
@@ -891,24 +1126,23 @@ mod real_keychain {
         security(user.path(), &["create-keychain", "-p", "test", file]);
         security(user.path(), &["set-keychain-settings", file]);
         security(user.path(), &["list-keychains", "-s", file]);
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "migrate_names::tests::real_keychain::child"])
-            .args(["--nocapture", "--test-threads=1"])
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .args(["--ignored", "--nocapture", "--test-threads=1"])
             .env("HOME", user.path())
             .env("P999K_TEST_KEYCHAIN", file)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        print!("{text}");
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        // A name that matches no test also exits with success.
+        assert!(output.status.success() && text.contains("test result: ok. 1 passed;"));
         assert_eq!(list(), before);
         assert!(!before.contains(file));
     }
 
-    #[test]
-    fn child() {
-        let Some(file) = std::env::var_os("P999K_TEST_KEYCHAIN") else {
-            return;
-        };
-        let file = file.to_str().unwrap();
+    fn rename_in(file: &str) {
         let _no_prompts = cloud_credentials::without_prompts().unwrap();
         let user = PathBuf::from(std::env::var_os("HOME").unwrap());
         let list = security(&user, &["list-keychains"]);
