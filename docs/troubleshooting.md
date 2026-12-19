@@ -154,6 +154,10 @@ Check the JSON counts from the sweep.
 - `uncertain` includes interrupted wakes, claimed answers without proof
   and duplicate replies.
 - `delivered` counts new single exact matches in the original Orca run inbox.
+- `skipped` counts unfinished requests that the sweep did not check because
+  their lock was busy. A running `p-999k_ask`, `relay-complete` or another
+  sweep can hold it, and some requests share a lock. A skipped request is in
+  no other count. Run the command again.
 
 Check `999k doctor` under `orca_relay.errors` for wake and reply errors,
 and its `warnings` for a `relay` entry whenever something needs review.

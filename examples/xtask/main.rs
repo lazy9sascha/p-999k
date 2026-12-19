@@ -32,6 +32,7 @@ const RECOVERY: &[&str] = &[
     "migrate_names::tests::recovery_loop_a_migration_holds_every_lock_or_stops",
     "migrate_names::tests::recovery_loop_a_migration_rewrites_only_the_json_files_of_999k",
     "migrate_names::tests::recovery_loop_unfinished_migration_closes_the_added_mailbox_queue",
+    "cloud_service::tests::recovery_loop_service_refuses_unsafe_tunnel_files_before_ssh",
 ];
 
 // Unit and integration cases share the `async_relay::` filter.
@@ -41,6 +42,7 @@ const RELAY_RECOVERY: &[&str] = &[
     "async_relay::tests::a_failed_reply_goes_to_review_and_never_replays",
     "async_relay::tests::old_uncertain_entry_needs_owner_rearm_and_closed_chat_stays_pending",
     "async_relay::tests::sweep_sends_duplicate_statuses_to_review",
+    "async_relay::tests::a_lock_contended_question_is_skipped_until_its_holder_finishes",
     "async_relay::tests::same_question_id_is_rejected_across_peer_scopes_before_send",
     "async_relay::tests::complete_fails_closed_on_identity_scope_phase_and_missing_work",
     "async_relay::an_arrival_between_reads_cannot_hide_a_duplicate_reply",
