@@ -5,6 +5,7 @@ use p_999k::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     fs::{self, File, Metadata},
     io::{self, BufRead, Read, Write},
     os::{
@@ -15,7 +16,6 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -221,16 +221,17 @@ fn verified_socket_peer(path: &Path, stream: &UnixStream, owner: &Owner) -> bool
 }
 
 /// The path, device, inode, process, and socket change time of one hub. The
-/// path separates two homes, and the change time separates a recreated socket
-/// at the same path; Linux hands a deleted socket's inode to the next socket
-/// at once. The owner file keeps its recorded format.
+/// path separates two homes and the process a restarted hub. The change time
+/// records which socket at one path an answer came from, so a rebound socket
+/// with a new change time misses the cache; Linux hands a deleted socket's
+/// inode to the next socket at once. The owner file keeps its format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hub {
     path: PathBuf,
     device: u64,
     inode: u64,
     pid: u32,
-    change: (i64, u64),
+    change: (i64, i64),
 }
 
 fn connect(home: &Path, route: &str) -> io::Result<(UnixStream, Hub)> {
@@ -258,10 +259,7 @@ fn connect(home: &Path, route: &str) -> io::Result<(UnixStream, Hub)> {
             device: owner.device,
             inode: owner.inode,
             pid: owner.pid,
-            change: (
-                checked.ctime(),
-                u64::try_from(checked.ctime_nsec()).unwrap_or(u64::MAX),
-            ),
+            change: (checked.ctime(), checked.ctime_nsec() as i64),
         },
     ))
 }
@@ -281,18 +279,18 @@ fn route_for(mailbox: &str) -> io::Result<String> {
     }
 }
 
-/// Whether the hub behind a socket lists the current tool names. A restarted hub has another
-/// identity, so its answer is read again.
-static CURRENT_NAMES: Mutex<Option<(Hub, bool)>> = Mutex::new(None);
+thread_local! {
+    /// Whether the hub behind a socket lists the current tool names. A hub
+    /// with another identity is read again. The answer is kept per thread, so
+    /// one thread's list never answers another thread's call.
+    static CURRENT_NAMES: RefCell<Option<(Hub, bool)>> = const { RefCell::new(None) };
+}
 
 fn uses_current_names(hub: &Hub) -> Option<bool> {
-    let known = CURRENT_NAMES
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    match &*known {
+    CURRENT_NAMES.with(|known| match &*known.borrow() {
         Some((known, current)) if known == hub => Some(*current),
         _ => None,
-    }
+    })
 }
 
 fn exchange(home: &Path, route: &str, token: &str, request: &Value) -> io::Result<Value> {
@@ -405,9 +403,7 @@ fn exchange_on(
                     .is_some_and(|name| name.starts_with("p-999k_"))
             })
         });
-        *CURRENT_NAMES
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some((hub, current));
+        CURRENT_NAMES.with(|known| *known.borrow_mut() = Some((hub, current)));
         translate_tool_list(&mut reply, canonical_tool_name);
     }
     Ok(reply)
@@ -875,9 +871,7 @@ mod tests {
             pid: 3,
             change: (4, 5),
         };
-        *CURRENT_NAMES
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some((recorded.clone(), false));
+        CURRENT_NAMES.with(|known| *known.borrow_mut() = Some((recorded.clone(), false)));
         // The same device, inode, and process serve another home's socket.
         let other_home = Hub {
             path: PathBuf::from("/tmp/second/mcp.sock"),
@@ -892,8 +886,21 @@ mod tests {
         assert_eq!(uses_current_names(&recreated), None);
         // The recorded hub still gets its own cached answer.
         assert_eq!(uses_current_names(&recorded), Some(false));
-        *CURRENT_NAMES
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+        CURRENT_NAMES.with(|known| *known.borrow_mut() = None);
+    }
+
+    #[test]
+    fn connect_records_the_socket_path_and_change_time() {
+        let home = tempfile::Builder::new()
+            .prefix("p999k-stdio")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let _socket = bind(home.path(), &["/codex/mcp".into()]).unwrap();
+        let path = socket_path(home.path());
+        let (_, hub) = connect(home.path(), "/codex/mcp").unwrap();
+        let meta = metadata(&path).unwrap();
+        assert_eq!(hub.path, path);
+        assert_eq!(hub.change, (meta.ctime(), meta.ctime_nsec() as i64));
     }
 }
