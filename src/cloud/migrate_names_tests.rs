@@ -504,7 +504,11 @@ fn assert_closed(fixture: &Fixture) {
         && old_names::journal(&fixture.home).unwrap().unwrap()["complete"] != true
     {
         assert!(cloud_setup::require_home(&fixture.home).is_err());
-        for name in [QUEUE.to_owned(), old_names::old_queue()] {
+        for name in [
+            QUEUE.to_owned(),
+            old_names::old_queue(),
+            LOCAL_QUEUE.to_owned(),
+        ] {
             let path = fixture.home.join(name);
             if path.exists() {
                 assert!(Queue::open(&path).is_err(), "{path:?}");
@@ -513,6 +517,252 @@ fn assert_closed(fixture: &Fixture) {
     }
     // The old queue name always exists, so 0.3.18 cannot create an empty queue.
     assert!(fixture.home.join(old_names::old_queue()).exists());
+}
+
+/// An added mailbox of a home, with one request that waits in its queue.
+fn add_mailbox(home: &Path) -> PathBuf {
+    crate::runtime_profiles::init(home, ADDED, true).unwrap();
+    let queue = home.join(LOCAL_QUEUE);
+    let mut envelope = request("added");
+    envelope.recipient = ADDED.into();
+    Queue::open_existing(&queue)
+        .unwrap()
+        .send(envelope)
+        .unwrap();
+    queue
+}
+
+const ADDED: &str = "synthetic-added";
+
+fn assert_usable(home: &Path) {
+    let queue = home.join(LOCAL_QUEUE);
+    assert_eq!(
+        crate::runtime_profiles::load(home).unwrap().profiles.len(),
+        1
+    );
+    let repeated = crate::runtime_profiles::init(home, ADDED, true).unwrap();
+    assert_eq!(repeated["created"], false);
+    let mut envelope = request("added");
+    envelope.recipient = ADDED.into();
+    let replay = Queue::open(&queue).unwrap().send(envelope).unwrap();
+    assert!(replay.duplicate, "the waiting request was lost");
+}
+
+fn assert_added_closed(home: &Path) {
+    let queue = home.join(LOCAL_QUEUE);
+    let written = Queue::open(&queue).and_then(|mut queue| queue.send(request("stopped")));
+    assert!(written.is_err(), "a write reached the added mailbox queue");
+    assert!(Queue::open(&queue).is_err());
+    assert!(Queue::open_existing(&queue).is_err());
+    assert!(generation::active_storage(&queue, ADDED).is_err());
+    assert!(generation::retire(&queue, ADDED).is_err());
+    for refused in [
+        crate::runtime_profiles::load(home).map(drop),
+        crate::runtime_profiles::init(home, ADDED, true).map(drop),
+        crate::runtime_profiles::init(home, "synthetic-new", true).map(drop),
+        crate::runtime_profiles::remove(home, ADDED).map(drop),
+        crate::runtime_profiles::remove(home, "synthetic-absent").map(drop),
+    ] {
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("is not finished"), "{error}");
+    }
+}
+
+const PROBE: &str = "P999K_TEST_PROBE";
+
+/// The child of `open_from`: try one path from the directory that the process started in.
+fn answered_probe() -> bool {
+    let Some(path) = std::env::var_os(PROBE) else {
+        return false;
+    };
+    let existing = Queue::open_existing(&path).is_ok();
+    println!("probe {existing} {}", Queue::open(&path).is_ok());
+    true
+}
+
+/// Whether `open_existing`, then `open`, accept a path from this working directory. A child
+/// process has its own working directory, so other tests keep theirs.
+fn open_from(directory: &Path, path: &str) -> [bool; 2] {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(PROBE, path)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (_, answer) = text.split_once("probe ").expect("the child answered");
+    let mut words = answer.split_whitespace().map(|word| word == "true");
+    [words.next().unwrap(), words.next().unwrap()]
+}
+
+fn version_of(queue: &Path) -> i64 {
+    rusqlite::Connection::open(queue)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
+/// The volume of this home reads two spellings of a name as one file.
+fn folds_case(home: &Path) -> bool {
+    home.join(".999K-MIGRATION").exists()
+}
+
+#[test]
+fn recovery_loop_unfinished_migration_closes_the_added_mailbox_queue() {
+    if answered_probe() || !alone() {
+        return;
+    }
+    for (reverse, resume) in [(false, true), (false, false), (true, true), (true, false)] {
+        let fixture = Fixture::new();
+        let neighbor = fixture.root.path().canonicalize().unwrap().join("neighbor");
+        add_mailbox(&fixture.home);
+        add_mailbox(&neighbor);
+        if reverse {
+            fixture.go(false).unwrap();
+        }
+        crash_at(&fixture, reverse, 1).unwrap();
+
+        let stopped = fixture.tree();
+        for _ in 0..2 {
+            assert_added_closed(&fixture.home);
+            assert_eq!(fixture.tree(), stopped);
+        }
+        assert_usable(&neighbor);
+        let local = fixture.home.join(LOCAL_MAILBOXES);
+        assert_eq!(open_from(&local, "mailboxes.sqlite3"), [false; 2]);
+        assert_eq!(
+            open_from(&neighbor.join(LOCAL_MAILBOXES), "mailboxes.sqlite3"),
+            [true; 2]
+        );
+        if folds_case(&fixture.home) {
+            for alias in [
+                "LOCAL-MAILBOXES/MAILBOXES.sqlite3",
+                "Local-Mailboxes/mailboxes.sqlite3",
+                "local-mailboxes/Mailboxes.SQLite3",
+            ] {
+                let path = fixture.home.join(alias);
+                assert!(Queue::open_existing(&path).is_err(), "{alias}");
+                assert!(Queue::open(&path).is_err(), "{alias}");
+                assert!(generation::active_storage(&path, ADDED).is_err(), "{alias}");
+                assert!(generation::retire(&path, ADDED).is_err(), "{alias}");
+            }
+        }
+        assert_eq!(fixture.tree(), stopped);
+
+        // A journal that cannot be read keeps the queue closed.
+        let journal = old_names::journal_path(&fixture.home);
+        let saved = fs::read(&journal).unwrap();
+        private(&journal, b"{ not json");
+        assert!(Queue::open(fixture.home.join(LOCAL_QUEUE)).is_err());
+        assert!(crate::runtime_profiles::load(&fixture.home).is_err());
+        assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+        assert_eq!(fixture.tree(), stopped);
+        private(&journal, &saved);
+
+        fixture.go(reverse == resume).unwrap();
+        assert_usable(&fixture.home);
+    }
+
+    // Nothing is created for a queue that did not exist when the migration stopped.
+    let fixture = Fixture::new();
+    let queue = fixture.home.join(LOCAL_QUEUE);
+    fs::remove_file(&queue).unwrap();
+    let local = fixture.home.join(LOCAL_MAILBOXES);
+    // The snapshot reads every file below the fixture root, so dangling links live elsewhere.
+    let links = tempfile::tempdir().unwrap();
+    let outside = links.path().canonicalize().unwrap();
+    // A bare name gets the schema of the directory that it lands in, as an absolute path does.
+    for (directory, name, version) in [
+        (
+            &fixture.home,
+            "synthetic-bare.sqlite3",
+            old_names::OLD_SCHEMA_VERSION,
+        ),
+        (&local, "mailboxes.sqlite3", old_names::OLD_SCHEMA_VERSION),
+        (&outside, "synthetic-bare.sqlite3", p_999k::SCHEMA_VERSION),
+    ] {
+        assert_eq!(open_from(directory, name), [false, true]);
+        assert_eq!(version_of(&directory.join(name)), version, "{directory:?}");
+        fs::remove_file(directory.join(name)).unwrap();
+    }
+    // SQLite would read a `file:` URI as another name, so no queue is opened from one.
+    assert_eq!(
+        open_from(&outside, "file:synthetic-uri.sqlite3"),
+        [false; 2]
+    );
+    assert!(!outside.join("synthetic-uri.sqlite3").exists());
+    assert_eq!(open_from(&outside, "./file:literal.sqlite3"), [false, true]);
+    assert!(outside.join("file:literal.sqlite3").is_file());
+    crash_at(&fixture, false, 1).unwrap();
+    let stopped = fixture.tree();
+    let uri = format!("file:{}/synthetic-uri.sqlite3", fixture.home.display());
+    let writable = format!("{uri}?mode=rwc");
+    assert!(matches!(
+        Queue::open(&uri),
+        Err(p_999k::Error::Invalid("unsupported_queue_uri"))
+    ));
+    // Other names for the home queue, the added queue, and the directory of the added queue.
+    std::os::unix::fs::symlink(fixture.home.join(QUEUE), outside.join("home-queue")).unwrap();
+    std::os::unix::fs::symlink(&queue, outside.join("added-queue")).unwrap();
+    std::os::unix::fs::symlink(&local, outside.join("added")).unwrap();
+    assert!(!fixture.home.join(QUEUE).exists());
+    let mut absent = vec![
+        (&fixture.home, QUEUE),
+        (&fixture.home, "mailboxes.sqlite3"),
+        (&fixture.home, "local-mailboxes/mailboxes.sqlite3"),
+        (&local, "mailboxes.sqlite3"),
+        (&local, "./mailboxes.sqlite3"),
+        (&local, "../999k-cloud-queue.sqlite3"),
+        (&outside, "home-queue"),
+        (&outside, "added-queue"),
+        (&outside, "added/mailboxes.sqlite3"),
+        (&outside, uri.as_str()),
+        (&outside, writable.as_str()),
+        (&local, "file:mailboxes.sqlite3"),
+    ];
+    if folds_case(&fixture.home) {
+        absent.extend([
+            (&fixture.home, "999K-CLOUD-QUEUE.sqlite3"),
+            (&fixture.home, "LOCAL-MAILBOXES/MAILBOXES.sqlite3"),
+            (&local, "MAILBOXES.sqlite3"),
+        ]);
+    }
+    for _ in 0..2 {
+        assert!(Queue::open(&queue).is_err());
+        assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+        for (directory, path) in &absent {
+            assert_eq!(open_from(directory, path), [false; 2], "{path}");
+            assert_eq!(fixture.tree(), stopped, "{path}");
+        }
+    }
+    // Queues in memory are no files of the home.
+    assert_eq!(open_from(&fixture.home, ":memory:"), [false, true]);
+    // Another queue beside the added one stays open, and so does a distinct layout where the
+    // volume keeps two spellings apart.
+    assert_eq!(open_from(&local, "synthetic-other.sqlite3"), [false, true]);
+    fs::remove_file(local.join("synthetic-other.sqlite3")).unwrap();
+    if !folds_case(&fixture.home) {
+        let distinct = fixture.home.join("LOCAL-MAILBOXES");
+        mkdir(&distinct);
+        for (directory, path) in [
+            (&distinct, "mailboxes.sqlite3"),
+            (&distinct, "MAILBOXES.sqlite3"),
+            (&local, "MAILBOXES.sqlite3"),
+        ] {
+            assert_eq!(open_from(directory, path), [false, true], "{path}");
+            fs::remove_file(directory.join(path)).unwrap();
+        }
+        fs::remove_dir(&distinct).unwrap();
+    }
+    fs::remove_dir_all(fixture.home.join(LOCAL_MAILBOXES)).unwrap();
+    assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+    assert!(!fixture.home.join(LOCAL_MAILBOXES).exists());
+    // A home with hub files accepts a mailbox only in a directory that it already has.
+    fixture.go(false).unwrap();
+    mkdir(&fixture.home.join(LOCAL_MAILBOXES));
+    add_mailbox(&fixture.home);
+    assert_usable(&fixture.home);
 }
 
 #[test]

@@ -31,6 +31,7 @@ const RECOVERY: &[&str] = &[
     "cloud_transport::providers::tests::recovery_loop_tunnel_preflight_follows_the_home_spelling",
     "migrate_names::tests::recovery_loop_a_migration_holds_every_lock_or_stops",
     "migrate_names::tests::recovery_loop_a_migration_rewrites_only_the_json_files_of_999k",
+    "migrate_names::tests::recovery_loop_unfinished_migration_closes_the_added_mailbox_queue",
 ];
 
 // Unit and integration cases share the `async_relay::` filter.

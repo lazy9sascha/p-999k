@@ -59,6 +59,9 @@ The optional generic `/mcp` route requires a JSON object for tool arguments. Use
 
 Pass `--db` to `codex-queue` to select its queue database.
 
+A `--db` or `--queue` value is a file path, not a SQLite URI. 999K does not open or create a
+queue from a path that starts with `file:`. For a file with such a name, write `./file:name`.
+
 ### Replacements for retired CLI commands
 
 Use a Bearer token for a profile or API that already allows the operation.
@@ -706,6 +709,8 @@ If the command stops, the hub
 does not start until you run the same command again, or add `--reverse` to undo it.
 `999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
 `resume` and `go_back`.
+The [local mailboxes](#stage-local-mailboxes) of that home stay closed too. `init`, `remove`,
+and `serve-hub --mailbox-home` refuse until the move or the reversal finishes.
 
 The command changes nothing if one of these is true:
 

@@ -176,6 +176,8 @@ fn root(home: &Path, create_home: bool) -> io::Result<PathBuf> {
         return Err(err);
     }
     let home = owner_directory(home)?;
+    // Check before any lock, directory, or queue is created below this home.
+    p_999k::old_names::unfinished(&home)?;
     let root = home.join(ROOT);
     if create_home
         && matches!(root.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)

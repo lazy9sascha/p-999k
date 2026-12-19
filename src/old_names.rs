@@ -244,17 +244,22 @@ pub fn strays(home: &Path) -> Vec<String> {
     found
 }
 
+/// The file that SQLite makes for this queue path, resolved from the working directory. None
+/// means that SQLite keeps the queue in memory or in a temporary file.
+fn on_disk(queue: &Path) -> Option<PathBuf> {
+    if queue.as_os_str().is_empty() || queue == Path::new(":memory:") {
+        return None;
+    }
+    Some(std::path::absolute(queue).unwrap_or_else(|_| queue.into()))
+}
+
 /// A queue that is created under an old name, or in a home that still has old names.
 pub(crate) fn uses_old_queue(path: &Path) -> bool {
     let named_old = path
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| current_name(name).is_some());
-    named_old
-        || path
-            .parent()
-            .filter(|home| !home.as_os_str().is_empty())
-            .is_some_and(is_old)
+    named_old || on_disk(path).is_some_and(|queue| queue.parent().is_some_and(is_old))
 }
 
 /// Resolve a current file name to the spelling that this home uses.
@@ -320,17 +325,79 @@ pub fn same_command(left: &str, right: &str) -> bool {
 
 /// Stop before a home with two sets of names, or with an unfinished migration, is used.
 pub fn check(home: &Path) -> io::Result<()> {
+    unfinished(home)?;
+    // The guard proves that the migration finished, so a later stray file changes nothing.
+    if is_guard(&home.join(old_queue())) {
+        return Ok(());
+    }
+    one_set(home)
+}
+
+/// Stop when a migration of this home did not finish.
+pub fn unfinished(home: &Path) -> io::Result<()> {
     if let Some(stopped) = stopped(home)? {
         return Err(io::Error::other(format!(
             "The name migration of this home is not finished. Resume it with `{}`, or go back with `{}`",
             stopped.resume, stopped.go_back
         )));
     }
-    // The guard proves that the migration finished, so a later stray file changes nothing.
-    if is_guard(&home.join(old_queue())) {
-        return Ok(());
+    Ok(())
+}
+
+/// A migration stopped, or its record cannot be read, in the home of this queue. The queue of
+/// added mailboxes, `local-mailboxes/mailboxes.sqlite3`, belongs to the home one level up.
+pub(crate) fn closes(queue: &Path) -> bool {
+    on_disk(queue).is_some_and(|queue| closed_at(&linked(queue.clone())) || closed_at(&queue))
+}
+
+/// SQLite follows a link at the queue name, also to a file that it then creates.
+fn linked(mut path: PathBuf) -> PathBuf {
+    for _ in 0..32 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        path = path
+            .parent()
+            .map_or(target.clone(), |from| from.join(&target));
     }
-    one_set(home)
+    path
+}
+
+fn closed_at(queue: &Path) -> bool {
+    let (Some(directory), Some(name)) = (queue.parent(), queue.file_name()) else {
+        return false;
+    };
+    let unfinished = |home: &Path| !matches!(stopped(home), Ok(None));
+    // The directory as written, and the one that it leads to.
+    std::iter::once(directory.into())
+        .chain(fs::canonicalize(directory))
+        .any(|directory: PathBuf| {
+            unfinished(&directory)
+                || directory
+                    .parent()
+                    .is_some_and(|home| is_added(home, &directory, name) && unfinished(home))
+        })
+}
+
+/// This is the queue of added mailboxes of `home`, under any spelling that the volume reads as
+/// that file. Where the volume keeps two spellings apart, they are two files.
+fn is_added(home: &Path, directory: &Path, name: &std::ffi::OsStr) -> bool {
+    const DIRECTORY: &str = "local-mailboxes";
+    const FILE: &str = "mailboxes.sqlite3";
+    if directory.file_name() == Some(DIRECTORY.as_ref()) && name == FILE {
+        return true;
+    }
+    let expected = home.join(DIRECTORY);
+    same_file(directory, &expected)
+        && (same_file(&directory.join(name), &expected.join(FILE))
+            // A queue that does not exist yet has no identity. Ask how the volume reads case.
+            || name.eq_ignore_ascii_case(FILE)
+                && same_file(&home.join(DIRECTORY.to_ascii_uppercase()), &expected))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    let identity = |path| fs::metadata(path).map(|file| (file.dev(), file.ino())).ok();
+    identity(left).is_some_and(|left| identity(right) == Some(left))
 }
 
 /// Stop when a home holds names of both sets.
