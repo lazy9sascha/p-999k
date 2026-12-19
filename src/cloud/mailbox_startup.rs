@@ -104,7 +104,7 @@ pub(crate) fn bindings(home: &Path, manifest: Option<&Manifest>) -> Vec<Binding>
 /// identities, peers, or grants can be expressed in this file.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestFile {
+pub(crate) struct ManifestFile {
     #[serde(default)]
     registration: Option<String>,
     profiles: Vec<ManifestEntry>,

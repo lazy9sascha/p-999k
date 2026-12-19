@@ -755,9 +755,19 @@ fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
     for directory in ["archive", "codex-state"] {
         mkdir(&at(directory));
     }
-    // A person's documents. The last three are close to an input of 999K, and are not one.
+    // A person's documents. All but the first two are close to an input of 999K, and are not one.
     let documents = |registration: &str, policy: &str| {
-        let registration = at(registration);
+        let (registration, policy) = (at(registration), at(policy));
+        let identity = json!({"device":1,"inode":1});
+        let relay = json!({"registration":registration,"state":policy,"command":"/usr/bin/true",
+            "mailboxes":["muse"],"interval_secs":1});
+        let grant = json!({"principal":"muse","mailbox":"muse","token_sha256":"keychain",
+            "operations":["read"],"enabled":true,"expires_at_ms":1,"registration":registration});
+        let with = |key: &str, value: Value| {
+            let mut changed = grant.clone();
+            changed[key] = value;
+            changed
+        };
         [
             (
                 "my-notes.json",
@@ -779,46 +789,133 @@ fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
                 "team.json",
                 json!({"principal":"me","mailbox":"desk","registration":registration}),
             ),
+            (
+                "typed-manifest.json",
+                json!({"profiles":[{"adapter":1,"route":"/muse/mcp","policy":policy}]}),
+            ),
+            (
+                "rows.json",
+                json!({"profiles":[["muse","/muse/mcp",policy]]}),
+            ),
+            (
+                "access-list.json",
+                json!({"principals":[{"id":"me","token_sha256":"0","operations":policy}]}),
+            ),
+            (
+                "hooks.json",
+                json!({"principals":[],
+                    "events":{"callback_hosts":[],"resolver":registration,"note":policy}}),
+            ),
+            ("switches.json", with("enabled", json!("yes"))),
+            ("verbs.json", with("operations", json!(["deploy"]))),
+            ("mail-list.json", with("senders", json!({"note":policy}))),
+            (
+                "editor.json",
+                json!({"thread_id":7,"endpoint":policy,"cwd":"/tmp","registration":registration}),
+            ),
+            (
+                "ports.json",
+                json!({"hub_port":"8080","hub_token_file":policy}),
+            ),
+            (
+                "releases.json",
+                json!({"version":1,"queue_identity":policy}),
+            ),
+            (
+                "inventory.json",
+                json!({"version":1,"queue_identity":{"device":1,"inode":2,"note":policy}}),
+            ),
+            (
+                "pairs.json",
+                json!({"version":1,"queue_identity":[1,2],"email_relay":relay}),
+            ),
+            (
+                "mail-setup.json",
+                json!({"version":1,"queue_identity":identity,
+                    "email_relay":{"registration":registration,"command":"/usr/bin/true"}}),
+            ),
+            (
+                "tunnels.json",
+                json!({"version":1,"queue_identity":identity,"dot_tunnel":{"home":policy}}),
+            ),
         ]
     };
     let write = |registration: &str, policy: &str| {
-        documents(registration, policy).map(|(name, value)| {
-            let bytes = serde_json::to_vec_pretty(&value).unwrap();
-            private(&at(name), &bytes);
-            (name, bytes)
-        })
+        let mut written: Vec<_> = documents(registration, policy)
+            .map(|(name, value)| (name, serde_json::to_vec_pretty(&value).unwrap()))
+            .into();
+        // A repeated key stops every reader of 999K. Only text can hold one.
+        let registration = json!(at(registration));
+        written.push((
+            "twice.json",
+            format!(
+                r#"{{"thread_id":"t","thread_id":"t","endpoint":"/e","cwd":"/c","registration":{registration}}}"#
+            )
+            .into_bytes(),
+        ));
+        for (name, bytes) in &written {
+            private(&at(name), bytes);
+        }
+        written
     };
     // Inputs of 999K under names that a person chose. Each holds paths that must follow the home.
+    // A disabled or expired policy, and a token that is not created yet, still move.
     let inputs = |registration: &str, policy: &str, token: &str| {
+        let (grok, home) = (policy.replace("-muse-", "-grok-bot-"), fixture.home.clone());
         let (registration, policy, token) = (at(registration), at(policy), at(token));
         [
             (
                 "profiles.json",
-                json!({"registration":registration,
-                    "profiles":[{"adapter":"muse","route":"/muse/mcp","policy":policy}]}),
+                json!({"registration":registration,"profiles":[
+                    {"adapter":"muse","route":"/muse/mcp","policy":policy},
+                    {"adapter":"grok-bot","route":"/grok/mcp","policy":grok,"wake_files_dir":home}]}),
             ),
             (
                 "approved-policy.json",
-                json!({"principal":"p","mailbox":"muse","token_sha256":"0","enabled":true,
-                    "operations":[],"expires_at_ms":1,"registration":registration}),
+                json!({"principal":"muse","mailbox":"muse","token_sha256":"keychain","enabled":false,
+                    "operations":["read","send"],"expires_at_ms":1,"registration":registration}),
+            ),
+            (
+                "older-policy.json",
+                json!({"principal":"grok-bot","mailbox":"grok-bot","token_sha256":"0".repeat(64),
+                    "enabled":true,"operations":["wait","reply"],"expires_at_ms":u64::MAX,
+                    "senders":["muse"],"registration":registration}),
+            ),
+            (
+                "dot.json",
+                json!({"principal":"p","mailbox":"dot","token_sha256":"0".repeat(64),"enabled":true,
+                    "registration":registration,
+                    "events":{"callback_hosts":["a.example"],"resolver":token}}),
             ),
             (
                 "bearers.json",
-                json!({"principals":[],"events":{"callback_hosts":[],"resolver":token}}),
+                json!({"principals":[{"id":"codex-cloud","token_sha256":"keychain",
+                        "operations":["request","inspect_dlq"],"send_to":[],"mailboxes":[],
+                        "revoked":true}],
+                    "events":{"callback_hosts":[],"resolver":token,"allow_nonexpiring":false}}),
             ),
             (
                 "codex-binding.json",
-                json!({"thread_id":"t","endpoint":"/tmp/app.sock","cwd":"/tmp",
-                    "registration":registration}),
+                json!({"thread_id":"t","endpoint":"/tmp/app.sock","cwd":home,
+                    "approved_inputs":["old"],"registration":registration}),
             ),
             (
                 "a2a.json",
-                json!({"hub_port":1,"hub_token_file":token,"endpoint":"https://agent.example.com"}),
+                json!({"hub_port":1,"hub_token_file":token,"agent_token_file":null,
+                    "endpoint":"https://agent.example.com"}),
+            ),
+            (
+                "a2a-card.json",
+                json!({"mailbox":"helper","stream":true,"hub_port":1,"hub_token_file":token,
+                    "agent_card_url":"https://agent.example.com/card","agent_token_file":token}),
             ),
             (
                 "companions.json",
-                json!({"version":1,"queue_identity":{"device":1,"inode":1},
-                    "email_relay":{"registration":registration,"command":"/usr/bin/true"}}),
+                json!({"version":1,"queue_identity":{"device":1,"inode":1},"codex_tunnel":null,
+                    "dot_tunnel":{"executable":"/usr/bin/true","args":[token],
+                        "working_directory":home,"home":home,"path":[home]},
+                    "email_relay":{"registration":registration,"state":policy,
+                        "command":"/usr/bin/true","mailboxes":["muse"],"interval_secs":1}}),
             ),
             (
                 "codex-state/codex-local-receiver.json",
@@ -842,24 +939,45 @@ fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
         private(&at(name), &serde_json::to_vec(&value).unwrap());
     }
     let mine = write(old[0], old[1]);
-    let untouched = |mine: &[(&str, Vec<u8>)], note: &str| {
-        for (name, bytes) in mine {
-            assert_eq!(&fs::read(at(name)).unwrap(), bytes, "{note}: {name}");
+    let changed = |mine: &[(&'static str, Vec<u8>)]| -> BTreeSet<&'static str> {
+        mine.iter()
+            .filter(|(name, bytes)| &fs::read(at(name)).unwrap() != bytes)
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    let untouched = |mine: &[(&'static str, Vec<u8>)], note: &str| {
+        assert_eq!(changed(mine), BTreeSet::new(), "{note}");
+    };
+    let listed = |plan: &Value, mine: &[(&'static str, Vec<u8>)]| {
+        let kept = plan["not_changed"].to_string();
+        for (name, _) in mine {
+            assert!(kept.contains(&format!("{name} (")), "{name}: {kept}");
         }
     };
 
-    // Stop after the JSON step began, then continue.
-    crash_at(&fixture, false, 9).unwrap();
-    untouched(&mine, "stopped migration");
+    // Stop inside the JSON step, right after an input under a chosen name is rewritten.
+    let stop_in_json = |reverse: bool| {
+        let before = fs::read(at("a2a.json")).unwrap();
+        let result = fixture.go_with(reverse, true, &|| {
+            if fs::read(at("a2a.json")).unwrap() == before {
+                Ok(())
+            } else {
+                Err(fail("synthetic crash"))
+            }
+        });
+        assert_eq!(result.unwrap_err().to_string(), "synthetic crash");
+    };
+
+    // Stop the migration there, then continue.
+    stop_in_json(false);
+    let mut rewritten = changed(&mine);
     let plan = fixture.go(false).unwrap();
-    untouched(&mine, "migration");
+    rewritten.extend(changed(&mine));
+    assert_eq!(rewritten, BTreeSet::new(), "stopped and resumed migration");
     for (name, value) in inputs(new[0], new[1], new[2]) {
         assert_eq!(read(name), value, "{name}");
     }
-    let kept = plan["not_changed"].to_string();
-    for (name, _) in &mine[..2] {
-        assert!(kept.contains(&format!("{name} (")), "{name}: {kept}");
-    }
+    listed(&plan, &mine);
     // The documents change to current paths. A reversal keeps them too, when stopped and twice.
     let mine = write(new[0], new[1]);
     assert_eq!(fixture.go(false).unwrap()["state"], "current");
@@ -869,7 +987,9 @@ fn recovery_loop_a_migration_rewrites_only_the_json_files_of_999k() {
         fixture.go(false).unwrap();
         untouched(&mine, "resumed migration");
     }
-    fixture.go(true).unwrap();
+    stop_in_json(true);
+    untouched(&mine, "reversal stopped in the JSON step");
+    listed(&fixture.go(true).unwrap(), &mine);
     assert_eq!(fixture.go(true).unwrap()["state"], "old");
     untouched(&mine, "reversal");
     for (name, value) in inputs(old[0], old[1], old[2]) {

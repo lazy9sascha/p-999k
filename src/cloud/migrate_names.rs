@@ -3,16 +3,21 @@
 //! The journal records how many steps apply to the home. Each step reaches the same result
 //! from a partly finished state, so a repeated command continues after an interruption.
 use crate::{
+    a2a_receiver, auth,
     cloud_credentials::{self, Item, ItemNames, SLUGS, SystemItems},
-    cloud_setup,
+    cloud_service::CompanionsManifest,
+    cloud_setup, lifecycle_profile,
     lifecycle_service::{LaunchControl, SystemLaunchctl, ensure_plist, installed_args},
+    mailbox_startup::ManifestFile,
 };
 use p_999k::{
     mailbox_generation as generation,
+    mcp_request::strict_json,
     old_names::{self, HOSTED_LABEL, HUB_LABEL, LIFECYCLE, MIGRATION, OLD_LIFECYCLE, QUEUE},
     private_file::{exchange, is_unpublished, open_private_file, replace_private},
 };
 use rusqlite::{Connection, OpenFlags};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -703,7 +708,7 @@ impl Move<'_> {
             if path.symlink_metadata()?.is_dir() {
                 continue;
             }
-            let Some(mut value) = read_json(&path) else {
+            let Some((bytes, mut value)) = read_json(&path) else {
                 if self.writes_json(&path) {
                     found.unread.push(path);
                 } else {
@@ -711,7 +716,7 @@ impl Move<'_> {
                 }
                 continue;
             };
-            let ours = self.writes_json(&path) || is_input(&value);
+            let ours = self.writes_json(&path) || is_input(&bytes);
             if !self.rewrite(&mut value, "") {
                 continue;
             }
@@ -978,59 +983,64 @@ impl JsonFiles {
     }
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+fn read_json(path: &Path) -> Option<(Vec<u8>, Value)> {
     let mut bytes = Vec::new();
     open_private_file(path)
         .ok()?
         .take(JSON_LIMIT)
         .read_to_end(&mut bytes)
         .ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let value = serde_json::from_slice(&bytes).ok()?;
+    Some((bytes, value))
 }
 
-/// A document that 999K reads from a path that a person chooses. Each loader rejects other
-/// keys, so a document with one more key belongs to that person.
-fn is_input(value: &Value) -> bool {
-    let has = |value: &Value, required: &str, optional: &str| {
-        value.as_object().is_some_and(|map| {
-            required.split(' ').all(|key| map.contains_key(key))
-                && map.keys().all(|key| {
-                    let mut known = required.split(' ').chain(optional.split(' '));
-                    known.any(|known| known == key)
-                })
-        })
+/// A document that 999K reads from a path that a person chooses. The serde type of a loader
+/// must read it, so a wrong type, one more key at any level, or a repeated key leaves it to
+/// that person. Values are not checked, so a disabled or expired policy still moves.
+fn is_input(bytes: &[u8]) -> bool {
+    let Ok(value) = strict_json(bytes) else {
+        return false;
     };
-    let each = |key: &str, required, optional| {
-        value[key]
-            .as_array()
-            .is_some_and(|list| list.iter().all(|item| has(item, required, optional)))
-    };
-    // Hub profile manifest.
-    has(value, "profiles", "registration")
-        && each("profiles", "adapter route policy", "wake_files_dir")
+    let schemas: &[fn(&Value) -> bool] = &[
+        // Hub profile manifest.
+        reads::<ManifestFile>,
         // Bearer policy.
-        || has(value, "principals", "events")
-            && each(
-                "principals",
-                "id token_sha256 operations",
-                "send_to mailboxes revoked",
-            )
-        // Connector policy.
-        || has(
-            value,
-            "principal mailbox token_sha256 enabled",
-            "operations senders expires_at_ms registration events",
-        )
-        // Codex receiver binding.
-        || has(value, "thread_id endpoint cwd registration", "approved_inputs")
-        // A2A receiver binding.
-        || has(
-            value,
-            "hub_port hub_token_file",
-            "mailbox endpoint agent_card_url stream agent_token_file",
-        )
-        // Run companions.
-        || has(value, "version queue_identity", "dot_tunnel codex_tunnel email_relay")
+        reads::<auth::Policy>,
+        // Connector policies. The Muse shape covers Grok Bot and the narrower lifecycle one.
+        reads::<auth::MusePolicy>,
+        reads::<lifecycle_profile::DotPolicy>,
+        #[cfg(feature = "codex-receiver")]
+        reads::<p_999k::adapters::codex::receiver::Binding>,
+        reads::<a2a_receiver::Binding>,
+        reads::<CompanionsManifest>,
+    ];
+    value.is_object()
+        && named(&value)
+        // The Muse type only records that this retired list exists. It was a list of names.
+        && value.get("senders").is_none_or(reads::<Vec<String>>)
+        && schemas.iter().any(|reads| reads(&value))
+}
+
+fn reads<T: DeserializeOwned>(value: &Value) -> bool {
+    T::deserialize(value).is_ok()
+}
+
+/// serde also reads a list where a struct belongs. 999K documents no such form.
+fn named(value: &Value) -> bool {
+    const STRUCTS: [&str; 5] = [
+        "codex_tunnel",
+        "dot_tunnel",
+        "email_relay",
+        "events",
+        "queue_identity",
+    ];
+    match value {
+        Value::Object(map) => map.iter().all(|(key, item)| {
+            !(item.is_array() && STRUCTS.contains(&key.as_str())) && named(item)
+        }),
+        Value::Array(list) => list.iter().all(|item| !item.is_array() && named(item)),
+        _ => true,
+    }
 }
 
 fn bootstrap(agents: &Path, label: &str) -> String {

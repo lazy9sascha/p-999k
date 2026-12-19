@@ -13,6 +13,7 @@ mod run_companions;
 pub(crate) use diagnostics::doctor;
 pub(crate) use diagnostics::health;
 use p_999k::mailbox_catalog as catalog;
+pub(crate) use run_companions::Manifest as CompanionsManifest;
 pub(crate) use run_companions::{guard as companion_guard, keep_hub_lease};
 use serde_json::{Value, json};
 use std::{

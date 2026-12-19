@@ -23,7 +23,7 @@ use tokio::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
+pub(crate) struct Manifest {
     version: u32,
     queue_identity: QueueIdentity,
     dot_tunnel: Option<Tunnel>,

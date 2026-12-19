@@ -35,7 +35,7 @@ enum Operation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DotPolicy {
+pub(crate) struct DotPolicy {
     principal: String,
     mailbox: String,
     token_sha256: String,

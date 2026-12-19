@@ -37,7 +37,7 @@ pub(crate) struct Options {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Binding {
+pub(crate) struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mailbox: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

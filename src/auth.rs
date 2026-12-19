@@ -50,7 +50,7 @@ pub enum Operation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Policy {
+pub(crate) struct Policy {
     principals: Vec<Entry>,
     // Codex Cloud projects these settings into the shared Events runtime.
     #[serde(default)]
@@ -298,7 +298,7 @@ pub enum MuseOperation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MusePolicy {
+pub(crate) struct MusePolicy {
     principal: String,
     mailbox: String,
     token_sha256: String,

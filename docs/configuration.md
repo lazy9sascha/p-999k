@@ -692,10 +692,17 @@ The command makes a backup, then converts the queue, renames the Keychain items,
 rewrites the paths in the JSON files of 999K, renames the files, and replaces the
 LaunchAgents. It does not print, copy, or change a credential.
 
-The JSON files of 999K are its own files and directories, and the profile manifest,
-connector policy, and receiver or companion files that you wrote for it. Other JSON
-files stay as they are. `not_changed` lists those that hold an old name. A file for
-999K with an extra field counts as your own file, so change its paths yourself. If it stops, the hub
+The JSON files of 999K are the files that it names and the files in its own
+directories. A file that you named counts only if it has the format of a profile
+manifest, a Bearer or connector policy, a Codex or A2A receiver binding, or a
+companions file. It must be one JSON object with every required field, the expected
+types, and no unknown or repeated field at any level. Write nested entries as objects,
+not lists of values. Operation names must be known ones. The command does not check
+other values, so a disabled or expired policy also moves. A file of your own that
+has one of these formats moves too. Other JSON files stay as they are. `not_changed` lists those that hold an old name. If a
+file for 999K is in that list, change its paths yourself.
+
+If the command stops, the hub
 does not start until you run the same command again, or add `--reverse` to undo it.
 `999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
 `resume` and `go_back`.
