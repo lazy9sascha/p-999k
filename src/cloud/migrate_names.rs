@@ -1041,8 +1041,7 @@ fn is_input(bytes: &[u8]) -> bool {
         // Connector policies. The Muse shape covers Grok Bot and the narrower lifecycle one.
         reads::<auth::MusePolicy>,
         reads::<lifecycle_profile::DotPolicy>,
-        #[cfg(feature = "codex-receiver")]
-        reads::<p_999k::adapters::codex::receiver::Binding>,
+        reads::<p_999k::adapters::CodexBinding>,
         reads::<a2a_receiver::Binding>,
         reads::<CompanionsManifest>,
     ];
