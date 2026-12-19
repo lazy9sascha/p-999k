@@ -30,6 +30,30 @@ const RECOVERY: &[&str] = &[
     "recovery_loop_malformed_reservation_fails_closed",
 ];
 
+// Unit and integration cases share the `async_relay::` filter.
+const RELAY_RECOVERY: &[&str] = &[
+    "async_relay::tests::interrupted_intent_resends_the_same_key_and_recovers_the_original",
+    "async_relay::tests::restart_at_each_boundary_never_replays_an_external_effect",
+    "async_relay::tests::a_failed_reply_goes_to_review_and_never_replays",
+    "async_relay::tests::old_uncertain_entry_needs_owner_rearm_and_closed_chat_stays_pending",
+    "async_relay::tests::sweep_sends_duplicate_statuses_to_review",
+    "async_relay::tests::same_question_id_is_rejected_across_peer_scopes_before_send",
+    "async_relay::tests::complete_fails_closed_on_identity_scope_phase_and_missing_work",
+    "async_relay::an_arrival_between_reads_cannot_hide_a_duplicate_reply",
+    "async_relay::duplicate_exact_statuses_require_review",
+    "async_relay::closed_chat_gets_no_wake_and_lost_result_requires_review",
+    "async_relay::malformed_wake_receipt_is_not_accepted",
+    "async_relay::refused_wake_stops_after_three_attempts_and_rearm_recovers",
+    "async_relay::refused_or_slow_reply_goes_to_review_and_rearm_reposts_once",
+    "async_relay::completion_is_once_only_even_if_invoked_twice",
+    "async_relay::completion_fails_closed_on_wrong_or_missing_identity",
+];
+
+const RELAY_VERIFICATION: &[&str] = &[
+    "orca_mail::tests::a_shifted_or_incomplete_full_window_confirms_nothing",
+    "orca_mail::tests::delivered_narrows_by_preview_fields_and_verifies_exact_full_rows",
+];
+
 fn main() -> io::Result<()> {
     env::set_current_dir(env!("CARGO_MANIFEST_DIR"))?;
     match Cli::parse().task {
@@ -146,6 +170,12 @@ fn recovery(rounds: usize) -> io::Result<()> {
             "recovery_loop_",
             RECOVERY,
         )?;
+        rust_tests(
+            &["--bin", "999k", "--test", "codex_events_http"],
+            "async_relay::",
+            RELAY_RECOVERY,
+        )?;
+        rust_tests(&["--bin", "999k"], "orca_mail::tests::", RELAY_VERIFICATION)?;
         check(
             &python,
             &[
