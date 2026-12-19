@@ -238,7 +238,9 @@ Restart a dedicated listener to mount the active replacement.
 Use the new protected Bearer. The retired listener binding rejects requests.
 These commands apply to dedicated local mailboxes. Built-in cloud profiles use their own setup and deployment procedures.
 
-Queues created by this release include the generation catalog and retain schema 4.
+New queues include the generation catalog and use schema 5 by default.
+A new queue that uses the old naming scheme starts at schema 4 for compatibility.
+Existing schema 4 queues keep that version until you [migrate the home](#move-a-home-to-the-current-names).
 A legacy queue without that catalog can continue serving existing bindings.
 Removal and same-name replacement fail closed on that queue.
 Use a generation-aware build for every process serving a queue with replaced mailboxes.
