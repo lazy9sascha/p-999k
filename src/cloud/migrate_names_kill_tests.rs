@@ -204,6 +204,9 @@ fn library(directory: &Path) -> PathBuf {
 
 /// Stop one direction at each call. `again` starts from a home that has an earlier backup.
 fn stop_at_each_call(reverse: bool, again: bool) {
+    if !alone() {
+        return;
+    }
     let tools = tempfile::tempdir().unwrap();
     let library = library(tools.path());
     let log = tools.path().join("calls");

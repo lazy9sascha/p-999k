@@ -68,6 +68,29 @@ fn request(key: &str) -> Envelope {
     }
 }
 
+/// A child process copies every descriptor, and keeps a `flock` until its `exec`. A lock that
+/// another thread has just closed is then still held for a moment. The tests start many
+/// children, so a test that uses a fixture runs in a process of its own. Start the test with
+/// `if !alone() { return; }`. This runs the test there and reports its result here.
+fn alone() -> bool {
+    const ALONE: &str = "P999K_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    print!("{text}");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    // A name that matches no test also exits with success.
+    assert!(output.status.success() && text.contains("1 passed"));
+    false
+}
+
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -306,6 +329,9 @@ fn rows(queue: &Path) -> Vec<u8> {
 
 #[test]
 fn a_dry_run_lists_each_change_without_secrets_and_writes_nothing() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     let before = fixture.tree();
     let plan = fixture.go_with(false, false, &|| Ok(())).unwrap();
@@ -328,6 +354,9 @@ fn a_dry_run_lists_each_change_without_secrets_and_writes_nothing() {
 
 #[test]
 fn migrated_data_returns_with_what_happened_in_between() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     let before = fixture.tree();
     let inode = fixture.queue().metadata().unwrap().ino();
@@ -488,6 +517,9 @@ fn assert_closed(fixture: &Fixture) {
 
 #[test]
 fn every_interruption_resumes_or_reverses() {
+    if !alone() {
+        return;
+    }
     std::thread::scope(|scope| {
         for (reverse, resume) in [(false, true), (false, false), (true, true), (true, false)] {
             scope.spawn(move || interrupt(reverse, resume));
@@ -529,6 +561,9 @@ fn interrupt(reverse: bool, resume: bool) {
 
 #[test]
 fn unexpected_state_stops_without_a_change() {
+    if !alone() {
+        return;
+    }
     type Change = fn(&Fixture);
     let cases: [(&str, Change); 10] = [
         ("both", |f| {
@@ -595,6 +630,9 @@ fn unexpected_state_stops_without_a_change() {
 
 #[test]
 fn a_running_hub_and_a_held_lock_block_both_directions() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     for reverse in [false, true] {
         let held = crate::local_http::lock_hub_queue(&fixture.queue()).unwrap();
@@ -612,6 +650,9 @@ fn a_running_hub_and_a_held_lock_block_both_directions() {
 
 #[test]
 fn only_a_migrated_home_can_return_and_only_without_unfinished_new_work() {
+    if !alone() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (home, _) = cloud_setup::initialize_home(&dir.path().join("fresh")).unwrap();
     let fake = Fake::default();
@@ -656,6 +697,9 @@ fn refusal(fixture: &Fixture, reverse: bool) -> String {
 
 #[test]
 fn a_locked_keychain_and_a_full_volume_stop_before_the_first_write() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     for reverse in [false, true] {
         fixture.fake.locked.set(true);
@@ -676,6 +720,9 @@ fn a_locked_keychain_and_a_full_volume_stop_before_the_first_write() {
 
 #[test]
 fn an_unreadable_json_file_of_999k_stops_and_another_file_is_listed() {
+    if !alone() {
+        return;
+    }
     for name in [
         "pigeonmq-cloud-muse-settings.json",
         "orca-ask-journal.json",
@@ -700,6 +747,9 @@ fn an_unreadable_json_file_of_999k_stops_and_another_file_is_listed() {
 
 #[test]
 fn a_repeated_run_removes_only_its_own_staged_files() {
+    if !alone() {
+        return;
+    }
     let staged = |stem: &str| format!("{stem}{}.tmp", uuid::Uuid::new_v4());
     for reverse in [false, true] {
         let fixture = Fixture::new();
@@ -731,6 +781,9 @@ fn a_repeated_run_removes_only_its_own_staged_files() {
 
 #[test]
 fn a_repeated_run_still_lists_every_job_to_start() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     let starts = |plan: &Value| {
         let mut list: Vec<_> = plan["start_after"].as_array().unwrap().clone();
@@ -753,6 +806,9 @@ fn a_repeated_run_still_lists_every_job_to_start() {
 
 #[test]
 fn a_home_that_can_return_allocates_only_old_identities() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     let check = |old: bool| {
         let life = old_names::file(&fixture.home, LIFECYCLE);
@@ -783,6 +839,9 @@ fn a_home_that_can_return_allocates_only_old_identities() {
 
 #[test]
 fn another_home_keeps_its_launch_agents() {
+    if !alone() {
+        return;
+    }
     let fixture = Fixture::new();
     let other = [
         "/opt/999k".to_owned(),
