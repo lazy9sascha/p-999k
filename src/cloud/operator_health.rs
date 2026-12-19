@@ -1,4 +1,5 @@
 //! Opt-in HTTP diagnostics over an owner-private Unix socket, not the tunneled listener.
+use p_999k::old_names::file;
 use serde_json::{Value, json};
 use std::{
     fs, io,
@@ -13,7 +14,7 @@ use tokio::{
     time::timeout,
 };
 
-const SOCKET: &str = "pigeonmq-cloud-health.sock";
+const SOCKET: &str = "999k-cloud-health.sock";
 const IO_BUDGET: Duration = Duration::from_secs(2);
 const MAX_HEADERS: u64 = 8192;
 type Fault = (u16, &'static str);
@@ -28,7 +29,7 @@ impl Server {
     // The supervisor holds the exclusive run lock and has checked the private home.
     pub(super) async fn start(home: &Path) -> io::Result<Self> {
         let home = home.canonicalize()?;
-        let path = home.join(SOCKET);
+        let path = file(&home, SOCKET);
         let owner = fs::metadata(&home)?.uid();
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

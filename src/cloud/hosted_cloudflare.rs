@@ -13,6 +13,41 @@ pub(crate) const DEFAULT_MAX_DNS_RECORDS: usize = 200;
 const PAGE_SIZE: usize = 100;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
+/// The two spellings of the provider names that belong to one installation. Installations
+/// made before the rename keep `Legacy` on the provider. New ones are created as `Current`.
+/// No provider resource is ever renamed, and both forms are exact for one installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResourceNames {
+    Current,
+    Legacy,
+}
+
+impl ResourceNames {
+    pub(crate) const BOTH: [Self; 2] = [Self::Current, Self::Legacy];
+
+    pub(crate) fn tunnel(self, installation_id: Uuid) -> String {
+        match self {
+            Self::Current => format!("p-999k-{installation_id}"),
+            Self::Legacy => format!("pigeonmq-{installation_id}"),
+        }
+    }
+
+    pub(crate) fn marker(self, installation_id: Uuid) -> String {
+        match self {
+            Self::Current => format!("p-999k installation {installation_id}"),
+            Self::Legacy => format!("pigeonmq installation {installation_id}"),
+        }
+    }
+
+    /// The form that this exact DNS comment spells for the installation.
+    pub(crate) fn of_marker(installation_id: Uuid, comment: Option<&str>) -> Option<Self> {
+        let comment = comment?;
+        Self::BOTH
+            .into_iter()
+            .find(|names| names.marker(installation_id) == comment)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum ResourceState {
     #[default]
@@ -187,7 +222,7 @@ fn ingress_rules(
     for path in approved_mcp_paths.iter().map(AsRef::as_ref) {
         ingress.push(route(format!("^{path}$")));
         if unix.is_some()
-            && let Some(pair) = radio999k::mailbox_catalog::pairing_sibling(path)
+            && let Some(pair) = p_999k::mailbox_catalog::pairing_sibling(path)
         {
             ingress.push(route(format!("^{pair}$")));
         }
@@ -202,7 +237,7 @@ fn ingress_rules(
 }
 
 pub(crate) fn valid_public_mcp_path(path: &str) -> bool {
-    radio999k::mailbox_catalog::valid_mcp_route(path)
+    p_999k::mailbox_catalog::valid_mcp_route(path)
         && !matches!(path, "/receiver/mcp" | "/admin/mcp" | "/rpc/mcp")
 }
 
@@ -383,43 +418,75 @@ impl CloudflareProvisioner {
         result
     }
 
-    async fn ensure_tunnel(
+    async fn find_tunnel(
         &self,
         collection: &str,
         name: &str,
-        resources: &mut CloudflareResources,
-        persist: &mut impl FnMut(&CloudflareResources) -> io::Result<()>,
-    ) -> Result<String, ProvisionError> {
+    ) -> Result<Option<Tunnel>, ProvisionError> {
         let tunnels = Self::list::<Tunnel>(
             self.request(Method::GET, collection)?
                 .query(&[("name", name), ("is_deleted", "false")]),
         )
         .await?;
-        let mut matches = tunnels.iter().filter(|tunnel| tunnel.name == name);
+        let mut matches = tunnels.into_iter().filter(|tunnel| tunnel.name == name);
         let found = matches.next();
         if matches.next().is_some() {
             return Err(ProvisionError::Conflict);
         }
-        let id = match (&resources.tunnel, found) {
-            (ResourceState::Known(id), Some(t)) if *id == t.id && self.owned_tunnel(t, name) => {
-                return Ok(id.clone());
+        Ok(found)
+    }
+
+    /// Find or create the installation's tunnel. An existing tunnel keeps the name it was
+    /// created with. Only an absent tunnel is created, and only under the current name.
+    async fn ensure_tunnel(
+        &self,
+        collection: &str,
+        installation_id: Uuid,
+        resources: &mut CloudflareResources,
+        persist: &mut impl FnMut(&CloudflareResources) -> io::Result<()>,
+    ) -> Result<(String, ResourceNames), ProvisionError> {
+        let current = ResourceNames::Current.tunnel(installation_id);
+        let found = self.find_tunnel(collection, &current).await?;
+        let (id, names) = match (&resources.tunnel, found) {
+            (ResourceState::Known(id), Some(t))
+                if *id == t.id && self.owned_tunnel(&t, &current) =>
+            {
+                return Ok((id.clone(), ResourceNames::Current));
             }
-            (ResourceState::Attempted, Some(t)) if self.owned_tunnel(t, name) => t.id.clone(),
-            (ResourceState::Attempted, None) => return Err(ProvisionError::Uncertain),
-            (ResourceState::New, None) => {
-                let tunnel: Tunnel = self
-                    .create(
-                        collection,
-                        json!({"name": name, "config_src": "cloudflare"}),
-                        resources,
-                        |resources| &mut resources.tunnel,
-                        persist,
-                    )
-                    .await?;
-                if !self.owned_tunnel(&tunnel, name) {
-                    return Err(ProvisionError::Uncertain);
+            (ResourceState::Attempted, Some(t)) if self.owned_tunnel(&t, &current) => {
+                (t.id, ResourceNames::Current)
+            }
+            (state, None) => {
+                // A tunnel from before the rename has the old name. Look for it before
+                // anything is created, so a mismatch never produces a second tunnel.
+                let legacy = ResourceNames::Legacy.tunnel(installation_id);
+                match (state, self.find_tunnel(collection, &legacy).await?) {
+                    (ResourceState::Known(id), Some(t))
+                        if *id == t.id && self.owned_tunnel(&t, &legacy) =>
+                    {
+                        return Ok((id.clone(), ResourceNames::Legacy));
+                    }
+                    (ResourceState::Attempted, Some(t)) if self.owned_tunnel(&t, &legacy) => {
+                        (t.id, ResourceNames::Legacy)
+                    }
+                    (ResourceState::Attempted, None) => return Err(ProvisionError::Uncertain),
+                    (ResourceState::New, None) => {
+                        let tunnel: Tunnel = self
+                            .create(
+                                collection,
+                                json!({"name": current, "config_src": "cloudflare"}),
+                                resources,
+                                |resources| &mut resources.tunnel,
+                                persist,
+                            )
+                            .await?;
+                        if !self.owned_tunnel(&tunnel, &current) {
+                            return Err(ProvisionError::Uncertain);
+                        }
+                        (tunnel.id, ResourceNames::Current)
+                    }
+                    _ => return Err(ProvisionError::Conflict),
                 }
-                tunnel.id
             }
             _ => return Err(ProvisionError::Conflict),
         };
@@ -431,7 +498,7 @@ impl CloudflareProvisioner {
             },
             persist,
         )?;
-        Ok(id)
+        Ok((id, names))
     }
 
     #[cfg(test)]
@@ -489,8 +556,6 @@ impl CloudflareProvisioner {
 
         let collection = format!("accounts/{}/cfd_tunnel", self.account_id);
         let dns_collection = format!("zones/{}/dns_records", self.zone_id);
-        let name = format!("pigeonmq-{installation_id}");
-        let marker = format!("pigeonmq installation {installation_id}");
         let records = Self::list::<DnsRecord>(
             self.request(Method::GET, &dns_collection)?
                 .query(&[("name.exact", hostname)]),
@@ -499,11 +564,16 @@ impl CloudflareProvisioner {
         let record = match (&resources.dns_record, records.as_slice()) {
             (ResourceState::New, []) => None,
             (ResourceState::Attempted, []) => return Err(ProvisionError::Uncertain),
-            (ResourceState::Attempted, [record]) if record.comment.as_deref() == Some(&marker) => {
+            (ResourceState::Attempted, [record])
+                if ResourceNames::of_marker(installation_id, record.comment.as_deref())
+                    .is_some() =>
+            {
                 Some(record)
             }
             (ResourceState::Known(id), [record])
-                if *id == record.id && record.comment.as_deref() == Some(&marker) =>
+                if *id == record.id
+                    && ResourceNames::of_marker(installation_id, record.comment.as_deref())
+                        .is_some() =>
             {
                 Some(record)
             }
@@ -514,9 +584,11 @@ impl CloudflareProvisioner {
         if record.is_some() && !matches!(resources.tunnel, ResourceState::Known(_)) {
             return Err(ProvisionError::Conflict);
         }
-        let tunnel = self
-            .ensure_tunnel(&collection, &name, resources, &mut persist)
+        let (tunnel, names) = self
+            .ensure_tunnel(&collection, installation_id, resources, &mut persist)
             .await?;
+        // The record and the tunnel must use one form, so a mixed pair is a mismatch.
+        let marker = names.marker(installation_id);
         let target = format!("{tunnel}.cfargotunnel.com");
         if record.is_some_and(|r| !r.matches(hostname, &target, &marker)) {
             return Err(ProvisionError::Conflict);

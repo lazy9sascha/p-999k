@@ -5,7 +5,7 @@ use crate::{
     local_http::terminal_confirmation_fault,
     runtime_profiles::LocalIdentity,
 };
-use radio999k::{
+use p_999k::{
     Envelope, Error, Message, Queue,
     conversation::{self, ThreadScope},
     inbox_page, mailbox_catalog as catalog,
@@ -104,7 +104,7 @@ impl Profile {
     }
     fn check_generation(&self) -> Result<(), Fault> {
         if let Identity::Local(local) = &self.identity {
-            let storage = radio999k::mailbox_generation::active_storage(&self.db, self.mailbox())
+            let storage = p_999k::mailbox_generation::active_storage(&self.db, self.mailbox())
                 .map_err(|_| (503, "mailbox_generation_unavailable"))?;
             if storage.as_deref() != Some(local.generation()) {
                 return Err((403, "mailbox_generation_retired"));
@@ -471,9 +471,7 @@ impl Profile {
     #[cfg(test)]
     pub fn dispatch(&self, headers: &[Vec<u8>], body: &[u8]) -> Result<Option<Value>, Fault> {
         let context =
-            radio999k::mcp_request::Context::new(Instant::now() + Duration::from_secs(15), &|| {
-                false
-            });
+            p_999k::mcp_request::Context::new(Instant::now() + Duration::from_secs(15), &|| false);
         self.dispatch_with_events(headers, body, None, &context)
     }
     pub(super) fn dispatch_streamable_http(
@@ -483,7 +481,7 @@ impl Profile {
         authorization: &[Vec<u8>],
         body: &[u8],
         events: Option<&crate::codex_events::Runtime>,
-        (max_body, context): (usize, &radio999k::mcp_request::Context<'_>),
+        (max_body, context): (usize, &p_999k::mcp_request::Context<'_>),
     ) -> Result<http::Response<Vec<u8>>, Fault> {
         self.owner(authorization)?;
         let check_open = || {
@@ -500,8 +498,7 @@ impl Profile {
             self.definition()?.server_name
         };
         // Keep the duplicate-key policy. Forward the original body without rewriting it.
-        let value =
-            radio999k::mcp_request::strict_json(body).map_err(|_| (400, "invalid_fields"))?;
+        let value = p_999k::mcp_request::strict_json(body).map_err(|_| (400, "invalid_fields"))?;
         if !value.as_object().is_some_and(|object| {
             object
                 .keys()
@@ -567,7 +564,7 @@ impl Profile {
         authorization: &[Vec<u8>],
         body: &[u8],
         events: Option<&crate::codex_events::Runtime>,
-        context: &radio999k::mcp_request::Context<'_>,
+        context: &p_999k::mcp_request::Context<'_>,
     ) -> Result<Option<Value>, Fault> {
         const HOST: &str = "127.0.0.1:1234";
         let mut headers = vec![
@@ -666,7 +663,7 @@ fn validate_terminal(reply: &Message, parent: &Message, mailbox: &str) -> Result
     Ok(())
 }
 fn tools() -> Value {
-    radio999k::mailbox_tools::with_thread_tools(json!([
+    p_999k::mailbox_tools::with_thread_tools(json!([
         inbox_tool(),
         {"name":"p-999k_recipients","description":"List current registered recipients this authenticated sender may send to. Connection status is unknown, not offline. Read-only: no enqueue, claim or ACK. Send revalidates authority.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
         {"name":"p-999k_confirm_terminal","description":"Confirm that this exact terminal answer body reached the authenticated mailbox consumer. Call only after receiving the answer. ACKs only that terminal, never an ordinary request or model processing; creates no reply. Identical retries are safe.","inputSchema":{"type":"object","properties":{"message_id":{"type":"string","maxLength":128}},"required":["message_id"],"additionalProperties":false}},

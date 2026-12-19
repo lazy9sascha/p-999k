@@ -1,5 +1,8 @@
 //! Prepare Cloud bearers and explicit private handoffs. Agent use requires separate verification.
-use radio999k::mailbox_catalog as catalog;
+use p_999k::{
+    mailbox_catalog as catalog,
+    old_names::{self, file},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,7 +11,12 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(crate) const KEYCHAIN_SERVICE: &str = "PigeonMQ Cloud";
+/// One Keychain item. The service name follows the names that the home uses.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Item {
+    pub(crate) service: &'static str,
+    pub(crate) account: String,
+}
 
 #[derive(clap::Args)]
 pub(crate) struct CredentialOptions {
@@ -46,7 +54,7 @@ impl CredentialProfile {
         matches!(self, Self::CodexCloud | Self::CodexLocal)
     }
     fn policy_path(self, home: &Path) -> PathBuf {
-        home.join(self.http_profile().policy_file)
+        file(home, self.http_profile().policy_file)
     }
 }
 
@@ -84,8 +92,8 @@ enum CredentialFormat {
 
 #[cfg(any(target_os = "macos", test))]
 trait SecretStore {
-    fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>>;
-    fn put_missing(&mut self, account: &str, bearer: &[u8]) -> io::Result<()>;
+    fn get(&mut self, account: &Item) -> io::Result<Option<Vec<u8>>>;
+    fn put_missing(&mut self, account: &Item, bearer: &[u8]) -> io::Result<()>;
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -101,7 +109,7 @@ fn read_token_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private token path required"));
     }
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private token file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(259).read_to_end(&mut bytes)?;
@@ -239,7 +247,7 @@ fn read_repair_file(path: &Path) -> io::Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(io::Error::other("absolute private repair path required"));
     }
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private repair file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(65).read_to_end(&mut bytes)?;
@@ -416,7 +424,7 @@ fn credentials_with_rng(
                 } else {
                     updated["token_sha256"] = current_digest.into();
                 }
-                radio999k::private_file::replace_private(
+                p_999k::private_file::replace_private(
                     &policy_path,
                     &serde_json::to_vec_pretty(&updated)?,
                 )?;
@@ -434,12 +442,67 @@ fn credentials_with_rng(
 struct KeychainStore;
 #[cfg(target_os = "macos")]
 impl SecretStore for KeychainStore {
-    fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>> {
+    fn get(&mut self, account: &Item) -> io::Result<Option<Vec<u8>>> {
         keychain::get(account)
     }
-    fn put_missing(&mut self, account: &str, bearer: &[u8]) -> io::Result<()> {
+    fn put_missing(&mut self, account: &Item, bearer: &[u8]) -> io::Result<()> {
         keychain::put_missing(account, bearer)
     }
+}
+
+/// Every Keychain item that a home can own.
+pub(crate) const SLUGS: [&str; 6] = [
+    "muse",
+    "dot",
+    "grok-bot",
+    "codex-cloud",
+    "codex-local",
+    "grok-wake",
+];
+
+/// Move items between service names without access to their secrets.
+pub(crate) trait ItemNames {
+    fn exists(&self, item: &Item) -> io::Result<bool>;
+    /// The Keychain is unlocked and lets this program use the item. macOS can ask the person.
+    fn readable(&self, item: &Item) -> io::Result<bool>;
+    fn change_service(&self, from: &Item, to: &Item) -> io::Result<()>;
+}
+
+pub(crate) struct SystemItems;
+
+#[cfg(target_os = "macos")]
+impl ItemNames for SystemItems {
+    fn exists(&self, item: &Item) -> io::Result<bool> {
+        keychain::exists(item)
+    }
+    fn readable(&self, item: &Item) -> io::Result<bool> {
+        Ok(keychain::readable(item))
+    }
+    fn change_service(&self, from: &Item, to: &Item) -> io::Result<()> {
+        keychain::change_service(from, to)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ItemNames for SystemItems {
+    fn exists(&self, _: &Item) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn readable(&self, _: &Item) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn change_service(&self, _: &Item, _: &Item) -> io::Result<()> {
+        Err(io::Error::other("Keychain items require macOS"))
+    }
+}
+
+/// Until the result is dropped, a Keychain call of this process fails where macOS would
+/// otherwise ask the person.
+pub(crate) fn without_prompts() -> io::Result<impl Sized> {
+    #[cfg(target_os = "macos")]
+    return keychain::without_prompts();
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
 }
 
 pub(crate) fn run_credentials(options: &CredentialOptions) -> io::Result<()> {
@@ -518,7 +581,7 @@ fn private_json(path: &Path) -> io::Result<Value> {
 }
 
 fn private_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let file = radio999k::private_file::open_private_file(path)
+    let file = p_999k::private_file::open_private_file(path)
         .map_err(|_| io::Error::other("private hub file unavailable"))?;
     let mut bytes = Vec::new();
     file.take(16385).read_to_end(&mut bytes)?;
@@ -529,10 +592,10 @@ fn private_bytes(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn policy_path(home: &Path, app: App) -> std::path::PathBuf {
-    home.join(app.http_profile().policy_file)
+    file(home, app.http_profile().policy_file)
 }
 
-fn sha256(value: &[u8]) -> String {
+pub(crate) fn sha256(value: &[u8]) -> String {
     Sha256::digest(value)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -553,15 +616,18 @@ fn require_local_custody(status: &Value) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn account(home: &Path, app: App) -> io::Result<String> {
+pub(crate) fn account(home: &Path, app: App) -> io::Result<Item> {
     account_for(home, app.slug())
 }
 
-fn account_for(home: &Path, slug: &str) -> io::Result<String> {
+pub(crate) fn account_for(home: &Path, slug: &str) -> io::Result<Item> {
     use std::os::unix::ffi::OsStrExt;
     let path = home.canonicalize()?;
     let hash = sha256(path.as_os_str().as_bytes());
-    Ok(format!("{slug}:{hash}"))
+    Ok(Item {
+        service: old_names::keychain_service(&path),
+        account: format!("{slug}:{hash}"),
+    })
 }
 
 pub(crate) fn codex_setup_bearer(home: &Path, create: bool) -> io::Result<Option<Vec<u8>>> {
@@ -616,7 +682,7 @@ pub(crate) fn provision(policy: &Path, app: App) -> io::Result<()> {
         // FIXME: remote-agent token delivery is undecided. See .local/design/token-passing.md.
         let bearer = keychain::get_or_create(&account(home, app)?)?;
         value["token_sha256"] = sha256(&bearer).into();
-        radio999k::private_file::replace_private(policy, &serde_json::to_vec_pretty(&value)?)
+        p_999k::private_file::replace_private(policy, &serde_json::to_vec_pretty(&value)?)
     }
 }
 
@@ -641,7 +707,7 @@ pub(crate) fn read_grok_wake_keychain(home: &Path) -> io::Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
         let account = account_for(home, "grok-wake")?;
-        keychain::get_raw(&account, radio999k::grok_wake::MAX_KEYCHAIN_PAIR)?
+        keychain::get_raw(&account, p_999k::grok_wake::MAX_KEYCHAIN_PAIR)?
             .ok_or_else(|| io::Error::other("No Grok webhook in Keychain"))
     }
     #[cfg(not(target_os = "macos"))]
@@ -653,7 +719,7 @@ pub(crate) fn read_grok_wake_keychain(home: &Path) -> io::Result<Vec<u8>> {
 
 #[cfg(any(target_os = "macos", test))]
 fn import_grok_wake_pair(home: &Path, expected_host: &str) -> io::Result<Vec<u8>> {
-    use radio999k::grok_wake;
+    use p_999k::grok_wake;
     let url = grok_wake::read_wake_file(&home.join(grok_wake::URL_FILE))?;
     let target = grok_wake::parse_url(&url).map_err(io::Error::other)?;
     if !target
@@ -672,7 +738,7 @@ fn import_grok_wake_pair(home: &Path, expected_host: &str) -> io::Result<Vec<u8>
 #[cfg(test)]
 #[test]
 fn grok_wake_file_import_checks_host_and_descriptor_without_changing_sources() {
-    use radio999k::grok_wake::{AUTH_FILE, KEYCHAIN_MARKER, URL_FILE, encode_keychain_pair};
+    use p_999k::grok_wake::{AUTH_FILE, KEYCHAIN_MARKER, URL_FILE, encode_keychain_pair};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -683,8 +749,8 @@ fn grok_wake_file_import_checks_host_and_descriptor_without_changing_sources() {
     let auth = dir.path().join(AUTH_FILE);
     let original_url = b"https://wake.invalid/routine\n";
     let original_auth = b"Authorization: Bearer synthetic\n";
-    radio999k::private_file::replace_private(&url, original_url).unwrap();
-    radio999k::private_file::replace_private(&auth, original_auth).unwrap();
+    p_999k::private_file::replace_private(&url, original_url).unwrap();
+    p_999k::private_file::replace_private(&auth, original_auth).unwrap();
     assert_eq!(
         import_grok_wake_pair(dir.path(), "wake.invalid").unwrap(),
         encode_keychain_pair(
@@ -729,17 +795,17 @@ pub(crate) fn setup_grok_wake(
         } else {
             let url = hidden_tty(c"Grok webhook HTTPS URL: ")?;
             let auth = hidden_tty(c"Grok webhook Authorization: ")?;
-            radio999k::grok_wake::encode_keychain_pair(url.trim(), auth.trim())
+            p_999k::grok_wake::encode_keychain_pair(url.trim(), auth.trim())
                 .map_err(io::Error::other)?
         };
         let account = account_for(home, "grok-wake")?;
-        keychain::put_raw_missing(&account, &pair, radio999k::grok_wake::MAX_KEYCHAIN_PAIR)?;
+        keychain::put_raw_missing(&account, &pair, p_999k::grok_wake::MAX_KEYCHAIN_PAIR)?;
         if stage_only {
             println!("Grok webhook item staged in Keychain. Wake selection did not change.");
             return Ok(());
         }
-        radio999k::private_file::replace_private(
-            &home.join(radio999k::grok_wake::KEYCHAIN_MARKER),
+        p_999k::private_file::replace_private(
+            &home.join(p_999k::grok_wake::KEYCHAIN_MARKER),
             b"keychain\n",
         )?;
         println!("Grok webhook stored in Keychain. Restart the hub to select it.");
@@ -834,7 +900,7 @@ pub(crate) fn handoff(home: &Path, app: App, copy_token: bool) -> io::Result<()>
     }
 
     require_local_custody(&local_custody(home, app)?)?;
-    let state = private_json(&home.join("pigeonmq-cloud-state.json"))?;
+    let state = private_json(&file(home, "999k-cloud-state.json"))?;
     let origin = crate::cloud_transport::handoff_origin(&state).ok_or_else(|| {
         io::Error::other(
             "automatic handoff requires a connected built-in tunnel. For an external HTTPS origin, configure the connector manually",
@@ -867,20 +933,20 @@ mod credential_tests {
 
     #[derive(Default)]
     struct MemoryStore {
-        items: BTreeMap<String, Vec<u8>>,
+        items: BTreeMap<Item, Vec<u8>>,
         writes: usize,
     }
     impl SecretStore for MemoryStore {
-        fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>> {
+        fn get(&mut self, account: &Item) -> io::Result<Option<Vec<u8>>> {
             Ok(self.items.get(account).cloned())
         }
-        fn put_missing(&mut self, account: &str, bearer: &[u8]) -> io::Result<()> {
+        fn put_missing(&mut self, account: &Item, bearer: &[u8]) -> io::Result<()> {
             if let Some(stored) = self.items.get(account) {
                 if stored != bearer {
                     return Err(io::Error::other("fixture refuses overwrite"));
                 }
             } else {
-                self.items.insert(account.into(), bearer.into());
+                self.items.insert(account.clone(), bearer.into());
                 self.writes += 1;
             }
             Ok(())
@@ -890,11 +956,11 @@ mod credential_tests {
         inner: MemoryStore,
         put: F,
     }
-    impl<F: FnMut(&mut MemoryStore, &str, &[u8]) -> io::Result<()>> SecretStore for HookStore<F> {
-        fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>> {
+    impl<F: FnMut(&mut MemoryStore, &Item, &[u8]) -> io::Result<()>> SecretStore for HookStore<F> {
+        fn get(&mut self, account: &Item) -> io::Result<Option<Vec<u8>>> {
             self.inner.get(account)
         }
-        fn put_missing(&mut self, account: &str, bearer: &[u8]) -> io::Result<()> {
+        fn put_missing(&mut self, account: &Item, bearer: &[u8]) -> io::Result<()> {
             (self.put)(&mut self.inner, account, bearer)
         }
     }
@@ -1246,7 +1312,7 @@ mod credential_tests {
             let calls = std::cell::Cell::new(0);
             let mut store = HookStore {
                 inner: MemoryStore::default(),
-                put: |inner: &mut MemoryStore, account: &str, bearer: &[u8]| {
+                put: |inner: &mut MemoryStore, account: &Item, bearer: &[u8]| {
                     assert_eq!(fs::read(&file).unwrap(), bearer);
                     inner.put_missing(account, bearer)
                 },
@@ -1304,7 +1370,7 @@ mod credential_tests {
             let mut first = true;
             let mut store = HookStore {
                 inner: MemoryStore::default(),
-                put: |inner: &mut MemoryStore, account: &str, bearer: &[u8]| {
+                put: |inner: &mut MemoryStore, account: &Item, bearer: &[u8]| {
                     assert_eq!(fs::read(&file).unwrap(), bearer);
                     if std::mem::take(&mut first) {
                         if after_insert {
@@ -1340,7 +1406,7 @@ mod credential_tests {
         let mut change = true;
         let mut store = HookStore {
             inner: MemoryStore::default(),
-            put: |inner: &mut MemoryStore, account: &str, bearer: &[u8]| {
+            put: |inner: &mut MemoryStore, account: &Item, bearer: &[u8]| {
                 inner.put_missing(account, bearer)?;
                 if std::mem::take(&mut change) {
                     write(&path, changed.to_string().as_bytes());
@@ -1453,11 +1519,11 @@ mod credential_tests {
             policy: Value,
         }
         impl SecretStore for RotatingStore {
-            fn get(&mut self, account: &str) -> io::Result<Option<Vec<u8>>> {
+            fn get(&mut self, account: &Item) -> io::Result<Option<Vec<u8>>> {
                 write(&self.path, self.policy.to_string().as_bytes());
                 self.inner.get(account)
             }
-            fn put_missing(&mut self, _: &str, _: &[u8]) -> io::Result<()> {
+            fn put_missing(&mut self, _: &Item, _: &[u8]) -> io::Result<()> {
                 panic!("changed policy must stop before store writes")
             }
         }

@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {execFile} = require('node:child_process');
-const {namespace, run} = require('./codex_app_runner');
+const {namespace, oldNamespace, run} = require('./codex_app_runner');
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 
@@ -31,11 +31,17 @@ async function runWithLocalQueue(app, config) {
   config = Object.freeze({...config});
   const binary = await fs.realpath(config.binary);
   const db = await fs.realpath(config.queuePath);
-  const lockPath = db + '.pigeonmq-cloud-codex.lock';
+  // Both bridge versions must take the same lock on a queue that has its old name.
+  const oldQueue = path.basename(db) === 'pigeonmq-cloud-queue.sqlite3';
+  const prefix = db + '.' + (oldQueue ? oldNamespace : namespace);
+  // A migrated home can return to 0.3.18, which accepts only the old binding.
+  const canReturn = oldQueue || await fs.access(path.join(path.dirname(db), '.999k-migration'))
+    .then(() => true, () => false);
+  const lockPath = prefix + '.lock';
   let lock;
   try { lock = await fs.open(lockPath, 'wx', 0o600); }
   catch (error) { if (error.code === 'EEXIST') throw Error('queue_bridge_owned_or_uncertain'); throw error; }
-  const stateFile = db + '.pigeonmq-cloud-codex-' + digest(String(config.messageId)) + '.json';
+  const stateFile = prefix + '-' + digest(String(config.messageId)) + '.json';
   const cli = (binding, action, input) => new Promise((resolve, reject) => {
     const proc = execFile(binary, ['codex-queue', '--db', db, '--id', binding.messageId,
       '--sender', binding.sender, action], {timeout: 16000}, (error, stdout) => {
@@ -48,12 +54,14 @@ async function runWithLocalQueue(app, config) {
   });
   let state, pending;
   const target = {thread_id: config.threadId, host_id: config.hostId};
-  const savedConfig = digest(JSON.stringify([namespace, target, config.messageId,
+  const bindingFor = name => digest(JSON.stringify([name, target, config.messageId,
     config.sender, config.authorization]));
+  const savedConfig = bindingFor(canReturn ? oldNamespace : namespace);
   try {
     try { state = JSON.parse(await fs.readFile(stateFile, 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (state && state.binding !== savedConfig) throw Error('persisted_bridge_binding_mismatch');
+    if (state && ![namespace, oldNamespace].map(bindingFor).includes(state.binding))
+      throw Error('persisted_bridge_binding_mismatch');
     const operate = async (action, data) => {
       if (action === 'claim') {
         if (!state) {

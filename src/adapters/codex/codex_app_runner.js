@@ -7,7 +7,9 @@
  * Only another claim of the same binding can start reconciliation. */
 const {runCodexAppHost} = require('./codex_app_host');
 
-const namespace = 'pigeonmq-cloud-codex';
+const namespace = '999k-cloud-codex';
+// Requests sent to 0.3.18 and earlier keep this recipient and its thread tag.
+const oldNamespace = 'pigeonmq-cloud-codex';
 
 async function run(app, queue, config) {
   if (typeof app?.read_thread !== 'function' ||
@@ -47,7 +49,7 @@ async function run(app, queue, config) {
     if (action === 'claim' && ['claimed', 'replied'].includes(result?.state)) {
       const event = result.event;
       if (event?.message_id !== messageId || event?.sender !== sender ||
-          event?.recipient !== namespace || result.target?.thread_id !== threadId ||
+          ![namespace, oldNamespace].includes(event?.recipient) || result.target?.thread_id !== threadId ||
           result.target?.host_id !== hostId)
         throw Error('queue_binding_mismatch');
       if (result.state === 'claimed' &&
@@ -65,4 +67,4 @@ async function run(app, queue, config) {
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms))});
 }
 
-module.exports = {namespace, run};
+module.exports = {namespace, oldNamespace, run};

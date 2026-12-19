@@ -28,19 +28,23 @@ Use the same executable and private `CLOUD_HOME` from the [quickstart](quickstar
 If a setup command fails, read its terminal error first. If `run` started, check the loopback hub:
 
 ```sh
-"$RADIO999K_BIN" health --home "$CLOUD_HOME"
+"$P999K_BIN" health --home "$CLOUD_HOME"
 ```
 
-If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
+If the hub is not ready, check `$CLOUD_HOME/999k-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
 
 ## Older queue databases
 
-This release opens schema 4 only. If `init` or startup rejects an existing queue, check its version without changing it:
+This release opens schema versions 4 and 5. If `init` or startup rejects an existing queue, check its version without changing it:
 
 ```sh
-sqlite3 -readonly "$CLOUD_HOME/pigeonmq-cloud-queue.sqlite3" 'PRAGMA user_version;'
+sqlite3 -readonly "$CLOUD_HOME/999k-cloud-queue.sqlite3" 'PRAGMA user_version;'
 ```
+
+In a home from 0.3.18 or earlier the file is `pigeonmq-cloud-queue.sqlite3`.
+
+If 0.3.18 reports `unsupported database schema version: 5`, the home was moved to the current names. Use the newer release, or [return the home to the old names](configuration.md#move-a-home-to-the-current-names).
 
 If it reports `2`, do not edit the version number. This release has no supported converter.
 
@@ -61,10 +65,10 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `queue_identity_changed_restart_required` | Queue file changed during hub recovery | Review the replacement, then restart `run` |
 | `recovering` | Hub exited and the runner is restarting it | Check repeated failures. The queue and Events outbox remain on disk. |
 | `local_ready` | Local hub is running without a managed public tunnel | Check your external proxy or tunnel and any Cloud subscription separately |
-| `tunnel_mode_required` | `run` started with no tunnel mode | Set `RADIO999K_TUNNEL=external` and `RADIO999K_PUBLIC_URL` for your own domain, or `RADIO999K_TUNNEL=tunnl` for testing. Use `--local-only` for loopback tests only. |
+| `tunnel_mode_required` | `run` started with no tunnel mode | Set `P999K_TUNNEL=external` and `P999K_PUBLIC_URL` for your own domain, or `P999K_TUNNEL=tunnl` for testing. Use `--local-only` for loopback tests only. |
 | `tunnel_env_file_unavailable` | Cannot read the selected private env file | Check the file path and owner-only permissions on the file and its directory |
 | `invalid_tunnel_env_file` or `tunnel_env_file_requires_mode` | Invalid assignment or missing tunnel mode in the file | Follow the [private file format](tunnels.md#use-a-private-env-file) |
-| `ssh_auth_or_host_key_rejected` | SSH key refused or host key changed | Check `pigeonmq-cloud-tunnel-ed25519` and the pinned host key. The runner won't retry this. |
+| `ssh_auth_or_host_key_rejected` | SSH key refused or host key changed | Check `999k-cloud-tunnel-ed25519` and the pinned host key. The runner won't retry this. |
 | `transient_tunnel_start`, repeating | No URL within 30 s. Retrying every second | Network or provider issue. A provider can reject port forwarding after key auth succeeds. The reason is not shown. |
 | `unexpected_stable_url` | The tunnl.gg runner did not report a `https://*.tunnl.gg/` origin | Check the tunnl.gg provider output |
 | `cloud_runner_owned_or_home_unavailable` | Another `run` owns this home | Use that runner, or stop it first |
@@ -109,7 +113,7 @@ For Dot and Codex Cloud Events, look for JSON warnings on hub stderr with `compo
 | `auth_blocked` | The webhook returned 401 or 403, or file credentials failed validation. | In Keychain mode, fix the credential or access. Then restart the hub. In file mode, fix the two credential files. The notifier resumes after they change. |
 | `rate_limited` | Webhook returned 429. Paused 5 minutes. | Wait. Also check routine run limits. |
 | `failed` | Notifier couldn't start. The hub still serves. | See `detail.reason` |
-| `failed`, `detail.reason` = `unsafe_lock_file` | The lock file `pigeonmq-cloud-queue.grok-wake.lock` next to the queue is not a private regular file (mode 0600, owned by you, one link) | Set it to mode 600, then restart `run`. Older builds created it as 0644. |
+| `failed`, `detail.reason` = `unsafe_lock_file` | The lock file `999k-cloud-queue.grok-wake.lock` next to the queue is not a private regular file (mode 0600, owned by you, one link) | Set it to mode 600, then restart `run`. Older builds created it as 0644. |
 | `failed`, `detail.reason` = `already_running` | Another notifier holds the lock for this queue | Run only one hub per queue. |
 | file missing | Wake did not start. | Enable the Grok policy. At hub startup, the Keychain marker or both private files must exist. |
 
@@ -132,14 +136,43 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-If Orca reports **Queued**, the hub has stored the request. In a project chat,
-the relay uses the wait command in the send receipt and the question ID from
-the incoming Orca message. Exit code 2 means the peer has yet to reply. The
-relay can repeat that wait with the same IDs. In a direct bot chat, the
-receipt identifies the matching MCP wait call.
+A queued notice confirms that the hub stored the question. The peer can
+answer after the bot ends its turn. For a request from `p-999k_ask`, keep
+the managed hub and Orca running. To check for replies once, run the
+following command on the hub Mac. Use the same home as the connector.
 
-If the relay ends its turn early, ask it to resume the original wait. If the
-peer has yet to read the request, check its intake in its existing app.
+```sh
+999k relay-drain --home <hub-home>
+```
+
+Check the JSON counts from the sweep.
+
+- `pending` requests still need a linked answer or another check of the hub.
+- `awaiting_retry` means the send receipt is missing. Retry `p-999k_ask`
+  with the same question ID on the same bot.
+- `uncertain` means Orca may have received a final answer. Check the
+  original chat and the delivery receipt. The hub will not post it again.
+- `delivered` counts answers posted during this sweep.
+
+If Orca is offline before a final post, the managed hub checks again
+when it can reach the bot. If a post was interrupted, first check the
+delivery receipt and the original chat. Only when you have confirmed
+that the answer did **not** arrive, allow a new post for that question.
+
+```sh
+999k relay-drain --home <hub-home> --confirm-undelivered <question-id>
+```
+
+Use the original Orca question ID. This option can duplicate an answer
+if you use it after a successful delivery with a lost receipt. If the
+outcome is still unknown, leave the request for review.
+
+Do not send a new question or run `relay-wait` for these requests. If the
+peer has yet to read the request, check its intake in its app.
+
+For an older relay that used `p-999k_send`, exit code 2 from `relay-wait`
+means the question is pending. Resume that wait with the same IDs.
+In a direct bot chat, use the MCP wait call from the send receipt.
 
 If you have the original 999K ID and need to check the hub, run your peer's
 setup command with `--orca-proof-original <original-id>`. Use the same hub

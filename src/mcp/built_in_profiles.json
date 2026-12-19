@@ -3,7 +3,7 @@
     "id": "muse",
     "adapter": "muse",
     "route": "/muse/mcp",
-    "policy_file": "pigeonmq-cloud-muse-policy.json",
+    "policy_file": "999k-cloud-muse-policy.json",
     "enabled_key": "muse_enabled",
     "endpoint_key": "muse_endpoint"
   },
@@ -11,7 +11,7 @@
     "id": "dot",
     "adapter": "dot",
     "route": "/dot/mcp",
-    "policy_file": "pigeonmq-cloud-dot-policy.json",
+    "policy_file": "999k-cloud-dot-policy.json",
     "enabled_key": "dot_enabled",
     "endpoint_key": "dot_endpoint"
   },
@@ -19,7 +19,7 @@
     "id": "grok-bot",
     "adapter": "grok",
     "route": "/grok/mcp",
-    "policy_file": "pigeonmq-cloud-grok-bot-policy.json",
+    "policy_file": "999k-cloud-grok-bot-policy.json",
     "enabled_key": "grok_enabled",
     "endpoint_key": "grok_endpoint"
   },
@@ -29,14 +29,14 @@
     "server_name": "999k-codex",
     "events": "codex",
     "route": "/codex/mcp",
-    "policy_file": "pigeonmq-cloud-codex-policy.json",
+    "policy_file": "999k-cloud-codex-policy.json",
     "enabled_key": "codex_enabled"
   },
   {
     "id": "codex-local",
     "adapter": "receiver",
     "route": "/receiver",
-    "policy_file": "pigeonmq-cloud-codex-local-policy.json",
+    "policy_file": "999k-cloud-codex-local-policy.json",
     "enabled_key": "receiver_enabled"
   },
   {
@@ -44,7 +44,7 @@
     "adapter": "shared-mailbox",
     "server_name": "999k-instinct",
     "route": "/instinct/mcp",
-    "policy_file": "pigeonmq-cloud-instinct-policy.json",
+    "policy_file": "999k-cloud-instinct-policy.json",
     "enabled_key": "instinct_enabled"
   },
   {
@@ -52,7 +52,7 @@
     "adapter": "shared-mailbox",
     "server_name": "999k-cue",
     "route": "/cue/mcp",
-    "policy_file": "pigeonmq-cloud-cue-policy.json",
+    "policy_file": "999k-cloud-cue-policy.json",
     "enabled_key": "cue_enabled",
     "manifest_only": true
   }

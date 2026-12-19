@@ -1,7 +1,8 @@
 //! One-time delivery of the selected mailbox's existing credential.
 use crate::{auth, cloud_setup, mailbox_startup, stdio_mcp};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use radio999k::{Queue, mcp_request::strict_json, private_file};
+use p_999k::old_names::file;
+use p_999k::{Queue, mcp_request::strict_json, private_file};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ const UNAVAILABLE: Fault = (503, "pairing_unavailable");
 const TTL_MS: i64 = 10 * 60 * 1000;
 pub(crate) const BODY_LIMIT: usize = 256;
 
-pub(crate) use radio999k::mailbox_catalog::{pairing_paths as route, pairing_peer as by_path};
+pub(crate) use p_999k::mailbox_catalog::{pairing_paths as route, pairing_peer as by_path};
 
 fn unavailable() -> io::Error {
     io::Error::other("pairing state unavailable")
@@ -79,7 +80,7 @@ pub(crate) fn issue(home: &Path, peer: &str, bearer_file: &Path) -> io::Result<S
         stdio_mcp::verify_pairing_bearer(&home, mcp, &bearer)?;
     }
     store(
-        &home.join(mailbox_startup::QUEUE),
+        &file(&home, mailbox_startup::QUEUE),
         peer,
         bearer_file,
         fingerprint,

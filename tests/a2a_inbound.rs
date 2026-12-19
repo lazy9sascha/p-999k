@@ -5,7 +5,7 @@ mod auth;
 mod inbound;
 
 use inbound::{InboundConfig, MAX_BODY_BYTES, agent_card, handle};
-use radio999k::{Envelope, Queue};
+use p_999k::{Envelope, Queue};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -165,8 +165,8 @@ fn only_bounded_text_is_accepted() {
 fn backlog_counts_leased_tasks_and_allows_replay_at_capacity() {
     let mut f = Fixture::new();
     f.cfg.max_pending_per_mailbox = 2;
-    radio999k::mailbox_generation::retire(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
-    radio999k::mailbox_generation::reactivate(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
+    p_999k::mailbox_generation::retire(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
+    p_999k::mailbox_generation::reactivate(&f.cfg.queue_path, &f.cfg.mailbox).unwrap();
     let first = f.send("one");
     assert!(first.1["result"]["task"]["id"].is_string());
     assert!(f.send("two").1["result"]["task"]["id"].is_string());

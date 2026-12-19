@@ -1,6 +1,6 @@
 //! Existing-session admission metadata in the queue's SQLite database.
 //! This local backend never connects to agents and stores no bodies or credentials.
-use crate::{Error, Result, now_ms};
+use crate::{Error, Result, now_ms, old_names};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -133,7 +133,10 @@ pub(crate) fn reserve(
             id,
             recipient,
             session,
-            format!("pigeon-{id}"),
+            old_names::input_id(
+                db.pragma_query_value(None, "user_version", |r| r.get(0))?,
+                id
+            ),
             envelope_digest,
             principal,
             profile

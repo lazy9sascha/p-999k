@@ -45,13 +45,14 @@ sh ./install.sh --upgrade
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
 After a manual upgrade on macOS, run the restart command for each loaded
-service. Skip services you do not use. If a restart fails, resolve the error
+service. Skip services you do not use. The installer prints the names for this
+Mac. A home from 0.3.18 or earlier uses `pigeonmq.` instead of `p-999k.`. If a restart fails, resolve the error
 and retry it before checking the version and hub.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.email-relay"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hub"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/p-999k.email-relay"
 ```
 
 ```sh
@@ -188,6 +189,55 @@ For Muse, GrokBot, Cue, or Instinct, continue with pairing when the terminal
 reports **authenticated MCP route ready**.
 If the route stays unverified, [check the saved address](troubleshooting.md#check-a-hosted-address).
 
+## Ask in Orca
+
+Ask the project agent to send a question to a connected bot. The bot calls
+`p-999k_ask` once with the incoming Orca question ID. The connector reads
+the original text from the bot's inbox and sends it to that bot's peer.
+You can keep working after the queued notice. The managed hub posts the
+linked answer in the same project chat, even if the bot has ended its turn.
+
+Use a build with `999k relay-drain` for both the connector and the managed
+hub. Refresh the bot's tools after an upgrade. If the bot still has custom
+instructions to run `relay-wait`, change them to call `p-999k_ask` once
+and stop. Direct bot chats have no orchestration question ID. They still use
+the send and wait tools.
+
+## Ask a peer directly
+
+To skip the relay bot, have the project agent run `999k ask` in the project
+terminal. Check `999k ask --help` first. CLI 0.3.18 lacks this command.
+Use a hub with a private MCP socket and an authorized `codex-cloud` sender.
+Choose one connected mailbox, such as `grok-bot`, `muse`, `dot`, `cue`, or `instinct`.
+
+Give each new question a unique request key of 1 to 128 bytes.
+Keep that key until you get the answer. This Mac example sends a file to GrokBot.
+
+```sh
+key=$(uuidgen)
+999k ask --peer grok-bot --request-key "$key" --body-file question.txt
+```
+
+Use `--body-file -` to read from standard input. Keep the question within
+8192 UTF-8 bytes. Pass the same `--home` on each call if you use a custom home.
+
+- **Answered (exit 0).** Read the JSON `body` and show the answer in the
+  project chat. The command returns it to the caller. It does not post to Orca.
+- **Error (exit 1).** Check the JSON `error` field. If you have an
+  `original_id`, use it to resume after you correct the error.
+- **Pending (JSON `state` is `pending`, exit 2).** Keep `original_id` private. Resume with the same peer
+  and that ID. The command waits up to 180 seconds by default.
+  Use `--timeout-secs 0` for one check. No check runs after the command exits.
+
+```sh
+999k ask --peer grok-bot --original-id '<original-id>' --timeout-secs 180
+```
+
+If the CLI prints a usage error, correct the arguments. If the first call
+lost its receipt, retry with the same peer, key and exact file contents.
+A new key can send a second question. Do not also ask the relay bot.
+A bot mention still starts the bot's agent.
+
 ## Verify the first reply
 
 1. In your Orca project chat, name the connected peer and give it the
@@ -196,8 +246,8 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
    poller, webhook, or email notification, let it pick up the request.
    For a peer configured for manual pickup, ask it to check its P-999K
    mailbox in its existing app conversation.
-3. Check the original project chat for the linked reply. If the first wait
-   ends, the request is still pending. Check the same request with the relay.
+3. Check the original project chat for the linked reply. If the answer is
+   late, check the pending request before you send another question.
    [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
 
 To find the peer from a project agent such as Codex, run `orca bot list`.

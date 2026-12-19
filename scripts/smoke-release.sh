@@ -53,7 +53,7 @@ def unpack(archive, dest):
 
 def fixture(home):
     sender, muse = secrets.token_hex(32), secrets.token_hex(32)
-    registry = home / "pigeonmq-cloud-registration.json"
+    registry = home / "999k-cloud-registration.json"
     registry.write_text(json.dumps({
         name: {"mailbox": name, "revoked": False} for name in ("a", "muse")
     }))
@@ -62,7 +62,7 @@ def fixture(home):
         "id": "a", "token_sha256": hashlib.sha256(sender.encode()).hexdigest(),
         "operations": ["send"], "send_to": ["muse"], "mailboxes": [], "revoked": False,
     }]}))
-    muse_policy = home / "pigeonmq-cloud-muse-policy.json"
+    muse_policy = home / "999k-cloud-muse-policy.json"
     muse_policy.write_text(json.dumps({
         "principal": "muse", "mailbox": "muse",
         "token_sha256": hashlib.sha256(muse.encode()).hexdigest(),
@@ -119,7 +119,7 @@ def running_hub(command, env, home, port):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=True)
     try:
-        state_file = home / "pigeonmq-cloud-state.json"
+        state_file = home / "999k-cloud-state.json"
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             check(process.poll() is None, "local hub exited before readiness")
@@ -174,20 +174,20 @@ def run_demo(bins, version, root):
     check(not (home / "hosted-enrollment.json").exists(),
           "ordinary init unexpectedly began hosted enrollment")
     # An unsafe home stops explicit enrollment before any network call.
-    if sys.platform == "darwin" and "RADIO999K_RELEASE_REGISTRATION_URL" in os.environ:
+    if sys.platform == "darwin" and "P999K_RELEASE_REGISTRATION_URL" in os.environ:
         blocked = root / "invalid-hosted-home"
         blocked.mkdir()
         blocked.chmod(0o755)
         result = cli(executable, "init", "--reserve-address", "--home", blocked)
-        expected = ("hosted hub home must be owner-private" if os.environ["RADIO999K_RELEASE_REGISTRATION_URL"]
+        expected = ("hosted hub home must be owner-private" if os.environ["P999K_RELEASE_REGISTRATION_URL"]
                     else "no hosted registration provider")
         check(result.returncode and expected in result.stderr, "unexpected packaged registration default")
-        env["RADIO999K_REGISTRATION_URL"] = "http://invalid.example.test"
+        env["P999K_REGISTRATION_URL"] = "http://invalid.example.test"
         result = cli(executable, "init", "--reserve-address", "--home", blocked)
         check(result.returncode and "must be an HTTPS origin" in result.stderr,
               "runtime registration override did not take precedence")
-        del env["RADIO999K_REGISTRATION_URL"]
-        if os.environ["RADIO999K_RELEASE_REGISTRATION_URL"]:
+        del env["P999K_REGISTRATION_URL"]
+        if os.environ["P999K_RELEASE_REGISTRATION_URL"]:
             fresh = root / "selected-peer"
             # An invalid explicit sender stops allowed selections before managed services or I/O.
             def select(peer):
@@ -197,18 +197,18 @@ def run_demo(bins, version, root):
                 result = select(peer)
                 check(result.returncode and "Invalid sender mailbox" in result.stderr
                       and not fresh.exists(), f"{peer} could not reach local sender validation")
-            env["RADIO999K_REGISTRATION_URL"] = "https://self-hosted.example.test"
+            env["P999K_REGISTRATION_URL"] = "https://self-hosted.example.test"
             result = select("muse")
             check(result.returncode and "Invalid sender mailbox" in result.stderr,
                   "custom registration provider unexpectedly restricted Muse")
-            del env["RADIO999K_REGISTRATION_URL"]
+            del env["P999K_REGISTRATION_URL"]
     output = root / "dot-token"
     result = cli(executable, "pair", "redeem", "dot", "--origin", "https://example.test",
                  "--output", output, "--code-stdin", input="")
     check(result.returncode and "Pairing is available for muse, grok-bot, cue, and instinct" in result.stderr
           and not output.exists(), "Dot entered the pairing-code registration flow")
     sender, muse, sender_policy, muse_policy = fixture(home)
-    cli(executable, "muse-prepare", "--queue", home / "pigeonmq-cloud-queue.sqlite3",
+    cli(executable, "muse-prepare", "--queue", home / "999k-cloud-queue.sqlite3",
         "--auth-policy", muse_policy, check=True)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

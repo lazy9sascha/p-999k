@@ -1,5 +1,5 @@
 //! Real-binary comparison of built-in defaults and explicit synthetic route/policy mounts.
-use radio999k::{Envelope, Queue, mailbox_catalog as catalog};
+use p_999k::{Envelope, Queue, mailbox_catalog as catalog};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,8 +14,8 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_999k");
-const DB: &str = "pigeonmq-cloud-queue.sqlite3";
-const REG: &str = "pigeonmq-cloud-registration.json";
+const DB: &str = "999k-cloud-queue.sqlite3";
+const REG: &str = "999k-cloud-registration.json";
 static ROLES: LazyLock<[(&catalog::HttpProfile, &str, &str); 5]> = LazyLock::new(|| {
     [
         (
@@ -105,7 +105,7 @@ impl Fixture {
                         } else { vec!["read", "wait", "reply", "send"] },
                         "send_to":[],"mailboxes":[role.id],"revoked":false}]})
                 }
-                catalog::Adapter::Dot => json!({"principal":"pigeonmq-cloud-dot",
+                catalog::Adapter::Dot => json!({"principal":"999k-cloud-dot",
                     "mailbox":"dot","token_sha256":hash,"enabled":true,"registration":registry}),
                 _ => json!({"principal":role.id,"mailbox":role.id,"token_sha256":hash,
                     "operations":["read","wait","reply","send"],"enabled":true,
@@ -121,9 +121,9 @@ impl Fixture {
             entries.push(json!({"adapter":role.id,"route":route,"policy":selected}));
         }
         private(&manifest, &json!({"profiles":entries}));
-        radio999k::muse_mailbox::prepare(&db).unwrap();
-        radio999k::grok_mailbox::prepare(&db).unwrap();
-        radio999k::dot_profile::check(&db, &dot_policy, true).unwrap();
+        p_999k::muse_mailbox::prepare(&db).unwrap();
+        p_999k::grok_mailbox::prepare(&db).unwrap();
+        p_999k::dot_profile::check(&db, &dot_policy, true).unwrap();
         Self {
             home,
             db,
@@ -240,7 +240,7 @@ fn managed_restart_serves_cue_while_muse_policy_is_broken() {
             "send_to":[],"mailboxes":["cue"],"revoked":false
         }]}),
     );
-    let dir = home.join(".pigeonmq-lifecycle");
+    let dir = home.join(".999k-lifecycle");
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let row = |route: &str, policy: &Path| {
@@ -445,7 +445,7 @@ fn check_inbox_surface(
     assert!(inbox.next().is_none(), "duplicate inbox on {route}");
     assert_eq!(
         tool["inputSchema"],
-        radio999k::mailbox_tools::inbox_tool()["inputSchema"],
+        p_999k::mailbox_tools::inbox_tool()["inputSchema"],
         "{route}"
     );
     let properties = &tool["inputSchema"]["properties"];
@@ -619,7 +619,7 @@ fn explicit_manifest_rejects_collisions_paths_and_pinned_content_drift() {
         (
             [
                 original.clone(),
-                vec![b' '; radio999k::private_file::MAX_PRIVATE_CONFIG_BYTES as usize],
+                vec![b' '; p_999k::private_file::MAX_PRIVATE_CONFIG_BYTES as usize],
             ]
             .concat(),
             0o600,
@@ -697,8 +697,8 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
             })
             .unwrap()
     };
-    let common = radio999k::MAX_ORDINARY_REQUEST_BYTES;
-    let deferred = radio999k::muse_mailbox::MAX_REQUEST_BYTES;
+    let common = p_999k::MAX_ORDINARY_REQUEST_BYTES;
+    let deferred = p_999k::muse_mailbox::MAX_REQUEST_BYTES;
     for (sender, deferred_recipient) in [(muse, grok), (grok, muse)] {
         let tools = request(sender, "tools/list", json!({}));
         let send = tools["result"]["tools"]
@@ -822,7 +822,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
         let answer = if recipient.0.adapter == catalog::Adapter::Dot {
             "answer".to_owned()
         } else {
-            "é".repeat(radio999k::muse_mailbox::MAX_REPLY_BYTES / 2)
+            "é".repeat(p_999k::muse_mailbox::MAX_REPLY_BYTES / 2)
         };
         let complete = accepted(tool(
             recipient,
@@ -870,7 +870,7 @@ fn muse_and_grok_continuations_require_both_read_and_send() {
         };
         let mut policy: Value = serde_json::from_slice(&fs::read(&policy_path).unwrap()).unwrap();
         let parent = queue
-            .send(radio999k::Envelope {
+            .send(p_999k::Envelope {
                 sender: "dot".into(),
                 recipient: role.id.into(),
                 body: "fixture parent".into(),

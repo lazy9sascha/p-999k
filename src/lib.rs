@@ -35,6 +35,7 @@ pub mod mcp_request;
 pub mod mcp_sdk;
 #[path = "adapters/muse/mod.rs"]
 pub mod muse_mailbox;
+pub mod old_names;
 pub mod private_file;
 mod queue_progress;
 mod queue_read;
@@ -72,18 +73,31 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// The only supported persistent queue schema. Existing databases are never converted.
-pub const SCHEMA_VERSION: i64 = 4;
+/// The schema of a new queue. A 0.3.18 queue stays at its version until `migrate-names` runs.
+pub const SCHEMA_VERSION: i64 = 5;
 const MAX_ATTEMPTS: i64 = 5;
 
-pub(crate) fn validate_schema(connection: &Connection) -> Result<()> {
+pub(crate) fn validate_version(connection: &Connection) -> Result<()> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != SCHEMA_VERSION {
+    if !matches!(version, SCHEMA_VERSION | old_names::OLD_SCHEMA_VERSION) {
         return Err(Error::Schema(version));
     }
     let application: i64 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if application != 1346851153 {
         return Err(Error::Invalid("not a 999K database"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_schema(connection: &Connection) -> Result<()> {
+    validate_version(connection)?;
+    // No reader or writer may enter a home between two migration steps.
+    let home = connection
+        .path()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| Path::new(path).parent());
+    if home.is_some_and(|home| !matches!(old_names::stopped(home), Ok(None))) {
+        return Err(Error::Invalid("home_name_migration_unfinished"));
     }
     Ok(())
 }
@@ -368,6 +382,7 @@ impl Queue {
     }
     /// Open a current queue or create an empty queue. Never convert an existing schema.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -409,8 +424,14 @@ impl Queue {
             );
             PRAGMA application_id=1346851153;",
             )?;
-            tx.execute_batch(mailbox_generation::SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            // A home that still runs with 0.3.18 gets a queue that 0.3.18 can open.
+            let version = if old_names::uses_old_queue(path) {
+                old_names::OLD_SCHEMA_VERSION
+            } else {
+                SCHEMA_VERSION
+            };
+            tx.execute_batch(&mailbox_generation::schema(version))?;
+            tx.pragma_update(None, "user_version", version)?;
         } else {
             validate_schema(&tx)?;
         }

@@ -8,10 +8,10 @@ use super::{
 use super::{MAX_MUSE_ENVELOPE, route_body_limit, transport};
 use crate::{auth, mcp_sdk};
 #[cfg(test)]
-use radio999k::Envelope;
-use radio999k::muse_mailbox::{self, MailboxError, MuseScope};
-use radio999k::{Error, Queue, inbox_page};
-use radio999k::{
+use p_999k::Envelope;
+use p_999k::muse_mailbox::{self, MailboxError, MuseScope};
+use p_999k::{Error, Queue, inbox_page};
+use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
         accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
@@ -268,7 +268,7 @@ fn call_muse_tool(
             })?;
             json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
         }
-        radio999k::mailbox_tools::READ_THREAD => radio999k::conversation::read_thread_tool(
+        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
             &state.db,
             "muse",
             muse_mailbox::MAX_REQUEST_BYTES as i64,
@@ -410,7 +410,7 @@ pub(super) fn send_registered(
         (Some(parent), Some(peers)) => queue.continue_checked(
             envelope,
             parent,
-            radio999k::conversation::ThreadScope {
+            p_999k::conversation::ThreadScope {
                 mailbox,
                 peers,
                 request_bytes,

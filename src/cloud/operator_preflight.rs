@@ -1,4 +1,4 @@
-use super::{Config, private_file};
+use super::{Config, enrollment_store, private_file};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::json;
@@ -41,7 +41,7 @@ fn counts(path: &Path) -> Option<Counts> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .ok()?;
-    if app != 0x504D_5145 || version != 6 {
+    if !enrollment_store::known_application_id(app) || version != 6 {
         return None;
     }
     // Resolve the registrar's columns without fetching any private values.

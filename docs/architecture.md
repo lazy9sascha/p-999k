@@ -12,6 +12,7 @@ answer returns to the Orca project chat that asked.
 flowchart LR
     Project["Orca project chat"]
     subgraph Mac["Your Mac"]
+        Ask["999k ask"]
         Relay["Orca relay bot for one peer"]
         Hub["999K hub"]
         Queue[("SQLite queue")]
@@ -19,6 +20,8 @@ flowchart LR
     Ingress["Authenticated remote connection"]
     Peer["Connected agent in its existing app"]
 
+    Project <-->|"Command and result"| Ask
+    Ask <-->|"Authenticated local MCP"| Hub
     Project -->|"Ask the relay"| Relay
     Relay -->|"Return the linked answer"| Project
     Relay <-->|"Local MCP over stdio"| Hub
@@ -27,17 +30,23 @@ flowchart LR
     Peer <-->|"Read and reply over MCP"| Ingress
 ```
 
-The relay's local MCP connection can send to one peer and read replies to
-its own requests. Each connected peer has its own relay and mailbox.
+For a [direct request](orca.md#ask-a-peer-directly), the project agent runs
+`999k ask`. The CLI uses the private Unix socket and the existing
+`codex-cloud` credential. It sends the question to the selected mailbox
+and waits for the linked answer. No intermediate model runs. The caller
+can resume a pending wait with the original message ID.
+
+For a bot request, the relay's local MCP connection can send to one peer.
+It can read replies to its own requests. Each connected peer has its own relay and mailbox.
 Several relays can answer in the same project chat. The plugin opens setup
 terminals. The relay bot handles requests after setup.
 
-The hub stores every accepted request before the peer reads it. Each relay
-keeps the Orca question ID and the original 999K message ID. It queries the
-hub for a reply to that original. If the first wait ends early, the relay
-can schedule a later check without sending the request again. When the
-relay finds the reply, Orca uses the question ID to return it to the
-originating project chat. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+For an Orca project question, the scoped connector reads the question from
+the selected bot's inbox. It uses the question ID as the send key. The hub
+stores the text in the queue. Private relay records link each Orca question
+to its original 999K message. The managed hub checks for matching replies
+after the bot exits and resumes after a restart. Orca routes each answer
+back to the original question. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote
@@ -52,6 +61,13 @@ installations) and revoke addresses when needed, while optionally emailing the
 operator the time of each installation's first address issue.
 It uses a keyed email digest to limit each verified address to one hosted
 reservation and checks available capacity before it approves the reservation.
+New hosted addresses use `p-999k` names for the tunnel, the DNS record and the
+Unix socket directory (`unix_v2`). An address reserved earlier keeps the names it
+has, and nothing is renamed in Cloudflare. The registrar and the client read
+both forms. Revoke and idle reclaim work for either form. A tunnel or record
+that only looks similar is refused, and no second resource is created to resolve
+it. An older registrar rejects `unix_v2`, so the client asks once more with
+`unix_v1` and keeps the old directory.
 You can route peers through [your own HTTPS domain](orca.md#use-your-own-https-domain)
 using the same hub and queue.
 
@@ -160,15 +176,15 @@ adapter's mailbox policy, registration, and limits.
 
 | Route | Profile | Enabled when |
 | --- | --- | --- |
-| `POST /muse/mcp` | Muse | `pigeonmq-cloud-muse-policy.json` exists in the runtime folder |
-| `POST /grok/mcp` | Grok Bot | `pigeonmq-cloud-grok-bot-policy.json` exists |
-| `POST /dot/mcp` | Dot | `pigeonmq-cloud-dot-policy.json` exists |
-| `POST /codex/mcp` | Codex Cloud | `pigeonmq-cloud-codex-policy.json` exists. `run` uses the central registration. |
+| `POST /muse/mcp` | Muse | `999k-cloud-muse-policy.json` exists in the runtime folder |
+| `POST /grok/mcp` | Grok Bot | `999k-cloud-grok-bot-policy.json` exists |
+| `POST /dot/mcp` | Dot | `999k-cloud-dot-policy.json` exists |
+| `POST /codex/mcp` | Codex Cloud | `999k-cloud-codex-policy.json` exists. `run` uses the central registration. |
 | `POST /cue/mcp` | Cue | The hub mounts Cue's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
 | `POST /instinct/mcp` | Instinct | The hub mounts Instinct's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
 | `GET /.well-known/agent-card.json` | Public A2A 1.0 Agent Card | Inbound A2A configured |
 | `POST /a2a` | Bearer-authenticated A2A JSON-RPC | Inbound A2A configured |
-| `POST /receiver` | Common leased receiver | `pigeonmq-cloud-codex-local-policy.json` exists. `run` uses the central registration. |
+| `POST /receiver` | Common leased receiver | `999k-cloud-codex-local-policy.json` exists. `run` uses the central registration. |
 
 A route whose policy is missing returns `404 profile_disabled`.
 `run` loads the configured profiles. `serve-hub` accepts explicit policy
@@ -215,7 +231,10 @@ The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The 
 ### Queue schema essentials
 
 A setup command creates the queue at its configured path. The listener
-opens that queue. New queues use schema version 4. Older databases cause an error and remain unchanged. This release does not convert them.
+opens that queue. New queues use schema version 5. A queue from 0.3.18 or earlier has version 4 and keeps it.
+Version 5 differs from version 4 only in the names of the generation catalog.
+[`999k migrate-names`](configuration.md#move-a-home-to-the-current-names) converts a queue in both directions.
+Earlier versions cause an error and remain unchanged.
 
 One `messages` table (plus `rpc_requests` for request and response calls and small per-adapter reply tables):
 
@@ -265,10 +284,10 @@ mailbox and operation. Wake credentials allow a notifier to start a run.
 
 | Layer | Input | Stored | Protects |
 | --- | --- | --- | --- |
-| Tunnel | SSH key `pigeonmq-cloud-tunnel-ed25519` + pinned host key in `pigeonmq-cloud-tunnel-known_hosts` | Runtime folder, mode 600 | Which SSH client can connect and which server it trusts |
+| Tunnel | SSH key `999k-cloud-tunnel-ed25519` + pinned host key in `999k-cloud-tunnel-known_hosts` | Runtime folder, mode 600 | Which SSH client can connect and which server it trusts |
 | Mailbox | Per-app Bearer token | The macOS Keychain or a private credential file, depending on the setup. The policy stores `token_sha256`. | Mailbox and operation access |
 | Wake | Webhook URL + `Authorization` header | One macOS Keychain item selected by `grok-webhook-keychain`. Legacy mode uses two private files. | Who can start an agent run |
-| Registration | `pigeonmq-cloud-registration.json` | Runtime folder, mode 600 | Which mailboxes exist and whether they are revoked |
+| Registration | `999k-cloud-registration.json` | Runtime folder, mode 600 | Which mailboxes exist and whether they are revoked |
 
 The hub applies the following checks to a request.
 
@@ -309,11 +328,11 @@ can be hosted or under your control. [HTTPS ingress and TLS](tunnels.md#use-your
 | Tunnel exits or provides no public URL within 30 s | Keep the local hub. Retry the tunnel after 1 s. |
 | SSH says permission denied / host key changed | Keep the local hub. Disable tunnel retries with `ssh_auth_or_host_key_rejected`. Fix the key and restart. |
 | tunnl.gg returns an unexpected URL | Permanent stop (`unexpected_stable_url`). The tunnl.gg runner must report a `https://*.tunnl.gg/` origin. |
-| Second `run` on the same folder | Refused; the first runner keeps ownership (`pigeonmq-cloud-run.lock`). |
+| Second `run` on the same folder | Refused; the first runner keeps ownership (`999k-cloud-run.lock`). |
 | Any stop | State file is rewritten to `disconnected` with a reason. |
 
 With `--local-only`, the runner reports `local_ready`, `tunnel: "externally_managed"`, and no public origin.
-`RADIO999K_TUNNEL=external` with `RADIO999K_PUBLIC_URL` also skips SSH. It adds the HTTPS origin and connector endpoints as unverified metadata. See [Tunnel URLs](tunnels.md#use-your-own-https-origin).
+`P999K_TUNNEL=external` with `P999K_PUBLIC_URL` also skips SSH. It adds the HTTPS origin and connector endpoints as unverified metadata. See [Tunnel URLs](tunnels.md#use-your-own-https-origin).
 Neither way establishes tunnel readiness or a Cloud Events subscription.
 The foreground runner does not install startup services. Use an existing OS supervisor for unattended operation.
 

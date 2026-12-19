@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>pigeonmq.private-supervisor</string>
+    <string>p-999k.private-supervisor</string>
     <key>ProgramArguments</key>
     <array>
         <string>/absolute/path/to/installed/999k</string>

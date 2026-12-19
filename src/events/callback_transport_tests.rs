@@ -302,7 +302,7 @@ async fn stalled_https_is_cancelled_within_absolute_ten_second_budget() {
 // shell helper, unbounded orphan, external DNS or Python harness is introduced.
 #[test]
 fn owned_resolver_stall_child() {
-    if let Some(path) = std::env::var_os("PIGEONMQ_SYNTHETIC_DNS_PID") {
+    if let Some(path) = std::env::var_os("P999K_SYNTHETIC_DNS_PID") {
         std::fs::write(path, std::process::id().to_string()).unwrap();
         thread::sleep(Duration::from_secs(60));
     }
@@ -315,7 +315,7 @@ fn stalled_resolver(path: &Path) -> Command {
             "events::callback_transport::transport_tests::owned_resolver_stall_child",
             "--nocapture",
         ])
-        .env("PIGEONMQ_SYNTHETIC_DNS_PID", path);
+        .env("P999K_SYNTHETIC_DNS_PID", path);
     command
 }
 async fn assert_child_gone(path: &Path) {

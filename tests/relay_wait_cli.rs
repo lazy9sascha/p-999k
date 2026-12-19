@@ -1,4 +1,4 @@
-use radio999k::{Envelope, Queue};
+use p_999k::{Envelope, Queue};
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use tempfile::TempDir;
@@ -14,7 +14,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let home = TempDir::new().unwrap();
-        let db = home.path().join("pigeonmq-cloud-queue.sqlite3");
+        let db = home.path().join("999k-cloud-queue.sqlite3");
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let mut queue = Queue::open(&db).unwrap();
         fs::set_permissions(db, fs::Permissions::from_mode(0o600)).unwrap();
@@ -180,7 +180,7 @@ fn poll_observes_a_later_reply() {
             "3",
             "--queue",
         ])
-        .arg(f.home.path().join("pigeonmq-cloud-queue.sqlite3"))
+        .arg(f.home.path().join("999k-cloud-queue.sqlite3"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

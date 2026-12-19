@@ -1,4 +1,5 @@
 use super::*;
+use crate::lifecycle_service::HUB_LABEL;
 use std::{cell::RefCell, collections::BTreeSet, os::unix::fs::PermissionsExt};
 
 #[derive(Default)]
@@ -190,7 +191,7 @@ fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
         json!({"callback_hosts":["connectors.api.openai.com"],"resolver":resolver})
     );
     assert!(
-        radio999k::dot_profile::check_with_generation(
+        p_999k::dot_profile::check_with_generation(
             &home.join(QUEUE),
             &profile.policy,
             false,
@@ -513,7 +514,7 @@ fn orca_fresh_home_resumes_after_partial_activation_with_sender_only() {
         Err(error("simulated interruption"))
     });
     assert_eq!(result.unwrap_err().to_string(), "simulated interruption");
-    let token = fs::read(home.join("pigeonmq-cloud-codex-cloud-token")).unwrap();
+    let token = fs::read(home.join("999k-cloud-codex-cloud-token")).unwrap();
     let file = orca_sender_file_with(&home, |home, name, options| {
         init_with(home, name, options, Some(&jobs))
     })

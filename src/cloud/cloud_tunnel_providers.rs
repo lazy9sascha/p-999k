@@ -1,4 +1,5 @@
 //! Registered SSH tunnel providers and their trusted hostnames.
+use p_999k::old_names::file;
 use serde_json::Value;
 use std::path::Path;
 use tokio::process::Command;
@@ -17,8 +18,8 @@ impl Provider {
         name: "tunnl",
         domain_suffix: ".tunnl.gg",
         destination: "stable@proxy.tunnl.gg",
-        identity_file: "pigeonmq-cloud-tunnel-ed25519",
-        known_hosts_file: "pigeonmq-cloud-tunnel-known_hosts",
+        identity_file: "999k-cloud-tunnel-ed25519",
+        known_hosts_file: "999k-cloud-tunnel-known_hosts",
     };
 
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -29,7 +30,7 @@ impl Provider {
 
     pub(crate) fn check_local_files(self, home: &Path) -> Result<(), &'static str> {
         for file in [self.identity_file, self.known_hosts_file] {
-            radio999k::private_file::open_private_file(&home.join(file))
+            p_999k::private_file::open_private_file(&home.join(file))
                 .map_err(|_| "unsafe_private_path")?;
         }
         Ok(())
@@ -69,10 +70,10 @@ impl Provider {
         let mut command = Command::new("/usr/bin/ssh");
         command
             .args(["-F", "/dev/null", "-n", "-T", "-i"])
-            .arg(home.join(self.identity_file));
+            .arg(file(home, self.identity_file));
         command.arg("-o").arg(format!(
             "UserKnownHostsFile={}",
-            home.join(self.known_hosts_file).display()
+            file(home, self.known_hosts_file).display()
         ));
         for option in [
             "GlobalKnownHostsFile=/dev/null",
@@ -134,7 +135,7 @@ mod tests {
         }
         state["tunnel_provider"] = json!("tunnl");
         assert_eq!(handoff_origin(&state), expected);
-        state["public_origin"] = json!("https://pigeon.example/");
+        state["public_origin"] = json!("https://p999k.example/");
         assert_eq!(handoff_origin(&state), None);
     }
 }

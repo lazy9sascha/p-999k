@@ -14,7 +14,15 @@ use std::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-const APPLICATION_ID: i64 = 0x504D_5145; // PMQE
+/// New databases carry this application ID, P99E.
+const APPLICATION_ID: i64 = 0x5039_3945;
+/// Databases made before the rename carry PMQE. They are read and written as they are and
+/// are never converted automatically, because an older registrar refuses any other value.
+const LEGACY_APPLICATION_ID: i64 = 0x504D_5145;
+
+pub(crate) fn known_application_id(value: i64) -> bool {
+    value == APPLICATION_ID || value == LEGACY_APPLICATION_ID
+}
 const SCHEMA_VERSION: i64 = 6;
 pub(crate) const PENDING_SECONDS: i64 = 15 * 60;
 const BROWSER_SECONDS: i64 = 5 * 60;
@@ -206,7 +214,7 @@ impl Registry {
     }
 
     fn verify_header(path: &Path) -> Result<()> {
-        let mut file = radio999k::private_file::open_private_file(path)
+        let mut file = p_999k::private_file::open_private_file(path)
             .map_err(|_| RegistryError::Unavailable)?;
         let mut header = [0; 72];
         file.read_exact(&mut header)
@@ -214,7 +222,9 @@ impl Registry {
         let version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
         if &header[..16] != b"SQLite format 3\0"
             || !(1..=SCHEMA_VERSION as u32).contains(&version)
-            || header[68..72] != (APPLICATION_ID as u32).to_be_bytes()
+            || !known_application_id(i64::from(u32::from_be_bytes([
+                header[68], header[69], header[70], header[71],
+            ])))
         {
             return Err(RegistryError::Unavailable);
         }
@@ -232,7 +242,7 @@ impl Registry {
         let application: i64 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION_ID || !(2..=SCHEMA_VERSION).contains(&version) {
+        if !known_application_id(application) || !(2..=SCHEMA_VERSION).contains(&version) {
             return Err(RegistryError::Unavailable);
         }
         Ok(Self { connection })
@@ -253,7 +263,7 @@ impl Registry {
             Err(_) => return Err(RegistryError::Unavailable),
         };
         if created {
-            radio999k::private_file::open_private_file(&path)
+            p_999k::private_file::open_private_file(&path)
                 .map_err(|_| RegistryError::Unavailable)?;
         } else {
             // Check the SQLite file header before SQLite can open or recover another database.
@@ -282,7 +292,7 @@ impl Registry {
             let application: i64 =
                 tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
             let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&version) {
+            if !known_application_id(application) || !(1..=SCHEMA_VERSION).contains(&version) {
                 return Err(RegistryError::Unavailable);
             }
             if version == 1 {
@@ -353,7 +363,7 @@ impl Registry {
                 id.to_string(),
                 request_id.to_string(),
                 digest.as_slice(),
-                code_digest(id, user_code).as_slice(),
+                new_generation(&code_digest(id, user_code)),
                 expires_at
             ],
         )?;
@@ -425,7 +435,7 @@ impl Registry {
             return Err(RegistryError::NotFound);
         }
         let record = provisionable(load(&tx, &id)?, now)?;
-        let origin = unix.map_or("tcp", UnixOrigin::nonce);
+        let origin = unix.map_or_else(|| "tcp".to_owned(), UnixOrigin::pin);
         let prior: Option<String> = tx
             .query_row(
                 "SELECT origin FROM enrollment_origins WHERE installation_id = ?1",
@@ -445,10 +455,11 @@ impl Registry {
         {
             return Err(RegistryError::InvalidRequest);
         }
-        if unix.is_some()
+        // A nonce is never shared across layouts, even though their directories differ.
+        if let Some(unix) = unix
             && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM enrollment_origins WHERE origin = ?1)",
-                [origin],
+                "SELECT EXISTS(SELECT 1 FROM enrollment_origins WHERE origin IN (?1, ?2))",
+                unix.pins(),
                 |row| row.get::<_, bool>(0),
             )?
         {
@@ -509,7 +520,7 @@ impl Registry {
                 if active {
                     return Ok(None);
                 }
-                let value = Uuid::new_v4().as_bytes().to_vec();
+                let value = new_generation(Uuid::new_v4().as_bytes());
                 tx.execute(
                     "UPDATE enrollments SET code_digest = ?2 WHERE id = ?1",
                     params![text, value],
@@ -691,6 +702,13 @@ impl Registry {
         let enrollment = load(&tx, &id_text)?;
         tx.commit()?;
         Ok(enrollment)
+    }
+
+    #[cfg(test)]
+    fn lifecycle_count_for_test(&self) -> i64 {
+        self.connection
+            .query_row("SELECT count(*) FROM enrollments", [], |row| row.get(0))
+            .unwrap()
     }
 
     #[cfg(test)]
@@ -1096,11 +1114,34 @@ fn proof_digest(proof: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(decoded).into())
 }
 
+// An attempt carries its context in the stored generation, so a server upgrade never changes the
+// link a browser already holds. A generation written before the rename is 16 or 32 bytes and has
+// the old context. A new one has a leading tag byte, and so is 17 or 33 bytes.
+const HANDOFF_CONTEXT_V1: &[u8] = b"pigeonmq/install-browser-handoff/v1";
+const HANDOFF_CONTEXT_V2: &[u8] = b"p-999k/install-browser-handoff/v2";
+const GENERATION_TAG_V2: u8 = 2;
+
+fn new_generation(seed: &[u8]) -> Vec<u8> {
+    let mut generation = Vec::with_capacity(seed.len() + 1);
+    generation.push(GENERATION_TAG_V2);
+    generation.extend_from_slice(seed);
+    generation
+}
+
+/// The context for this generation, or none when the bytes are not a known form.
+fn handoff_context(generation: &[u8]) -> Option<&'static [u8]> {
+    match generation {
+        [_, ..] if matches!(generation.len(), 16 | 32) => Some(HANDOFF_CONTEXT_V1),
+        [GENERATION_TAG_V2, ..] if matches!(generation.len(), 17 | 33) => Some(HANDOFF_CONTEXT_V2),
+        _ => None,
+    }
+}
+
 // Domain separation keeps this capability distinct from the installer proof.
 fn browser_handoff(id: Uuid, digest: &[u8], generation: &[u8]) -> Option<String> {
     use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<Sha256>::new_from_slice(digest).ok()?;
-    mac.update(b"pigeonmq/install-browser-handoff/v1");
+    mac.update(handoff_context(generation)?);
     mac.update(id.as_bytes());
     mac.update(generation);
     Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
@@ -1517,7 +1558,7 @@ mod tests {
         connection.execute_batch(SCHEMA).unwrap();
         connection.execute_batch(ADD_LIFECYCLE).unwrap();
         connection
-            .pragma_update(None, "application_id", APPLICATION_ID)
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
             .unwrap();
         connection.pragma_update(None, "user_version", 2).unwrap();
         let id = Uuid::new_v4();
@@ -1662,6 +1703,268 @@ mod tests {
         );
         assert_eq!(
             registry.bind_origin(legacy_id, &proof(7), 3, Some(&other)),
+            Err(RegistryError::InvalidRequest)
+        );
+    }
+
+    /// The link context of 0.3.18, spelled out so that a change to the production label fails here.
+    fn handoff_with(label: &[u8], id: Uuid, proof: &str, generation: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&proof_digest(proof).unwrap()).unwrap();
+        mac.update(label);
+        mac.update(id.as_bytes());
+        mac.update(generation);
+        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    }
+
+    const OLD_LABEL: &[u8] = b"pigeonmq/install-browser-handoff/v1";
+    const NEW_LABEL: &[u8] = b"p-999k/install-browser-handoff/v2";
+
+    fn generation(registry: &Registry, id: Uuid) -> Option<Vec<u8>> {
+        registry
+            .connection
+            .query_row(
+                "SELECT code_digest FROM enrollments WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What 0.3.18 stored when it began an enrollment or reopened an unopened one.
+    fn as_0_3_18(registry: &Registry, id: Uuid, generation: Vec<u8>) {
+        registry
+            .connection
+            .execute(
+                "UPDATE enrollments SET code_digest = ?2 WHERE id = ?1",
+                params![id.to_string(), generation],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_attempt_uses_the_new_context_and_never_accepts_the_old_one() {
+        let home = private_home();
+        let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        let stored = generation(&registry, id).unwrap();
+        assert_eq!(stored.len(), 33);
+        let handoff = registry
+            .handoff_url_secret(id, &proof(7), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(handoff, handoff_with(NEW_LABEL, id, &proof(7), &stored));
+        let old = handoff_with(OLD_LABEL, id, &proof(7), &stored);
+        assert_ne!(handoff, old);
+        // The old context does not open a new attempt, and the refusal keeps it available.
+        assert_eq!(
+            registry
+                .start_handoff_attempt(id, &old, "a@example.test", &OTP_KEY, 1)
+                .err(),
+            Some(RegistryError::NotFound)
+        );
+        let attempt = registry
+            .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 1)
+            .unwrap();
+        // A replay of the link finds no generation.
+        assert_eq!(
+            registry
+                .start_handoff_attempt(id, &handoff, "b@example.test", &OTP_KEY, 2)
+                .err(),
+            Some(RegistryError::NotFound)
+        );
+        registry.mark_email_sent(attempt.id, id, 2).unwrap();
+        // A reopened link after an expired attempt is new again.
+        let later = BROWSER_SECONDS + 3;
+        let reopened = registry
+            .handoff_url_secret(id, &proof(7), later)
+            .unwrap()
+            .unwrap();
+        let fresh = generation(&registry, id).unwrap();
+        assert_eq!(fresh.len(), 17);
+        assert_eq!(reopened, handoff_with(NEW_LABEL, id, &proof(7), &fresh));
+    }
+
+    #[test]
+    fn an_attempt_that_began_with_the_old_context_finishes_with_it_and_only_it() {
+        for old_generation in [
+            code_digest(Uuid::nil(), CODE).to_vec(),
+            Uuid::new_v4().as_bytes().to_vec(),
+        ] {
+            let home = private_home();
+            let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+            let id = registry
+                .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+                .unwrap()
+                .id;
+            as_0_3_18(&registry, id, old_generation.clone());
+            // Reopening the link on the new server keeps the context the link began with.
+            let handoff = registry
+                .handoff_url_secret(id, &proof(7), 1)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                handoff,
+                handoff_with(OLD_LABEL, id, &proof(7), &old_generation)
+            );
+            let new = handoff_with(NEW_LABEL, id, &proof(7), &old_generation);
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &new, "a@example.test", &OTP_KEY, 1)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+            let attempt = registry
+                .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 1)
+                .unwrap();
+            registry.mark_email_sent(attempt.id, id, 1).unwrap();
+            let approved = registry
+                .verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, 2, 32)
+                .unwrap();
+            assert_eq!(approved.state, EnrollmentState::Approved);
+            // The one-time code is spent, and so is the link.
+            assert_eq!(
+                registry
+                    .verify_email_code(id, attempt.id, &attempt.code, &OTP_KEY, 3, 32)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 3)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_generation_form_has_no_context() {
+        let home = private_home();
+        let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        for bad in [vec![2; 15], vec![2; 18], vec![3; 33], vec![3; 17], vec![]] {
+            as_0_3_18(&registry, id, bad.clone());
+            assert_eq!(
+                registry.handoff_url_secret(id, &proof(7), 1).err(),
+                Some(RegistryError::Unavailable),
+                "{bad:?}"
+            );
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(id, &"A".repeat(43), "a@example.test", &OTP_KEY, 1)
+                    .err(),
+                Some(RegistryError::NotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn expiry_stops_an_old_or_new_attempt() {
+        for old in [false, true] {
+            let home = private_home();
+            let mut registry = Registry::open(&home.path().join("registry.db")).unwrap();
+            let id = registry
+                .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+                .unwrap()
+                .id;
+            if old {
+                as_0_3_18(&registry, id, code_digest(id, CODE).to_vec());
+            }
+            let handoff = registry
+                .handoff_url_secret(id, &proof(7), 1)
+                .unwrap()
+                .unwrap();
+            // The enrollment itself expires.
+            assert_eq!(
+                registry
+                    .start_handoff_attempt(
+                        id,
+                        &handoff,
+                        "a@example.test",
+                        &OTP_KEY,
+                        PENDING_SECONDS + 1
+                    )
+                    .err(),
+                Some(RegistryError::Expired)
+            );
+            // So does a started attempt.
+            let attempt = registry
+                .start_handoff_attempt(id, &handoff, "a@example.test", &OTP_KEY, 2)
+                .unwrap();
+            registry.mark_email_sent(attempt.id, id, 2).unwrap();
+            assert_eq!(
+                registry
+                    .verify_email_code(
+                        id,
+                        attempt.id,
+                        &attempt.code,
+                        &OTP_KEY,
+                        BROWSER_SECONDS + 3,
+                        32
+                    )
+                    .err(),
+                Some(RegistryError::Expired)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pinned_origin_keeps_its_layout_and_a_nonce_is_never_shared_across_layouts() {
+        let home = private_home();
+        let path = home.path().join("registry.db");
+        let mut registry = Registry::open(&path).unwrap();
+        let (old_id, new_id, third) = (
+            approved(&mut registry),
+            approved(&mut registry),
+            approved(&mut registry),
+        );
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let legacy = UnixOrigin::parse_kind("unix_v1", nonce).unwrap();
+        let current = UnixOrigin::parse_kind("unix_v2", nonce).unwrap();
+        let other = UnixOrigin::parse_kind("unix_v2", "0123456789abcdef0123456789abcdee").unwrap();
+        // The pin written by 0.3.18 is the bare nonce, and the new layout is another string.
+        assert_eq!(legacy.pin(), nonce);
+        assert_eq!(current.pin(), format!("p999k-{nonce}"));
+        registry
+            .bind_origin(old_id, &proof(7), 2, Some(&legacy))
+            .unwrap();
+        // The same layout is idempotent. The other layout is refused, so the registrar cannot
+        // publish a second directory for an installation.
+        registry
+            .bind_origin(old_id, &proof(7), 2, Some(&legacy))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(old_id, &proof(7), 2, Some(&current)),
+            Err(RegistryError::InvalidRequest)
+        );
+        // Another installation cannot reuse the nonce in either layout.
+        assert_eq!(
+            registry.bind_origin(new_id, &proof(7), 2, Some(&current)),
+            Err(RegistryError::InvalidRequest)
+        );
+        registry
+            .bind_origin(new_id, &proof(7), 2, Some(&other))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(new_id, &proof(7), 2, Some(&other.legacy())),
+            Err(RegistryError::InvalidRequest)
+        );
+        drop(registry);
+        let mut registry = Registry::open(&path).unwrap();
+        registry
+            .bind_origin(old_id, &proof(7), 3, Some(&legacy))
+            .unwrap();
+        registry
+            .bind_origin(new_id, &proof(7), 3, Some(&other))
+            .unwrap();
+        assert_eq!(
+            registry.bind_origin(third, &proof(7), 3, Some(&other.legacy())),
             Err(RegistryError::InvalidRequest)
         );
     }
@@ -1829,7 +2132,7 @@ mod tests {
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(SCHEMA).unwrap();
         connection
-            .pragma_update(None, "application_id", APPLICATION_ID)
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
             .unwrap();
         connection.pragma_update(None, "user_version", 1).unwrap();
         let id = Uuid::new_v4();
@@ -2124,6 +2427,64 @@ mod tests {
     }
 
     #[test]
+    fn a_new_database_has_the_new_magic_and_an_old_one_is_used_in_place() {
+        let home = private_home();
+        let new_path = home.path().join("new.sqlite");
+        drop(Registry::open(&new_path).unwrap());
+        let header = |path: &Path| fs::read(path).unwrap()[68..72].to_vec();
+        assert_eq!(header(&new_path), b"P99E");
+
+        // Make the same schema with the old magic, as a registrar before the rename left it.
+        let old_path = home.path().join("old.sqlite");
+        fs::copy(&new_path, &old_path).unwrap();
+        fs::set_permissions(&old_path, fs::Permissions::from_mode(0o600)).unwrap();
+        Connection::open(&old_path)
+            .unwrap()
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
+            .unwrap();
+        assert_eq!(header(&old_path), b"PMQE");
+        let mut registry = Registry::open(&old_path).unwrap();
+        let id = registry
+            .begin(Uuid::new_v4(), &proof(7), CODE, 0)
+            .unwrap()
+            .id;
+        registry.approve_for_test(id, &proof(7), 1).unwrap();
+        drop(registry);
+        Registry::open_for_inspection(&old_path).unwrap();
+        // Use and reopening never convert it.
+        assert_eq!(header(&old_path), b"PMQE");
+        let registry = Registry::open(&old_path).unwrap();
+        assert_eq!(
+            registry.lifecycle_count_for_test(),
+            1,
+            "the old database keeps its rows"
+        );
+        drop(registry);
+        assert_eq!(header(&old_path), b"PMQE");
+
+        // A database with any other magic is not ours, even with the right schema.
+        for foreign in [0_i64, LEGACY_APPLICATION_ID + 1, APPLICATION_ID - 1] {
+            let path = home.path().join(format!("foreign-{foreign}.sqlite"));
+            fs::copy(&new_path, &path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "application_id", foreign)
+                .unwrap();
+            let before = fs::read(&path).unwrap();
+            assert_eq!(
+                Registry::open(&path).err(),
+                Some(RegistryError::Unavailable)
+            );
+            assert_eq!(
+                Registry::open_for_inspection(&path).err(),
+                Some(RegistryError::Unavailable)
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
     fn unrelated_database_is_rejected_without_changes() {
         let home = private_home();
         let path = home.path().join("unrelated.sqlite");
@@ -2134,7 +2495,7 @@ mod tests {
             Some(RegistryError::Unavailable)
         );
         assert!(fs::read(&path).unwrap().is_empty());
-        drop(radio999k::Queue::open(&path).unwrap());
+        drop(p_999k::Queue::open(&path).unwrap());
         let original = fs::read(&path).unwrap();
         assert_eq!(
             Registry::open(&path).err(),

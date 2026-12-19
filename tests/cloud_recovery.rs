@@ -1,4 +1,4 @@
-use radio999k::{Envelope, Queue, grok_mailbox, grok_wake, hub_http};
+use p_999k::{Envelope, Queue, grok_mailbox, grok_wake, hub_http};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,8 +36,8 @@ fn runner(home: &Path, port: u16, manifest: Option<&Path>, operator_health: bool
     Runner(
         command
             .args(["--port", &port.to_string()])
-            .env("PIGEONMQ_TUNNEL", "external")
-            .env("PIGEONMQ_PUBLIC_URL", ORIGIN)
+            .env("P999K_TUNNEL", "external")
+            .env("P999K_PUBLIC_URL", ORIGIN)
             .stdout(fs::File::create(home.join("stdout")).unwrap())
             .stderr(fs::File::create(home.join("stderr")).unwrap())
             .stdin(Stdio::null())
@@ -112,7 +112,7 @@ fn health_http(stream: &mut (impl Read + Write), request: &str) -> (u16, Value) 
 }
 
 fn assert_isolated_operator_health(home: &Path, db: &Path, port: u16, queue_id: &str) {
-    let socket = home.join("pigeonmq-cloud-health.sock");
+    let socket = home.join("999k-cloud-health.sock");
     assert_eq!(
         fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
         0o600
@@ -234,8 +234,8 @@ fn assert_isolated_runner_restart(explicit: bool) {
         .local_addr()
         .unwrap()
         .port();
-    let db = home.join("pigeonmq-cloud-queue.sqlite3");
-    let registration = home.join("pigeonmq-cloud-registration.json");
+    let db = home.join("999k-cloud-queue.sqlite3");
+    let registration = home.join("999k-cloud-registration.json");
     let mut queue = Queue::open(&db).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
     grok_mailbox::prepare(&db).unwrap();
@@ -261,7 +261,7 @@ fn assert_isolated_runner_restart(explicit: bool) {
         .to_string(),
     );
     private(
-        &home.join("pigeonmq-cloud-grok-bot-policy.json"),
+        &home.join("999k-cloud-grok-bot-policy.json"),
         json!({
             "principal":"grok-bot","mailbox":"grok-bot",
             "token_sha256":Sha256::digest(TOKEN).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
@@ -283,7 +283,7 @@ fn assert_isolated_runner_restart(explicit: bool) {
             &path,
             json!({"profiles":[{
                 "adapter":"grok-bot", "route":"/grok/mcp",
-                "policy":"pigeonmq-cloud-grok-bot-policy.json", "wake_files_dir":wake_dir
+                "policy":"999k-cloud-grok-bot-policy.json", "wake_files_dir":wake_dir
             }]})
             .to_string(),
         );
@@ -299,10 +299,10 @@ fn assert_isolated_runner_restart(explicit: bool) {
     ledger.failed(&id, Some(503));
     ledger.save().unwrap();
 
-    let state_path = home.join("pigeonmq-cloud-state.json");
+    let state_path = home.join("999k-cloud-state.json");
     let wake_status = home.join(grok_wake::STATUS_FILE);
     let mut previous_host = Value::Null;
-    let operator_socket = home.join("pigeonmq-cloud-health.sock");
+    let operator_socket = home.join("999k-cloud-health.sock");
     if explicit {
         // Model a previous abrupt exit: the pathname remains, but no one listens.
         drop(std::os::unix::net::UnixListener::bind(&operator_socket).unwrap());

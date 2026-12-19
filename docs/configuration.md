@@ -2,9 +2,9 @@
 
 Everything lives in one private runtime folder (the "home"). Pass it with `--home`. Keep it outside the repository. The folder must be owned by you with no group/other access, and files are mode 600.
 
-With no `--home`, `init`, `run`, and `health` use the absolute path in `RADIO999K_HOME`. Older installations can still use `PIGEONMQ_HOME`. Without either setting, the commands look for `~/.999k`, then `~/.pigeonmq`, then a `.local` directory in the working directory that contains an existing hub’s queue, configuration, or credentials. A new installation defaults to `~/.999k`. If you have multiple homes, pass the intended absolute path with `--home`.
+With no `--home`, `init`, `run`, and `health` use the absolute path in `P999K_HOME`. The earlier variables `RADIO999K_HOME` and `PIGEONMQ_HOME` still work, in that order. Without either setting, the commands look for `~/.999k`, then `~/.pigeonmq`, then a `.local` directory in the working directory that contains an existing hub’s queue, configuration, or credentials. A new installation defaults to `~/.999k`. If you have multiple homes, pass the intended absolute path with `--home`.
 
-An existing hub keeps its queue filenames, LaunchAgent labels, and Keychain service. Keep these names when upgrading. The `pigeonmq-cloud-*` files in this guide are the files the hub opens.
+This guide uses the current names. A home from 0.3.18 or earlier has files that start with `pigeonmq-cloud-`, and an upgrade does not rename them. See [move a home to the current names](#move-a-home-to-the-current-names).
 
 ## Commands
 
@@ -14,6 +14,8 @@ Run `999k <command> --help` for exact flags.
 
 | Command | What it does |
 | --- | --- |
+| `ask --peer NAME --request-key KEY --body-file PATH [--home DIR] [--timeout-secs N]` | Send one question through the private MCP socket. Use `-` for standard input. [Ask a peer directly](orca.md#ask-a-peer-directly). |
+| `ask --peer NAME --original-id ID [--home DIR] [--timeout-secs N]` | Resume the wait without sending. Exit 0 returns the linked answer. Exit 2 means pending. |
 | `init --home DIR` | Prepare the home and missing connector drafts. Scan system and user Applications folders. |
 | `init <agent> --home DIR` | Stage a [built-in profile](#manage-built-in-profiles) or a [dedicated local mailbox](#stage-local-mailboxes). |
 | `init <agent> --home DIR --apply` | Apply a staged built-in profile on macOS or activate a dedicated local replacement. |
@@ -35,6 +37,7 @@ Run `999k <command> --help` for exact flags.
 | `quickstart --home DIR` | Stage Instinct in a new local-only demo home. The command prints the loopback URL, the token file path, and how to start the hub. Use a new directory. |
 | `health --home DIR` | Check whether the supervised loopback hub answers. |
 | `doctor [--home DIR] [--probe-public]` | Report hub, private MCP socket, queue backlog, tunnel and saved registration as JSON. Exit 0 if the checks pass. Add `--probe-public` to check configured public routes. |
+| `migrate-names --home DIR [--reverse] [--apply]` | List the changes that move a stopped home to the current names, or back. Add `--apply` to make them. [Details](#move-a-home-to-the-current-names). |
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 | `relay-wait [--home DIR \| --queue PATH] --original-id ID [--timeout-secs N] [--orca-question-id QID] [--orca-bin PATH]` | Check now or wait for a linked reply. Exit 0 when answered, 2 when pending, or 1 on error. With a question ID, deliver the reply to Orca. |
@@ -98,7 +101,7 @@ Before creating a Cloudflare DNS record, the registration service checks the zon
 ## Orca setup commands
 
 Use these commands from a local Orca terminal. If your CLI has no bundled
-registration URL, set `RADIO999K_REGISTRATION_URL` to the HTTPS origin your
+registration URL, set `P999K_REGISTRATION_URL` to the HTTPS origin your
 operator provides. For a custom hub, use the same absolute home and sender
 credential each time. Use relay tool paths without spaces or shell
 metacharacters.
@@ -114,7 +117,7 @@ metacharacters.
 To use a custom sender, run this command with your paths.
 
 ```sh
-"$RADIO999K_BIN" init --orca --orca-peer muse --home /absolute/path/to/hub-home \
+"$P999K_BIN" init --orca --orca-peer muse --home /absolute/path/to/hub-home \
 	--orca-sender codex-cloud --orca-bearer-file /absolute/path/to/private-bearer-file
 ```
 
@@ -126,8 +129,8 @@ By default, `run --home DIR` uses the conventional policy files in the Cloud hom
 {
   "profiles": [
     {"adapter":"muse","route":"/team-muse/mcp","policy":"/absolute/path/to/approved-policy.json"},
-    {"adapter":"grok-bot","route":"/grok/mcp","policy":"pigeonmq-cloud-grok-bot-policy.json","wake_files_dir":"/absolute/private/wake-files"},
-    {"adapter":"codex-local","route":"/receiver","policy":"pigeonmq-cloud-codex-local-policy.json"}
+    {"adapter":"grok-bot","route":"/grok/mcp","policy":"999k-cloud-grok-bot-policy.json","wake_files_dir":"/absolute/private/wake-files"},
+    {"adapter":"codex-local","route":"/receiver","policy":"999k-cloud-codex-local-policy.json"}
   ]
 }
 ```
@@ -150,7 +153,8 @@ Run the installed executable with `init NAME --home DIR --apply` to start or rel
 A successful apply checks authenticated route readiness on loopback.
 Set `--port` at first staging to select a port other than 54843.
 
-Each macOS login uses one managed home and one fixed pair of labels, `pigeonmq.hub` and `pigeonmq.email-relay`.
+Each macOS login uses one managed home and one fixed pair of labels, `p-999k.hub` and `p-999k.email-relay`.
+A home from 0.3.18 or earlier keeps `pigeonmq.hub` and `pigeonmq.email-relay`.
 The hub binds only to loopback. Apply and remove all profiles for that login against the same home.
 
 For managed Orca setup, Cue and Instinct require `--orca-email-recipient <EMAIL>` for arrival notifications unless the profile already has a saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command. In `999k doctor` output, `peers.email_wake.unconfigured_peers` lists active Cue or Instinct profiles missing a recipient or delivery provider.
@@ -166,7 +170,7 @@ Use the existing adapter setup and the exact active manifest with `--profiles-fi
 Named init reuses the selected policy and credential for an already configured binding.
 Review a settings conflict before applying.
 
-A schema 4 queue without the generation catalog supports read-only recognition of compatible existing profiles.
+An older queue without the generation catalog supports read-only recognition of compatible existing profiles.
 It rejects activation or removal through the managed commands.
 Existing connector setup and the existing supervisor remain appropriate for that queue.
 
@@ -193,7 +197,7 @@ provider can still use its email relay.
 The managed hosted job runs `999k notify-arrivals --hosted-enrollment <PATH>` with the private enrollment file and recipient map. A self-hosted job uses `--command <PATH>` instead.
 
 Email membership is stored in an owner-private configuration file.
-The `pigeonmq.email-relay` service is created for the first selected mailbox.
+The `p-999k.email-relay` service is created for the first selected mailbox.
 Adding or removing an email mailbox while another remains preserves the same plist and running relay.
 Removing the final email mailbox stops and removes the relay job. The hub plist remains.
 At login the hub can run with an empty route set until a profile is applied.
@@ -451,13 +455,13 @@ Ignore `run_command` and `run_arguments` in older Codex connector drafts. The hu
 For a new, dedicated private hub, save this [profile manifest](#select-existing-hub-profiles) as a mode-600 file in the private home:
 
 ```json
-{"profiles":[{"adapter":"codex-cloud","route":"/codex/mcp","policy":"pigeonmq-cloud-codex-policy.json"}]}
+{"profiles":[{"adapter":"codex-cloud","route":"/codex/mcp","policy":"999k-cloud-codex-policy.json"}]}
 ```
 
 Start one listener for that home. This example uses port 54843 and the filename `codex-profiles.json`:
 
 ```sh
-999k serve-hub --queue "$CLOUD_HOME/pigeonmq-cloud-queue.sqlite3" \
+999k serve-hub --queue "$CLOUD_HOME/999k-cloud-queue.sqlite3" \
   --profiles-file "$CLOUD_HOME/codex-profiles.json" --port 54843 --continuous
 ```
 
@@ -469,7 +473,7 @@ Configure the official tunnel runtime with these installed CLI settings:
 | Setting | Value |
 | --- | --- |
 | `--mcp.server-url` | `http://127.0.0.1:54843/codex/mcp` |
-| `--mcp.extra-headers` | `Authorization: file:/absolute/private/path/pigeonmq-cloud-codex-header` |
+| `--mcp.extra-headers` | `Authorization: file:/absolute/private/path/999k-cloud-codex-header` |
 | `--mcp.discovery-extra-headers` | The same header file reference |
 | `--control-plane.tunnel-id` | The authorized existing tunnel ID |
 | `--control-plane.api-key` | A separate runtime-key reference, such as `file:/absolute/private/path/runtime-key` |
@@ -609,29 +613,93 @@ If the send outcome is uncertain and there is no task ID to look up, the
 receiver stops for reconciliation. Keep the original binding when restarting.
 See [Codex paths](architecture.md#codex-paths-and-shared-operations) for shared and adapter responsibilities.
 
+## Move a home to the current names
+
+Releases up to 0.3.18 used other names for the files in a home, the Keychain
+service, and the LaunchAgents. This release reads both sets. An upgrade changes
+nothing, and the old names keep working. `999k doctor` shows `"names":{"state":"old"}`
+and the command for that home. This is information and does not affect `healthy`.
+
+The move is optional. It needs the hub to be stopped.
+
+1. Upgrade the CLI first. Then list the changes. This writes nothing. macOS can ask
+   for access to the Keychain items of this home. Select **Always Allow**.
+
+   ```sh
+   999k migrate-names --home "$CLOUD_HOME"
+   ```
+
+   `changes` shows each rename. `blocked` shows what stops the move. `not_changed`
+   lists files that keep an old name and JSON files that could not be read.
+   `stop_first` and `start_after` show the `launchctl` commands for this home.
+2. Stop the services in `stop_first`, and any other 999K command that uses this home.
+3. Make the changes.
+
+   ```sh
+   999k migrate-names --home "$CLOUD_HOME" --apply
+   ```
+
+4. Run each `start_after` command. Check the hub with `999k doctor --home "$CLOUD_HOME"`.
+
+The command makes a backup, then converts the queue, renames the Keychain items,
+rewrites the paths in the JSON files, renames the files, and replaces the
+LaunchAgents. It does not print, copy, or change a credential. If it stops, the hub
+does not start until you run the same command again, or add `--reverse` to undo it.
+`999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
+`resume` and `go_back`.
+
+The command changes nothing if one of these is true:
+
+- The hub is running, or another 999K command uses the home.
+- The home holds both sets of names.
+- A file has an unexpected owner, mode, type, or schema version, or a JSON file that
+  999K writes cannot be read.
+- The volume does not have enough free space for the backup and the schema change.
+- The Keychain is locked, or does not let this program use an item. With `--apply`,
+  macOS never asks. Run the command without `--apply` to get the question.
+
+To return to 0.3.18, stop the services again and run the command with `--reverse --apply`.
+The home keeps its current messages, tokens, and revocations. Finish open requests to
+`999k-cloud-codex` first, because 0.3.18 does not know that mailbox.
+
+After the move:
+
+- 0.3.18 cannot open the queue. A small guard file keeps its old name, so an old
+  binary stops and does not create an empty queue. `doctor` lists other files that an
+  old binary leaves in the home as `unused_old_files`. Remove them before a reversal.
+- Connected apps keep working. Their tokens, addresses, and tool names do not change.
+- A private supervisor plist or a script that you wrote can still hold an old path.
+  Change those paths yourself.
+
+When you no longer need 0.3.18, delete `.999k-migration/` and the guard
+`pigeonmq-cloud-queue.sqlite3` from the home. Check that the hub uses
+`999k-cloud-queue.sqlite3` first. You cannot reverse the move after that.
+
 ## Files in the home
 
 | File | Created by | Purpose |
 | --- | --- | --- |
-| `pigeonmq-cloud-queue.sqlite3` | `init`, `setup-muse` | The queue |
+| `999k-cloud-queue.sqlite3` | `init`, `setup-muse` | The queue |
 | `.env` (optional) | you | Private tunnel settings. Pass `--env-file`. The runner does not search for this file. See [a private .env file](tunnels.md#use-a-private-env-file). |
 | `triage/<agent>.json` | you (triage skill) | Optional local triage record. `init <agent>` reads it when present. No tokens or live hosts. |
 | `local-mailboxes/` | `init <agent>` | Isolated mailbox queue (`mailboxes.sqlite3`) and per-agent directories (policy, registration, mode 0600 `bearer-token`). The normal runner does not load these. |
-| `pigeonmq-cloud-registration.json` | `init`, `setup-muse`, you | Known mailboxes and revocation |
-| `pigeonmq-cloud-<app>-policy.json` | `setup-muse`, you | Per-app access policy. `<app>` = `muse`, `grok-bot`, `dot` |
-| `pigeonmq-cloud-codex-policy.json` | `setup-codex`, you | Codex Cloud principals and optional Events settings |
-| `pigeonmq-cloud-codex-local-policy.json` | you | Local receiver principals, separate from the Cloud profile |
-| `pigeonmq-cloud-<app>-settings.json` | `init`, `discover` | Connector draft: name, route, Keychain item. No secrets. |
-| `pigeonmq-cloud-tunnel-ed25519` (+ `.pub`) | you (`ssh-keygen`) | SSH key for the tunnel only |
-| `pigeonmq-cloud-tunnel-known_hosts` | you | Pinned, verified tunnl.gg host key |
-| `pigeonmq-cloud-state.json` | `run` | Runtime state, loopback port when running, public origin when known, and failure reason |
-| `pigeonmq-cloud-run.lock` | `run` | One runner per home |
+| `999k-cloud-registration.json` | `init`, `setup-muse`, you | Known mailboxes and revocation |
+| `999k-cloud-<app>-policy.json` | `setup-muse`, you | Per-app access policy. `<app>` = `muse`, `grok-bot`, `dot` |
+| `999k-cloud-codex-policy.json` | `setup-codex`, you | Codex Cloud principals and optional Events settings |
+| `999k-cloud-codex-local-policy.json` | you | Local receiver principals, separate from the Cloud profile |
+| `999k-cloud-<app>-settings.json` | `init`, `discover` | Connector draft: name, route, Keychain item. No secrets. |
+| `999k-cloud-tunnel-ed25519` (+ `.pub`) | you (`ssh-keygen`) | SSH key for the tunnel only |
+| `999k-cloud-tunnel-known_hosts` | you | Pinned, verified tunnl.gg host key |
+| `999k-cloud-state.json` | `run` | Runtime state, loopback port when running, public origin when known, and failure reason |
+| `999k-cloud-run.lock` | `run` | One runner per home |
 | `orca-ingress.json` | you | Exact HTTPS MCP endpoints keyed by peer ID. See [switch to your own domain](orca.md#switch-to-your-own-domain). |
 | `cloudflare-access.json` | you | [Signed Access assertion bindings](#dot-and-codex-cloud-through-direct-oauth) for Dot or Codex Cloud. |
 | `hosted-enrollment.json` | `init --reserve-address` | Private registration state, including the installation proof and connector credential when issued. |
 | `grok-webhook-url`, `grok-webhook-auth` | you | Grok Bot wake target and header |
 | `grok-webhook-keychain` | `setup-grok-wake` | Selects the Keychain item. Contains no secrets. |
 | `grok-wake-state.json`, `grok-wake-status.json` | hub | Wake progress (not an ACK) and visible status |
+
+| `.999k-migration/` | `migrate-names` | Journal and backup of a home that was moved to the current names. Contains no credentials. |
 
 Keep the entire runtime home outside Git. `.gitignore` covers standard queue, policy, token, and tunnel files, but not every wake file.
 
@@ -683,7 +751,7 @@ Codex Cloud, the common receiver, and the optional generic `--auth-policy` use a
   "operations": ["read", "send", "wait", "reply"],
   "enabled": true,
   "expires_at_ms": 18446744073709551615,
-  "registration": "/absolute/path/to/home/pigeonmq-cloud-registration.json"
+  "registration": "/absolute/path/to/home/999k-cloud-registration.json"
 }
 ```
 
@@ -751,7 +819,7 @@ A digest cannot recover a lost token. If no plaintext copy survives, explicitly 
 
 ```sh
 999k credentials --home "$CLOUD_HOME" --app grok-bot reissue \
-  --token-file "$CLOUD_HOME/pigeonmq-cloud-grok-bot-token-repair"
+  --token-file "$CLOUD_HOME/999k-cloud-grok-bot-token-repair"
 ```
 
 Reissue saves the new token before inserting it into Keychain or changing the policy.
@@ -766,7 +834,7 @@ To explicitly select the existing Keychain token, add `--use-stored-token`:
 
 ```sh
 999k credentials --home "$CLOUD_HOME" --app grok-bot reissue \
-  --token-file "$CLOUD_HOME/pigeonmq-cloud-grok-bot-token-repair" \
+  --token-file "$CLOUD_HOME/999k-cloud-grok-bot-token-repair" \
   --use-stored-token
 ```
 
@@ -781,7 +849,7 @@ For an official tunnel-client header reference, export the complete `Bearer TOKE
 
 ```sh
 999k credentials --home "$CLOUD_HOME" --app codex-cloud export \
-  --token-file "$CLOUD_HOME/pigeonmq-cloud-codex-header" \
+  --token-file "$CLOUD_HOME/999k-cloud-codex-header" \
   --format authorization-header
 ```
 
@@ -838,9 +906,9 @@ If you already have the SHA-256 digest for your Grok Bot token, run the followin
 
 For manual setup, start with a home that `init` or `setup-muse` created.
 
-1. Add `"grok-bot": {"mailbox": "grok-bot", "revoked": false}` and each peer to `pigeonmq-cloud-registration.json`.
-2. Create `pigeonmq-cloud-grok-bot-policy.json` with mode 600. Use the policy example above with `principal` and `mailbox` set to `grok-bot`.
-3. `999k grok-prepare --queue "$CLOUD_HOME/pigeonmq-cloud-queue.sqlite3" --auth-policy "$CLOUD_HOME/pigeonmq-cloud-grok-bot-policy.json"`
+1. Add `"grok-bot": {"mailbox": "grok-bot", "revoked": false}` and each peer to `999k-cloud-registration.json`.
+2. Create `999k-cloud-grok-bot-policy.json` with mode 600. Use the policy example above with `principal` and `mailbox` set to `grok-bot`.
+3. `999k grok-prepare --queue "$CLOUD_HOME/999k-cloud-queue.sqlite3" --auth-policy "$CLOUD_HOME/999k-cloud-grok-bot-policy.json"`
 4. Start the hub with the [tunnel settings](tunnels.md) for your connection.
 5. For `external`, set the connector URL to your HTTPS origin plus `/grok/mcp`. Enter the matching Bearer token in the secure credential field.
    For a connected tunnl.gg test tunnel with a matching Keychain token, follow [Connect an app](quickstart.md#4-connect-an-app).
@@ -881,9 +949,26 @@ mailbox with its default route, and its existing owner-private bearer file:
 999k stdio-mcp --home <hub-home> --mailbox <name> --bearer-file <private-file>
 ```
 
-Use `--peer <recipient-id>` to restrict this client to recipient discovery, sends to that recipient, and waits for its replies. [Orca setup](orca.md#connect-a-peer) attaches a separate scoped client to each relay bot.
+Use `--peer <recipient-id>` to restrict this client to one recipient.
+[Orca setup](orca.md#connect-a-peer) attaches a separate client to each relay bot.
+The client can list recipients, send to its peer and wait for that peer's replies.
 
-For an incoming Orca question, the relay sends once with the question ID as the idempotency key. It uses the connector's home and the accepted message ID to wait for the linked answer and deliver it to the original question.
+For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
+also offers `p-999k_ask`. Its only argument is `question_id`. The connector
+looks up the incoming question in that bot's Orca inbox. It sends the
+original body with the question ID as the idempotency key. The managed hub
+returns the linked answer to the same question. The bot can end its turn
+as soon as the tool returns.
+
+The connector keeps question IDs, bot chat handles, peer names, original IDs
+and delivery states in `orca-ask-journal.json` in the private hub home.
+It does not copy message bodies or credentials into the journal. Keep the
+journal with the queue during an upgrade. Removing it can lose pending
+deliveries and let a repeated call post the same answer twice.
+
+For a request already sent with the older `p-999k_send` workflow, the relay
+can still wait for the accepted message ID. Use this command only for that
+workflow.
 
 ```sh
 999k relay-wait --home <hub-home> --original-id <accepted-message-id> --orca-question-id <question-id> --timeout-secs 180

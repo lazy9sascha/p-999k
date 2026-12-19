@@ -71,7 +71,7 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let directory = std::fs::File::open(parent)?;
-    let temp = parent.join(format!(".pigeonmq-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = parent.join(format!(".p999k-{}.tmp", uuid::Uuid::new_v4()));
     // Never truncate or follow an existing entry, even if a name collides.
     let mut file = OpenOptions::new()
         .write(true)
@@ -90,6 +90,63 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     result?;
     directory.sync_all()
+}
+
+/// Give a finished file its final name, only if that name is free. There is one directory
+/// entry at every moment, so a crash cannot leave two links to one file.
+pub fn publish_new(staged: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return rename_with(staged, target, libc::RENAME_EXCL);
+    #[cfg(target_os = "linux")]
+    return rename_with(staged, target, libc::RENAME_NOREPLACE);
+}
+
+/// Swap two directory entries in one file-system operation.
+pub fn exchange(left: &Path, right: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return rename_with(left, right, libc::RENAME_SWAP);
+    #[cfg(target_os = "linux")]
+    return rename_with(left, right, libc::RENAME_EXCHANGE);
+}
+
+fn rename_with(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) };
+    #[cfg(target_os = "linux")]
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            flags,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A private file that `replace_private` staged and did not publish before a crash.
+pub fn is_unpublished(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(".p999k-"))
+        .is_some_and(staged_name)
+        && open_private_file(path).is_ok()
+}
+
+/// `<uuid>.tmp`, the end of every staged name.
+pub(crate) fn staged_name(suffix: &str) -> bool {
+    suffix
+        .strip_suffix(".tmp")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
 }
 
 #[cfg(test)]
@@ -123,6 +180,23 @@ mod atomic_tests {
         replace_private(&path, b"again").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"again");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn publication_never_replaces_and_never_adds_a_second_link() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (staged, target) = (dir.path().join("staged"), dir.path().join("target"));
+        fs::write(&staged, "new").unwrap();
+        publish_new(&staged, &target).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+        fs::write(&staged, "second").unwrap();
+        let error = publish_new(&staged, &target).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        exchange(&staged, &target).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"second");
     }
 
     #[test]

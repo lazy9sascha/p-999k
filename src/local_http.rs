@@ -4,11 +4,11 @@ use crate::mcp_sdk;
 use catalog::Adapter;
 
 use crate::auth::{self, Operation, Principal};
-use radio999k::{
+use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
 };
-use radio999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
+use p_999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -46,6 +46,8 @@ use transport::{
 };
 const MAX_HTTP_CONNECTION_WORKERS: usize = 8;
 const MAX_BODY: usize = 16384;
+// The managed hub ticks the Orca relay drain on its own thread.
+const RELAY_DRAIN_INTERVAL: Duration = Duration::from_secs(5);
 // JSON may encode one body byte as six ASCII bytes (\uXXXX).
 const MAX_MUSE_ENVELOPE: usize = catalog::default_body_limit(MAX_HEADERS);
 
@@ -53,7 +55,7 @@ const MAX_MUSE_ENVELOPE: usize = catalog::default_body_limit(MAX_HEADERS);
 mod grok_bot;
 pub(crate) use grok_bot::validate_grok_setup_policy;
 pub use grok_bot::{check_grok, prepare_grok};
-use radio999k::inbox_page;
+use p_999k::inbox_page;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestBody {
@@ -327,7 +329,7 @@ impl ReceiverProfile {
         use std::os::unix::fs::MetadataExt;
         auth::validate_private(&policy)?;
         auth::require_private_file(&registration)?;
-        let metadata = radio999k::private_file::open_private_file(db)?
+        let metadata = p_999k::private_file::open_private_file(db)?
             .metadata()
             .map_err(|_| (503, "storage_unavailable"))?;
         Ok(Self {
@@ -338,7 +340,7 @@ impl ReceiverProfile {
     }
     fn check_queue(&self, db: &std::path::Path) -> Result<(), Fault> {
         use std::os::unix::fs::MetadataExt;
-        let metadata = radio999k::private_file::open_private_file(db)?
+        let metadata = p_999k::private_file::open_private_file(db)?
             .metadata()
             .map_err(|_| (503, "storage_unavailable"))?;
         if self.identity != (metadata.dev(), metadata.ino()) {
@@ -352,7 +354,7 @@ enum RouteHandler {
     Disabled,
     Generic(Arc<PathBuf>),
     Muse(Arc<MuseState>),
-    Dot(radio999k::dot_profile::DotHost),
+    Dot(p_999k::dot_profile::DotHost),
     Grok(grok_bot::GrokState),
     Mailbox(
         crate::codex_mcp::Profile,
@@ -553,9 +555,9 @@ fn dispatch_receiver(
     profile: &ReceiverProfile,
     input: &Input,
     body: &[u8],
-    context: &radio999k::mcp_request::Context<'_>,
+    context: &p_999k::mcp_request::Context<'_>,
 ) -> Result<Value, Fault> {
-    use radio999k::receiver_api::{Action, Request};
+    use p_999k::receiver_api::{Action, Request};
     let principal = auth::authenticate_private(&profile.policy, &input.authorization)?;
     let request: Request = decode(body)?;
     let operation = if matches!(&request.action, Action::Complete { .. }) {
@@ -584,7 +586,7 @@ fn dispatch_receiver(
         })
     };
     authorize().map_err(|_| denied.get().unwrap_or((403, "forbidden")))?;
-    radio999k::receiver_api::execute(
+    p_999k::receiver_api::execute(
         &state.db,
         &profile.registration,
         &principal.id,
@@ -648,7 +650,7 @@ fn dispatch_pairing(
                 grok.validate_pairing_registration(&probe.authorization)
             }
             RouteHandler::Mailbox(profile, _) if profile.mailbox() == peer => {
-                radio999k::registration::validate_registration(&profile.registration, peer, peer)
+                p_999k::registration::validate_registration(&profile.registration, peer, peer)
             }
             _ => return false,
         };
@@ -657,7 +659,7 @@ fn dispatch_pairing(
         }
         match dispatch_hub_request(state, authority, &probe, initialize, peer_closed, hosted) {
             transport::WireResponse::Sdk(response) if response.status().is_success() => {
-                radio999k::mcp_request::strict_json(response.body()).is_ok_and(|reply| {
+                p_999k::mcp_request::strict_json(response.body()).is_ok_and(|reply| {
                     reply["id"] == 1
                         && reply["result"]["protocolVersion"] == "2025-03-26"
                         && reply.get("error").is_none()
@@ -728,7 +730,7 @@ fn dispatch_hub_request(
         .deadline
         .unwrap_or(now + Duration::from_secs(15))
         .min(now + Duration::from_secs(15));
-    let context = radio999k::mcp_request::Context::new(deadline, peer_closed);
+    let context = p_999k::mcp_request::Context::new(deadline, peer_closed);
     // Retire and activate take the exclusive side of this lock. The current
     // binding remains stable for the request, including deferred waits.
     let _generation = match &route.generation {
@@ -808,12 +810,12 @@ fn dispatch_hub_request(
 }
 
 fn dispatch_dot(
-    host: &radio999k::dot_profile::DotHost,
+    host: &p_999k::dot_profile::DotHost,
     authority: &str,
     input: &Input,
     authorization: &[Vec<u8>],
     body: &[u8],
-    context: &radio999k::mcp_request::Context<'_>,
+    context: &p_999k::mcp_request::Context<'_>,
 ) -> Result<http::Response<Vec<u8>>, Fault> {
     let bearer = match authorization {
         [value] => std::str::from_utf8(value)
@@ -850,7 +852,7 @@ fn handle_hub_routes(
     state: &HubState,
     allowed: Option<&[String]>,
     hosted: Option<HostedIngress<'_>>,
-    legacy_tool_listing: bool,
+    private_socket: bool,
 ) {
     let dot_oauth_only =
         |path: &str| path == DOT_MCP_PATH && hosted.is_some_and(|ingress| ingress.dot_oauth_only);
@@ -861,7 +863,7 @@ fn handle_hub_routes(
         |path| {
             let pairing = crate::pairing::by_path(path);
             let mcp = pairing.map_or(path, |(_, mcp)| mcp);
-            if (legacy_tool_listing && pairing.is_some())
+            if (private_socket && pairing.is_some())
                 || (allowed.is_some_and(|allowed| !allowed.iter().any(|route| route == mcp))
                     && !dot_oauth_only(mcp))
             {
@@ -893,13 +895,14 @@ fn handle_hub_routes(
             }
             let mut response =
                 dispatch_hub_request(state, authority, input, body, peer_closed, hosted);
-            if legacy_tool_listing
+            if private_socket
+                && !input.current_tool_names
                 && let transport::WireResponse::Sdk(sdk) = &mut response
                 && sdk.status().is_success()
                 && let Ok(mut value) = serde_json::from_slice(sdk.body())
-                && radio999k::mailbox_tools::translate_tool_list(
+                && p_999k::mailbox_tools::translate_tool_list(
                     &mut value,
-                    radio999k::mailbox_tools::legacy_tool_name,
+                    p_999k::mailbox_tools::legacy_tool_name,
                 )
                 && let Ok(encoded) = serde_json::to_vec(&value)
             {
@@ -978,7 +981,7 @@ pub(crate) fn hub_queue_lock_path(db: &Path) -> PathBuf {
 
 // Keep the sibling file. Unlinking a live lock lets another hub lock a new file.
 pub(crate) fn lock_hub_queue(db: &Path) -> io::Result<(File, PathBuf)> {
-    use radio999k::private_file::open_private_file;
+    use p_999k::private_file::open_private_file;
     let private_db = |path: &Path| {
         open_private_file(path).map_err(|_| io::Error::other("private database required"))
     };
@@ -1063,7 +1066,7 @@ pub(crate) fn serve_managed_hosted_hub(
 
 #[derive(Default)]
 struct ProfileWorkers {
-    dot: Option<(String, Arc<radio999k::dot_profile::events::Runtime>)>,
+    dot: Option<(String, Arc<p_999k::dot_profile::events::Runtime>)>,
     codex: Option<(String, Arc<crate::codex_events::Runtime>)>,
     grok: Option<(PathBuf, Option<PathBuf>, Option<BoundGeneration>)>,
 }
@@ -1094,7 +1097,7 @@ impl ProfileWorkers {
                 )))
             }
             Adapter::Dot => {
-                let events = radio999k::dot_profile::check_with_generation(
+                let events = p_999k::dot_profile::check_with_generation(
                     db,
                     &binding.policy,
                     false,
@@ -1102,7 +1105,7 @@ impl ProfileWorkers {
                 )?
                 .map(Arc::new);
                 self.dot = events.clone().map(|events| (binding.route.clone(), events));
-                RouteHandler::Dot(radio999k::dot_profile::DotBackend::host_with_events(
+                RouteHandler::Dot(p_999k::dot_profile::DotBackend::host_with_events(
                     db.to_owned(),
                     binding.policy.clone(),
                     events,
@@ -1390,7 +1393,7 @@ fn serve_hub_on(
     };
     // Best-effort wake on its own thread. It never blocks a commit.
     let grok_wake = if let Some((policy, files_dir, generation)) = workers.grok {
-        use radio999k::grok_wake::WakeConfig;
+        use p_999k::grok_wake::WakeConfig;
         let config = match files_dir {
             Some(dir) => Some(WakeConfig::from_files_dir(&db, &dir)),
             None => WakeConfig::discover_with_keychain(
@@ -1402,13 +1405,13 @@ fn serve_hub_on(
         let spawned = config
             .map(|config| {
                 let owner = queue_owner.clone();
-                radio999k::grok_wake::spawn(config, deadline, move |id| {
+                p_999k::grok_wake::spawn(config, deadline, move |id| {
                     // The wake thread can outlive the listener.
                     let _keep_queue_owner = &owner;
                     generation.as_ref()?.check(&queue).ok()?;
                     let scope = grok_bot::observation_scope(&policy).ok()?;
                     let (sender, conversation_id) =
-                        radio999k::grok_mailbox::wake_candidate(&queue, id, &scope).ok()??;
+                        p_999k::grok_mailbox::wake_candidate(&queue, id, &scope).ok()??;
                     let latest = grok_bot::observation_scope(&policy).ok()?;
                     latest
                         .allowed_senders
@@ -1425,6 +1428,48 @@ fn serve_hub_on(
             }
             Err(error) => return Err(error),
         }
+    } else {
+        false
+    };
+    // Best-effort periodic drain for relayed Orca questions. It never blocks
+    // hub traffic, and an unused home costs one file stat per tick.
+    let relay_drain = if managed {
+        let home = db.parent().map(Path::to_path_buf);
+        let owner = Arc::downgrade(&queue_owner);
+        std::thread::Builder::new()
+            .name("relay-drain".into())
+            .spawn(move || {
+                let Some(home) = home else { return };
+                let journal = home.join(crate::async_relay::JOURNAL);
+                let mut warned = String::new();
+                let mut next = Instant::now();
+                while deadline.is_none_or(|end| Instant::now() < end) {
+                    if Instant::now() >= next {
+                        next = Instant::now() + RELAY_DRAIN_INTERVAL;
+                        if let Some(_owner) = owner.upgrade() {
+                            // No journal means nothing was ever asked through this
+                            // home: skip the lock, credentials, and CLI entirely.
+                            if journal.symlink_metadata().is_ok()
+                                && let Err(error) = crate::async_relay::sweep(&home)
+                            {
+                                let reason = error.to_string();
+                                if warned != reason {
+                                    tracing::warn!(
+                                        component = "relay_drain",
+                                        event = "sweep_failed",
+                                        error = reason.as_str()
+                                    );
+                                    warned = reason;
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(RELAY_DRAIN_INTERVAL);
+                }
+            })
+            .is_ok()
     } else {
         false
     };
@@ -1506,6 +1551,7 @@ fn serve_hub_on(
         "dot_events_enabled":dot_worker.is_some(),
         "codex_events_enabled":codex_worker.is_some(),
         "grok_wake_enabled":grok_wake,
+        "relay_drain_enabled":relay_drain,
         "runtime_verified":false,"remote_verified":false,
     });
     for descriptor in catalog::http_profiles() {

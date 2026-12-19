@@ -6,18 +6,18 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
     let d = tempfile::tempdir().unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
     for name in [
-        "pigeonmq-cloud-fixture",
-        "pigeonmq-cloud-muse-policy.json",
-        "pigeonmq-cloud-queue.sqlite3",
-        "pigeonmq-cloud-tunnel-ed25519",
-        "pigeonmq-cloud-tunnel-known_hosts",
+        "p999k-cloud-fixture",
+        "999k-cloud-muse-policy.json",
+        "999k-cloud-queue.sqlite3",
+        "999k-cloud-tunnel-ed25519",
+        "999k-cloud-tunnel-known_hosts",
     ] {
         let p = d.path().join(name);
         fs::write(
             &p,
             match name {
-                "pigeonmq-cloud-fixture" => script,
-                "pigeonmq-cloud-muse-policy.json" => r#"{"token_sha256":"fixture"}"#,
+                "p999k-cloud-fixture" => script,
+                "999k-cloud-muse-policy.json" => r#"{"token_sha256":"fixture"}"#,
                 _ => "fixture",
             },
         )
@@ -26,7 +26,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
     }
     let a = Args {
         home: d.path().to_owned(),
-        binary: d.path().join("pigeonmq-cloud-fixture"),
+        binary: d.path().join("p999k-cloud-fixture"),
         auth_policy: None,
         port: 54843,
         transport: Transport::Managed(Provider::named("tunnl").unwrap()),
@@ -97,7 +97,7 @@ fn codex_fixture() -> (tempfile::TempDir, Args) {
     )
     .unwrap();
     fs::remove_file(a.home.join(QUEUE)).unwrap();
-    radio999k::Queue::open(a.home.join(QUEUE)).unwrap();
+    p_999k::Queue::open(a.home.join(QUEUE)).unwrap();
     for (name, value) in [
         (
             catalog::codex_http().policy_file,
@@ -256,20 +256,17 @@ async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
         "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
     );
     let default_command = host_command(&a);
-    a.transport = Transport::External("https://pigeon.example".into());
+    a.transport = Transport::External("https://p999k.example".into());
     assert!(
         host_command(&a)
             .as_std()
             .get_args()
             .eq(default_command.as_std().get_args())
     );
-    for name in [
-        "pigeonmq-cloud-tunnel-ed25519",
-        "pigeonmq-cloud-tunnel-known_hosts",
-    ] {
+    for name in ["999k-cloud-tunnel-ed25519", "999k-cloud-tunnel-known_hosts"] {
         fs::remove_file(a.home.join(name)).unwrap();
     }
-    let state_path = a.home.join("pigeonmq-cloud-state.json");
+    let state_path = a.home.join("999k-cloud-state.json");
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(run_with(
         a,
@@ -293,11 +290,11 @@ async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
     .unwrap();
     assert_eq!(state["tunnel"], "externally_managed");
     assert_eq!(state["local_origin"], "http://127.0.0.1:54843");
-    assert_eq!(state["public_origin"], "https://pigeon.example");
+    assert_eq!(state["public_origin"], "https://p999k.example");
     assert_eq!(state["public_origin_source"], "configured");
     assert_eq!(state["remote_verified"], false);
     assert_eq!(state["health_public_paths"], json!({"muse":"/muse/mcp"}));
-    assert_eq!(state["muse_endpoint"], "https://pigeon.example/muse/mcp");
+    assert_eq!(state["muse_endpoint"], "https://p999k.example/muse/mcp");
     assert!(state["dot_endpoint"].is_null());
     assert!(state.get("receiver_endpoint").is_none());
     assert_eq!(cloud_transport::handoff_origin(&state), None);
@@ -318,10 +315,7 @@ async fn local_only_recovers_a_failed_host_without_ssh_or_changed_ownership() {
         "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; exit 7; fi\nexec /bin/sleep 30\n",
     );
     a.transport = Transport::LocalOnly;
-    for name in [
-        "pigeonmq-cloud-tunnel-ed25519",
-        "pigeonmq-cloud-tunnel-known_hosts",
-    ] {
+    for name in ["999k-cloud-tunnel-ed25519", "999k-cloud-tunnel-known_hosts"] {
         fs::remove_file(a.home.join(name)).unwrap();
     }
     let home = a.home.clone();
@@ -335,7 +329,7 @@ async fn local_only_recovers_a_failed_host_without_ssh_or_changed_ownership() {
     ));
     let state = timeout(Duration::from_secs(5), async {
         loop {
-            let state = fs::read(home.join("pigeonmq-cloud-state.json"))
+            let state = fs::read(home.join("999k-cloud-state.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
             if fs::read_to_string(home.join("host-starts"))
@@ -387,7 +381,7 @@ async fn host_recovery_revalidates_current_registration() {
             "{".into()
         };
         let script = format!(
-            "#!/bin/sh\nroot=${{0%/*}}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{{\"transport\":\"hub-local-http\",\"muse_enabled\":false,\"generic_enabled\":false,\"grok_enabled\":false,\"dot_enabled\":false,\"codex_enabled\":true,\"receiver_enabled\":true,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; printf '%s' '{registry}' > \"$root/pigeonmq-cloud-registration.json\"; exit 7; fi\nexec /bin/sleep 30\n"
+            "#!/bin/sh\nroot=${{0%/*}}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{{\"transport\":\"hub-local-http\",\"muse_enabled\":false,\"generic_enabled\":false,\"grok_enabled\":false,\"dot_enabled\":false,\"codex_enabled\":true,\"receiver_enabled\":true,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; printf '%s' '{registry}' > \"$root/999k-cloud-registration.json\"; exit 7; fi\nexec /bin/sleep 30\n"
         );
         fs::write(&a.binary, script).unwrap();
         let home = a.home.clone();
@@ -404,7 +398,7 @@ async fn host_recovery_revalidates_current_registration() {
                 loop {
                     if fs::read_to_string(home.join("host-starts"))
                         .is_ok_and(|text| text.lines().count() == 2)
-                        && fs::read(home.join("pigeonmq-cloud-state.json"))
+                        && fs::read(home.join("999k-cloud-state.json"))
                             .ok()
                             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                             .is_some_and(|value| value["state"] == "local_ready")
@@ -440,7 +434,7 @@ async fn host_recovery_revalidates_current_registration() {
                 1
             );
             let state: Value =
-                serde_json::from_slice(&fs::read(home.join("pigeonmq-cloud-state.json")).unwrap())
+                serde_json::from_slice(&fs::read(home.join("999k-cloud-state.json")).unwrap())
                     .unwrap();
             assert_eq!(
                 state["reason"],
@@ -452,7 +446,7 @@ async fn host_recovery_revalidates_current_registration() {
 #[tokio::test]
 async fn host_recovery_rejects_a_replacement_queue() {
     let (dir, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' started >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nprintf replacement > \"$root/replacement\"\n/bin/chmod 600 \"$root/replacement\"\n/bin/mv \"$root/replacement\" \"$root/pigeonmq-cloud-queue.sqlite3\"\nexit 7\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' started >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nprintf replacement > \"$root/replacement\"\n/bin/chmod 600 \"$root/replacement\"\n/bin/mv \"$root/replacement\" \"$root/999k-cloud-queue.sqlite3\"\nexit 7\n",
     );
     a.transport = Transport::LocalOnly;
     assert_eq!(
@@ -476,7 +470,7 @@ async fn host_recovery_rejects_a_replacement_queue() {
         1
     );
     let state: Value =
-        serde_json::from_slice(&fs::read(dir.path().join("pigeonmq-cloud-state.json")).unwrap())
+        serde_json::from_slice(&fs::read(dir.path().join("999k-cloud-state.json")).unwrap())
             .unwrap();
     assert_eq!(state["reason"], "queue_identity_changed_restart_required");
 }
@@ -527,7 +521,7 @@ async fn requested_stop_wins_when_host_exits_during_tunnel_cleanup() {
         1
     );
     let state: Value =
-        serde_json::from_slice(&fs::read(home.join("pigeonmq-cloud-state.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(home.join("999k-cloud-state.json")).unwrap()).unwrap();
     assert_eq!(state["reason"], "stopped");
     assert!(runner_lock(dir.path()).is_ok());
 }
@@ -624,7 +618,7 @@ async fn tunnel_failure_keeps_same_local_hub_until_normal_stop() {
     );
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     let state: Value =
-        serde_json::from_slice(&fs::read(dir.path().join("pigeonmq-cloud-state.json")).unwrap())
+        serde_json::from_slice(&fs::read(dir.path().join("999k-cloud-state.json")).unwrap())
             .unwrap();
     assert_eq!(state["local_hub"], "stopped");
     assert_eq!(state["tunnel"], "stopped");
@@ -702,7 +696,7 @@ exec /bin/sleep 30
 }
 #[tokio::test]
 async fn host_diagnostics_stay_on_inherited_stderr_with_valid_startup_profile() {
-    const CHILD: &str = "PIGEONMQ_CLOUD_TEST_INHERITED_DIAGNOSTICS";
+    const CHILD: &str = "P999K_CLOUD_TEST_INHERITED_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -744,7 +738,7 @@ async fn host_diagnostics_stay_on_inherited_stderr_with_valid_startup_profile() 
         );
         return;
     }
-    radio999k::logging::init();
+    p_999k::logging::init();
     let (_dir, args) = fixture(
         r#"#!/bin/sh
 if [ "$1" != serve-hub ]; then exit 0; fi
@@ -753,7 +747,7 @@ printf '%s\n' '{"level":"INFO","fields":{"component":"fixture_host","event":"fix
 exec /bin/sleep 30
 "#,
     );
-    let state_path = args.home.join("pigeonmq-cloud-state.json");
+    let state_path = args.home.join("999k-cloud-state.json");
     let stop_after_ready = async move {
         timeout(Duration::from_secs(5), async {
             loop {
@@ -912,7 +906,7 @@ async fn policy_check_failure_is_permanent_and_spawn_failure_transient() {
 }
 #[tokio::test]
 async fn child_failure_logs_only_status_and_io_categories() {
-    const CHILD: &str = "PIGEONMQ_TEST_CHILD_FAILURE_DIAGNOSTICS";
+    const CHILD: &str = "P999K_TEST_CHILD_FAILURE_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -959,7 +953,7 @@ async fn child_failure_logs_only_status_and_io_categories() {
         return;
     }
 
-    radio999k::logging::init();
+    p_999k::logging::init();
     let (_dir, a) = fixture(
         "#!/bin/sh\nprintf '%s\\n' MUSE_STDOUT_PRIVATE\nprintf '%s\\n' MUSE_STDERR_PRIVATE >&2\nexit 42\n",
     );
@@ -984,7 +978,7 @@ async fn failed_preflight_clears_stale_connected_state_and_returns_failure() {
     .unwrap();
     assert_eq!(run(a).await, 1);
     let state: Value =
-        serde_json::from_slice(&fs::read(dir.path().join("pigeonmq-cloud-state.json")).unwrap())
+        serde_json::from_slice(&fs::read(dir.path().join("999k-cloud-state.json")).unwrap())
             .unwrap();
     assert_eq!(state["state"], "disconnected");
     assert_eq!(state["local_hub"], "stopped");
@@ -996,7 +990,7 @@ async fn second_runner_cannot_replace_state_and_lock_releases_on_close() {
     let (dir, a) = fixture("#!/bin/sh\nexit 2\n");
     let lock = runner_lock(&a.home).unwrap();
     record(&a.home, json!({"state":"connected"})).unwrap();
-    let state_path = dir.path().join("pigeonmq-cloud-state.json");
+    let state_path = dir.path().join("999k-cloud-state.json");
     let before = fs::read(&state_path).unwrap();
     assert_eq!(run(a).await, 1);
     assert_eq!(fs::read(state_path).unwrap(), before);
@@ -1018,8 +1012,7 @@ async fn bad_profile_stops_host_before_any_tunnel() {
     );
     assert_eq!(run(a).await, 1);
     let value: Value =
-        serde_json::from_slice(&fs::read(d.path().join("pigeonmq-cloud-state.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&fs::read(d.path().join("999k-cloud-state.json")).unwrap()).unwrap();
     assert_eq!(value["reason"], "unexpected_host_profile");
 }
 async fn supervised(script: &str) -> Result<String, (&'static str, bool)> {
@@ -1077,7 +1070,7 @@ fn state_file_is_private_and_replaced() {
     let (d, a) = fixture("fixture");
     record(&a.home, json!({"state":"connected"})).unwrap();
     record(&a.home, json!({"state":"disconnected"})).unwrap();
-    let p = d.path().join("pigeonmq-cloud-state.json");
+    let p = d.path().join("999k-cloud-state.json");
     assert_eq!(
         fs::metadata(&p).unwrap().permissions().mode() & 0o777,
         0o600
@@ -1098,13 +1091,12 @@ fn disconnected_record_retains_origin_and_failure_is_not_success() {
         1
     );
     let value: Value =
-        serde_json::from_slice(&fs::read(d.path().join("pigeonmq-cloud-state.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&fs::read(d.path().join("999k-cloud-state.json")).unwrap()).unwrap();
     assert_eq!(value["public_origin"], "https://fixture.tunnl.gg");
     assert_eq!(value["reason"], "transient_host_start");
     assert!(value.get("health_public_paths").is_none());
-    fs::remove_file(d.path().join("pigeonmq-cloud-state.json")).unwrap();
-    fs::create_dir(d.path().join("pigeonmq-cloud-state.json")).unwrap();
+    fs::remove_file(d.path().join("999k-cloud-state.json")).unwrap();
+    fs::create_dir(d.path().join("999k-cloud-state.json")).unwrap();
     assert_eq!(finish(&a, "stopped", None, false), 0);
 }
 #[test]
@@ -1155,7 +1147,7 @@ async fn connected_fixture_records_only_origin_and_detects_host_exit() {
         managed.public_origin.as_deref(),
         Some("https://fixture.tunnl.gg")
     );
-    let state = fs::read_to_string(d.path().join("pigeonmq-cloud-state.json")).unwrap();
+    let state = fs::read_to_string(d.path().join("999k-cloud-state.json")).unwrap();
     assert!(!state.contains("PRIVATE_FIXTURE"));
     let value: Value = serde_json::from_str(&state).unwrap();
     assert_eq!(value["state"], "connected");

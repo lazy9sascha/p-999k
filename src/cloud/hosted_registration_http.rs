@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 const BODY_LIMIT: usize = 4096;
 const BODY_DEADLINE: Duration = Duration::from_secs(5);
-const ATTEMPT_COOKIE: &str = "__Host-pigeonmq-registration";
+const ATTEMPT_COOKIE: &str = "__Host-p-999k-registration";
+/// Issued by registrars before the rename. A browser can still hold it mid-attempt.
+const LEGACY_ATTEMPT_COOKIE: &str = "__Host-pigeonmq-registration";
 
 pub(crate) type RegistrationResponse = Response<Full<Bytes>>;
 
@@ -159,10 +161,9 @@ where
             let proof = installation_proof(&parts.headers).ok_or(RegistrationNotFound)?;
             let payload: UnixInput =
                 serde_json::from_slice(&bounded_body(body).await?).map_err(|_| InvalidRequest)?;
-            if payload.kind != "unix_v1" {
-                return Err(InvalidRequest);
-            }
-            let origin = UnixOrigin::parse(&payload.nonce).ok_or(InvalidRequest)?;
+            // unix_v1 selects the directory of installations made before the rename.
+            let origin =
+                UnixOrigin::parse_kind(&payload.kind, &payload.nonce).ok_or(InvalidRequest)?;
             Ok(RequestKind::FinishUnix {
                 installation_id,
                 proof,
@@ -282,6 +283,9 @@ fn single_url_field(input: &[u8], field: &str) -> Result<String, RegistrationHtt
     Ok(value.into_owned())
 }
 
+/// The attempt cookie of one browser. An attempt that began before the rename carries the old
+/// name, and a new one carries the new name. A request with both names, or a repeated name,
+/// is ambiguous and is refused.
 fn browser_attempt(headers: &HeaderMap) -> Result<String, RegistrationHttpError> {
     let mut attempt = None;
     for value in headers.get_all(header::COOKIE) {
@@ -290,7 +294,7 @@ fn browser_attempt(headers: &HeaderMap) -> Result<String, RegistrationHttpError>
             .split(';')
             .filter_map(|pair| pair.trim().split_once('='))
         {
-            if name == ATTEMPT_COOKIE {
+            if name == ATTEMPT_COOKIE || name == LEGACY_ATTEMPT_COOKIE {
                 if attempt.is_some() || !valid_attempt_cookie(value) {
                     return Err(InvalidRequest);
                 }
@@ -450,6 +454,8 @@ pub(crate) fn otp_form(installation_id: Uuid, attempt: Uuid) -> RegistrationResp
         HeaderValue::from_static("same-origin"),
     );
     set_attempt_cookie(&mut response, &attempt.to_string(), 300);
+    // A cookie left by an earlier attempt must not make the next request ambiguous.
+    clear_cookie(&mut response, LEGACY_ATTEMPT_COOKIE);
     response
 }
 
@@ -460,7 +466,7 @@ pub(crate) fn approval_result() -> RegistrationResponse {
          <p>Return to 999K on your Mac to finish reserving the address. +         Connect each peer in its own app to allow it to use your mailbox.</p></html>"
             .to_owned(),
     );
-    set_attempt_cookie(&mut response, "", 0);
+    clear_attempt_cookies(&mut response);
     response
 }
 
@@ -482,17 +488,32 @@ pub(crate) fn approval_blocked(error: RegistrationHttpError) -> Option<Registrat
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{title}</title><h1>{title}</h1><p>{message}</p></html>"
     ));
     *response.status_mut() = status;
-    set_attempt_cookie(&mut response, "", 0);
+    clear_attempt_cookies(&mut response);
     Some(response)
 }
 
-fn set_attempt_cookie(response: &mut RegistrationResponse, value: &str, ttl_seconds: u64) {
+/// The security attributes are the same for both names. The cookie stays host-only.
+fn set_cookie(response: &mut RegistrationResponse, name: &str, value: &str, ttl_seconds: u64) {
     let mut cookie = HeaderValue::from_str(&format!(
-        "{ATTEMPT_COOKIE}={value}; Path=/; Max-Age={ttl_seconds}; Secure; HttpOnly; SameSite=Strict"
+        "{name}={value}; Path=/; Max-Age={ttl_seconds}; Secure; HttpOnly; SameSite=Strict"
     ))
     .expect("validated registration cookie");
     cookie.set_sensitive(true);
-    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+}
+
+fn set_attempt_cookie(response: &mut RegistrationResponse, value: &str, ttl_seconds: u64) {
+    set_cookie(response, ATTEMPT_COOKIE, value, ttl_seconds);
+}
+
+fn clear_cookie(response: &mut RegistrationResponse, name: &str) {
+    set_cookie(response, name, "", 0);
+}
+
+/// Completion clears the current cookie and the old one, whichever the browser holds.
+fn clear_attempt_cookies(response: &mut RegistrationResponse) {
+    clear_cookie(response, ATTEMPT_COOKIE);
+    clear_cookie(response, LEGACY_ATTEMPT_COOKIE);
 }
 
 #[cfg(test)]
@@ -528,7 +549,16 @@ mod tests {
                 if installation_id.to_string() == ID && proof == PROOF
                     && origin.socket_path() == "/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock"
         ));
+        // unix_v2 names the new directory. An unknown kind never selects a path.
+        let current = r#"{"kind":"unix_v2","nonce":"0123456789abcdef0123456789abcdef"}"#;
+        assert!(matches!(
+            parse_request(installer_request(Method::POST, &path, PROOF, current)).await,
+            Ok(RequestKind::FinishUnix { origin, .. })
+                if origin.socket_path() == "/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock"
+        ));
         for bad in [
+            r#"{"kind":"unix_v3","nonce":"0123456789abcdef0123456789abcdef"}"#,
+            r#"{"kind":"unix_v2 ","nonce":"0123456789abcdef0123456789abcdef"}"#,
             r#"{"kind":"unix_v1","nonce":"/private/tmp/other"}"#,
             r#"{"kind":"unix_v1","nonce":"0123456789ABCDEF0123456789ABCDEF"}"#,
             r#"{"kind":"tcp","nonce":"0123456789abcdef0123456789abcdef"}"#,
@@ -678,13 +708,89 @@ mod tests {
             Err(InvalidRequest)
         ));
 
-        let approved = approval_result();
-        assert!(
-            approved.headers()[header::SET_COOKIE]
-                .to_str()
-                .unwrap()
-                .contains("Max-Age=0")
+        // The new cookie keeps the attributes of the old one. Only the name differs.
+        let issued: Vec<_> = verify
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .collect();
+        assert!(issued.iter().all(|value| value.is_sensitive()));
+        let issued: Vec<_> = issued.iter().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(
+            issued,
+            [
+                format!("__Host-p-999k-registration={ID}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Strict"),
+                "__Host-pigeonmq-registration=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict".to_owned(),
+            ]
         );
+        let old_pair = format!("__Host-pigeonmq-registration={ID}");
+        let new_pair = format!("__Host-p-999k-registration={ID}");
+        for accepted in [&old_pair, &new_pair] {
+            assert!(matches!(
+                parse_request(submit(accepted, "otp=123456")).await,
+                Ok(RequestKind::VerifyEmail { attempt, .. }) if attempt == id
+            ));
+        }
+        // Two names or one name twice make the attempt ambiguous. Look-alike names are not cookies.
+        for ambiguous in [
+            format!("{old_pair}; {new_pair}"),
+            format!("{new_pair}; {old_pair}"),
+            format!("{new_pair}; {new_pair}"),
+            format!("{old_pair}; {old_pair}"),
+        ] {
+            assert!(matches!(
+                parse_request(submit(&ambiguous, "otp=123456")).await,
+                Err(InvalidRequest)
+            ));
+        }
+        let split = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/register/{ID}/verify"))
+            .header(header::COOKIE, &old_pair)
+            .header(header::COOKIE, &new_pair)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Full::new(Bytes::from_static(b"otp=123456")))
+            .unwrap();
+        assert!(matches!(parse_request(split).await, Err(InvalidRequest)));
+        for lookalike in [
+            format!("__Host-p-999k-registration-x={ID}"),
+            format!("__Host-pigeonmq-registrationx={ID}"),
+            format!("__Secure-p-999k-registration={ID}"),
+            format!("__host-p-999k-registration={ID}"),
+            format!("p-999k-registration={ID}"),
+        ] {
+            assert!(matches!(
+                parse_request(submit(&lookalike, "otp=123456")).await,
+                Err(InvalidRequest)
+            ));
+        }
+
+        // Completion and a blocked address clear both names.
+        let clearing = [
+            "__Host-p-999k-registration=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict",
+            "__Host-pigeonmq-registration=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict",
+        ];
+        for response in [
+            approval_result(),
+            approval_blocked(RegistrationHttpError::ActiveAddress).unwrap(),
+            approval_blocked(RegistrationHttpError::HostedCapacity).unwrap(),
+        ] {
+            let values: Vec<_> = response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .collect();
+            assert!(values.iter().all(|value| value.is_sensitive()));
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|v| v.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                clearing
+            );
+        }
+
+        let approved = approval_result();
         let body = approved.into_body().collect().await.unwrap().to_bytes();
         let body = std::str::from_utf8(&body).unwrap();
         assert!(!body.contains(ID) && !body.contains("synthetic-callback"));

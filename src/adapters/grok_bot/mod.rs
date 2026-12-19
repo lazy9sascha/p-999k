@@ -3,8 +3,8 @@ use super::{
     transport::Input,
 };
 use crate::mcp_sdk;
-use radio999k::{Error, Queue};
-use radio999k::{
+use p_999k::{Error, Queue};
+use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
         accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
@@ -70,7 +70,7 @@ impl GrokState {
         let path = principal
             .registration_path()
             .ok_or((503, "registration_unavailable"))?;
-        radio999k::registration::validate_registration(
+        p_999k::registration::validate_registration(
             std::path::Path::new(path),
             "grok-bot",
             "grok-bot",
@@ -117,7 +117,7 @@ impl GrokState {
         operation: policy::GrokOperation,
         active: &ActiveGrokRequest<'_>,
         deadline: Instant,
-    ) -> Result<radio999k::grok_mailbox::GrokScope, Fault> {
+    ) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
         self.check_open(active, deadline)?;
         policy::authenticate_grok(&self.policy, authorization)?.scope(operation)
     }
@@ -142,7 +142,7 @@ impl GrokState {
         authorization: &[Vec<u8>],
         active: &ActiveGrokRequest<'_>,
         deadline: Instant,
-    ) -> Result<radio999k::grok_mailbox::GrokScope, Fault> {
+    ) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
         // Reload at each checkpoint, not once per request or per individual grant.
         self.check_open(active, deadline)?;
         let principal = policy::authenticate_grok(&self.policy, authorization)?;
@@ -153,7 +153,7 @@ impl GrokState {
     }
 }
 
-fn grok_fault(error: radio999k::grok_mailbox::MailboxError) -> Fault {
+fn grok_fault(error: p_999k::grok_mailbox::MailboxError) -> Fault {
     let status = match error.reason {
         "forbidden" => 403,
         "unauthorized" | "credential_expired" => 401,
@@ -242,14 +242,14 @@ fn call_grok_tool(
                     .map(|scope| scope.allowed_senders)
             },
             || {
-                if radio999k::grok_mailbox::is_prepared(&state.db).map_err(|e| (503, e.reason))? {
+                if p_999k::grok_mailbox::is_prepared(&state.db).map_err(|e| (503, e.reason))? {
                     Ok(())
                 } else {
                     Err((503, "mailbox_not_prepared"))
                 }
             },
             |id, allowed| {
-                use radio999k::grok_mailbox::{GrokScope, read};
+                use p_999k::grok_mailbox::{GrokScope, read};
                 match read(
                     &state.db,
                     id,
@@ -294,7 +294,7 @@ fn call_grok_tool(
                     Err((404, "not_found"))
                 }
             };
-            let observed = radio999k::grok_mailbox::read(&state.db, message_id, &confirm_scope()?)
+            let observed = p_999k::grok_mailbox::read(&state.db, message_id, &confirm_scope()?)
                 .map_err(|error| terminal_observation_fault(grok_fault(error)))?;
             if observed.in_reply_to.is_none() {
                 visible(&observed.sender)?;
@@ -313,10 +313,10 @@ fn call_grok_tool(
             })?;
             json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
         }
-        radio999k::mailbox_tools::READ_THREAD => radio999k::conversation::read_thread_tool(
+        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
             &state.db,
             "grok-bot",
-            radio999k::grok_mailbox::MAX_TEXT as i64,
+            p_999k::grok_mailbox::MAX_TEXT as i64,
             arguments,
             || {
                 state
@@ -330,7 +330,7 @@ fn call_grok_tool(
             let scope =
                 state.scope(authorization, policy::GrokOperation::Read, active, deadline)?;
             let observed =
-                radio999k::grok_mailbox::read(&state.db, message_id, &scope).map_err(grok_fault)?;
+                p_999k::grok_mailbox::read(&state.db, message_id, &scope).map_err(grok_fault)?;
             let current =
                 state.scope(authorization, policy::GrokOperation::Read, active, deadline)?;
             if !current.allowed_senders.contains(&observed.sender) {
@@ -366,9 +366,8 @@ fn call_grok_tool(
                 if timeout != 0 && Instant::now() >= until {
                     break json!({"state":"timeout","message":null});
                 }
-                let page =
-                    radio999k::grok_mailbox::scan_page(&state.db, &scope, after_seq, terminal)
-                        .map_err(grok_fault)?;
+                let page = p_999k::grok_mailbox::scan_page(&state.db, &scope, after_seq, terminal)
+                    .map_err(grok_fault)?;
                 let current =
                     state.scope(authorization, policy::GrokOperation::Wait, active, deadline)?;
                 if timeout != 0 && Instant::now() >= until {
@@ -380,7 +379,7 @@ fn call_grok_tool(
                     }
                     break json!({"state":"message","message":observed});
                 }
-                if page.scanned == radio999k::grok_mailbox::SCAN_PAGE_SIZE {
+                if page.scanned == p_999k::grok_mailbox::SCAN_PAGE_SIZE {
                     if timeout == 0 {
                         // Do not misreport an incomplete zero-wait scan as
                         // an empty mailbox. Use a bounded wait or read by ID.
@@ -407,7 +406,7 @@ fn call_grok_tool(
             let args = registered_mailbox_fields(arguments, &["message_id", "body"], &[])?;
             let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
             let body = args["body"].as_str().ok_or((400, "invalid_fields"))?;
-            let result = radio999k::grok_mailbox::reply(&state.db, message_id, body, || {
+            let result = p_999k::grok_mailbox::reply(&state.db, message_id, body, || {
                 state
                     .scope(
                         authorization,
@@ -415,7 +414,7 @@ fn call_grok_tool(
                         active,
                         deadline,
                     )
-                    .map_err(|(_, reason)| radio999k::grok_mailbox::MailboxError { reason })
+                    .map_err(|(_, reason)| p_999k::grok_mailbox::MailboxError { reason })
             })
             .map_err(grok_fault)?;
             serde_json::to_value(result).map_err(|_| (500, "serialization_failed"))?
@@ -423,7 +422,7 @@ fn call_grok_tool(
         "p-999k_send" => super::send_registered(
             &state.db,
             "grok-bot",
-            radio999k::grok_mailbox::MAX_TEXT as i64,
+            p_999k::grok_mailbox::MAX_TEXT as i64,
             arguments,
             || {
                 state
@@ -443,14 +442,14 @@ pub fn check_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Result<
     auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
     policy::validate_grok(policy)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "invalid Cloud Grok Bot policy"))?;
-    radio999k::grok_mailbox::is_prepared(db)
+    p_999k::grok_mailbox::is_prepared(db)
         .map_err(|_| io::Error::other("Cloud Grok Bot storage unavailable"))
 }
 
 /// Read scope for the wake notifier, with Wait as the fallback.
 pub(super) fn observation_scope(
     path: &std::path::Path,
-) -> Result<radio999k::grok_mailbox::GrokScope, Fault> {
+) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
     match policy::local_grok_scope(path, policy::GrokOperation::Read) {
         Err((403, "forbidden")) => policy::local_grok_scope(path, policy::GrokOperation::Wait),
         result => result,
@@ -463,7 +462,7 @@ pub fn prepare_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Resul
     policy::local_grok_scope(policy, policy::GrokOperation::Reply).map_err(|(_, reason)| {
         auth::local_policy_error(reason, "Cloud Grok Bot preparation forbidden")
     })?;
-    radio999k::grok_mailbox::prepare(db)
+    p_999k::grok_mailbox::prepare(db)
         .map_err(|_| io::Error::other("Cloud Grok Bot preparation failed"))
 }
 #[cfg(all(test, unix))]
@@ -493,7 +492,7 @@ mod grok_authority_tests {
             authority,
             &input,
             body,
-            radio999k::mailbox_catalog::by_adapter(radio999k::mailbox_catalog::Adapter::Grok)
+            p_999k::mailbox_catalog::by_adapter(p_999k::mailbox_catalog::Adapter::Grok)
                 .body_limit(super::super::MAX_HEADERS),
         )
     }
@@ -504,7 +503,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         drop(Queue::open(&db).unwrap());
-        radio999k::grok_mailbox::prepare(&db).unwrap();
+        p_999k::grok_mailbox::prepare(&db).unwrap();
         let policy = dir.path().join("policy.json");
         let registry = dir.path().join("registration.json");
         private(
@@ -571,7 +570,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         let mut queue = Queue::open(&db).unwrap();
-        radio999k::grok_mailbox::prepare(&db).unwrap();
+        p_999k::grok_mailbox::prepare(&db).unwrap();
         let registry = dir.path().join("registration.json");
         let mut entries = json!({"grok-bot":{"mailbox":"grok-bot","revoked":false},"hermes":{"mailbox":"hermes","revoked":false}});
         private(&registry, &entries);
@@ -679,7 +678,7 @@ mod grok_authority_tests {
             ),
             Err((400, "invalid_fields"))
         );
-        let envelope = |sender: &str, recipient: &str| radio999k::Envelope {
+        let envelope = |sender: &str, recipient: &str| p_999k::Envelope {
             sender: sender.into(),
             recipient: recipient.into(),
             body: "fixture".into(),

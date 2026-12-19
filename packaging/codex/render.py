@@ -35,7 +35,7 @@ def main():
             args.output.mkdir(mode=0o700)
             try:
                 shutil.copytree(Path(__file__).parent / "catalog", args.output, dirs_exist_ok=True)
-                plugin = args.output / "plugins/radio999k-preview"
+                plugin = args.output / "plugins/p-999k-preview"
                 (plugin / "bin").mkdir()
                 for name, mode in [("bin/999k", 0o755), ("LICENSE", 0o644)]:
                     target = plugin / name

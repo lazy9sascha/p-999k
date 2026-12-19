@@ -1,4 +1,4 @@
-use radio999k::Queue;
+use p_999k::Queue;
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fs::{self, OpenOptions},
@@ -27,7 +27,10 @@ pub struct Options {
 
 pub fn run(options: &Options) -> Result<i32, &'static str> {
     let path = options.queue.clone().unwrap_or_else(|| {
-        crate::cloud_setup::resolve_home(options.home.clone()).join("pigeonmq-cloud-queue.sqlite3")
+        p_999k::old_names::file(
+            crate::cloud_setup::resolve_home(options.home.clone()),
+            p_999k::old_names::QUEUE,
+        )
     });
     let start = Instant::now();
     let timeout = Duration::from_secs(options.timeout_secs);
@@ -58,7 +61,7 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| "queue_read_unavailable")?;
-        radio999k::mailbox_generation::scope_connection(&connection)
+        p_999k::mailbox_generation::scope_connection(&connection)
             .map_err(|_| "queue_read_unavailable")?;
         let body: String = connection
             .query_row(

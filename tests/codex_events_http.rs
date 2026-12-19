@@ -1,5 +1,5 @@
 //! Real binary/loopback checks. Uses only temporary state and no provider calls.
-use radio999k::{Envelope, Queue, events::runtime::InstanceLock};
+use p_999k::{Envelope, Queue, events::runtime::InstanceLock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -84,8 +84,8 @@ fn prepared_codex_events_are_exposed_only_on_the_existing_authenticated_hub_rout
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
+    let registration = dir.path().join("999k-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     for (path, value) in [
@@ -258,8 +258,8 @@ fn codex_mailbox_without_events_serves_manual_tools_without_preparation() {
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
+    let registration = dir.path().join("999k-cloud-registration.json");
     let mut queue = Queue::open(&db).unwrap();
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     let token = "synthetic-mailbox-without-events";
@@ -459,16 +459,15 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     let db = dir.path().join("queue.db");
     let policy = dir
         .path()
-        .join(radio999k::mailbox_catalog::codex_http().policy_file);
-    let registration = dir.path().join("pigeonmq-cloud-registration.json");
+        .join(p_999k::mailbox_catalog::codex_http().policy_file);
+    let registration = dir.path().join("999k-cloud-registration.json");
     drop(Queue::open(&db).unwrap());
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     let token = "synthetic-shared-policy";
     let mut policy_value = json!({"principals":[{"id":"codex-cloud","token_sha256":Sha256::digest(token).iter().map(|byte|format!("{byte:02x}")).collect::<String>(),
         "operations":["send","request","receive","read"],"mailboxes":["codex-cloud"],"send_to":[],"revoked":false}]});
     let write = |path: &std::path::Path, value: &Value| {
-        radio999k::private_file::replace_private(path, &serde_json::to_vec(value).unwrap())
-            .unwrap();
+        p_999k::private_file::replace_private(path, &serde_json::to_vec(value).unwrap()).unwrap();
     };
     write(&policy, &policy_value);
     write(
@@ -587,6 +586,269 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
     assert_eq!(delivery["attempt"], 1);
     assert_eq!(
         Queue::inspect_dead_letter(&db.canonicalize().unwrap(), own_id).unwrap(),
-        radio999k::DeadLetterInspection::NotDeadLetteredOrMissing
+        p_999k::DeadLetterInspection::NotDeadLetteredOrMissing
     );
 }
+
+mod ask {
+    use super::*;
+    use p_999k::private_file::replace_private;
+
+    const QUESTION: &str = "  안녕?\r\nline two 🕊\n\n";
+    const ANSWER: &str = "synthetic answer 🕊\n";
+    const PEER: &str = "grok-bot";
+    const SEND: [&str; 4] = ["--request-key", "fixture-1", "--body-file", "question"];
+
+    struct Hub {
+        _child: ChildGuard,
+        queue: Queue,
+        home: tempfile::TempDir,
+    }
+
+    impl Hub {
+        fn start() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let db = dir.join("queue.db");
+            let queue = Queue::open(&db).unwrap();
+            std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+            replace_private(&dir.join("question"), QUESTION.as_bytes()).unwrap();
+            replace_private(&dir.join("999k-cloud-codex-header"), b"Bearer ask-fixture").unwrap();
+            let registered = json!({
+                "codex-cloud":{"mailbox":"codex-cloud","revoked":false},
+                "dot":{"mailbox":"dot","revoked":false},
+                PEER:{"mailbox":PEER,"revoked":false}
+            });
+            replace_private(
+                &dir.join("999k-cloud-registration.json"),
+                registered.to_string().as_bytes(),
+            )
+            .unwrap();
+            Self::policy(dir, &["read", "send", "wait"]);
+            let port = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let mut child = ChildGuard(
+                Command::new(env!("CARGO_BIN_EXE_999k"))
+                    .env_clear()
+                    .args(["serve-hub", "--queue"])
+                    .arg(db)
+                    .args([
+                        "--bundled-profiles",
+                        "--stdio-socket",
+                        "--port",
+                        &port.to_string(),
+                        "--seconds",
+                        "30",
+                    ])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(wait_for_hub(&mut child.0).0["local_stdio_socket"], true);
+            Self {
+                _child: child,
+                queue,
+                home,
+            }
+        }
+
+        fn policy(dir: &std::path::Path, operations: &[&str]) {
+            let digest = Sha256::digest(b"ask-fixture")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let policy = json!({"principals":[{"id":"codex-cloud","token_sha256":digest,
+                "operations":operations,"mailboxes":["codex-cloud"],"send_to":[],"revoked":false}]});
+            replace_private(
+                &dir.join(p_999k::mailbox_catalog::codex_http().policy_file),
+                policy.to_string().as_bytes(),
+            )
+            .unwrap();
+        }
+
+        fn command(&self, peer: &str, timeout: &str) -> Command {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_999k"));
+            command
+                .env_clear()
+                .current_dir(self.home.path())
+                .args([
+                    "ask",
+                    "--home",
+                    ".",
+                    "--peer",
+                    peer,
+                    "--timeout-secs",
+                    timeout,
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        }
+
+        fn ask(&self, peer: &str, args: &[&str], code: i32) -> Value {
+            check(self.command(peer, "0").args(args).output().unwrap(), code)
+        }
+
+        fn answer(&mut self) -> String {
+            let lease = self
+                .queue
+                .receive(PEER, Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
+            let id = lease.message.id;
+            assert_eq!(lease.message.envelope.body, QUESTION);
+            assert_eq!(
+                lease.message.envelope.idempotency_key.as_deref(),
+                Some("fixture-1")
+            );
+            self.queue
+                .reply_and_ack(
+                    PEER,
+                    &id,
+                    &lease.receipt,
+                    Envelope {
+                        sender: PEER.into(),
+                        recipient: "codex-cloud".into(),
+                        body: ANSWER.into(),
+                        correlation_id: Some(id.clone()),
+                        in_reply_to: Some(id.clone()),
+                        idempotency_key: None,
+                    },
+                )
+                .unwrap();
+            id
+        }
+    }
+
+    fn check(output: std::process::Output, code: i32) -> Value {
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if code != 0 {
+            assert!(result.get("body").is_none());
+            assert!(!result.to_string().contains("line two"));
+            assert!(!result.to_string().contains("ask-fixture"));
+        }
+        result
+    }
+
+    #[test]
+    fn stdin_waits_through_an_empty_ten_second_window() {
+        let mut hub = Hub::start();
+        let mut child = hub
+            .command(PEER, "16")
+            .args(["--request-key", "fixture-1", "--body-file", "-"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(QUESTION.as_bytes())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(10_500));
+        let id = hub.answer();
+        assert_eq!(
+            check(child.wait_with_output().unwrap(), 0),
+            json!({"state":"answered","peer":PEER,"original_id":id,"body":ANSWER})
+        );
+    }
+
+    #[test]
+    fn pending_replays_and_resumes_only_the_selected_answer() {
+        let mut hub = Hub::start();
+        let pending = check(hub.command(PEER, "1").args(SEND).output().unwrap(), 2);
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["peer"], PEER);
+        assert_eq!(hub.ask(PEER, &SEND, 2), pending);
+        replace_private(
+            &hub.home.path().join("question"),
+            QUESTION.trim_end().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(hub.ask(PEER, &SEND, 1)["error"], "request_key_conflict");
+        let id = hub.answer();
+        assert_eq!(pending["original_id"], id);
+        let resume = ["--original-id", &id];
+        assert_eq!(hub.ask("dot", &resume, 2)["state"], "pending");
+        assert_eq!(
+            hub.ask(PEER, &["--original-id", "different"], 2)["state"],
+            "pending"
+        );
+        assert_eq!(hub.ask(PEER, &resume, 0)["body"], ANSWER);
+        assert!(
+            hub.queue
+                .receive(PEER, Duration::from_secs(30))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn denied_wait_retains_handle_and_bad_auth_cannot_read_reply() {
+        let mut hub = Hub::start();
+        Hub::policy(hub.home.path(), &["read", "send"]);
+        let error = hub.ask(PEER, &SEND, 1);
+        assert_eq!(error["error"], "wait_failed");
+        let id = hub.answer();
+        assert_eq!(error["original_id"], id);
+        // Resumption must work even when the sender can no longer enqueue.
+        Hub::policy(hub.home.path(), &["read", "wait"]);
+        let resume = ["--original-id", &id];
+        assert_eq!(hub.ask(PEER, &resume, 0)["body"], ANSWER);
+        replace_private(
+            &hub.home.path().join("999k-cloud-codex-header"),
+            b"wrong-ask-fixture",
+        )
+        .unwrap();
+        assert_eq!(hub.ask(PEER, &resume, 1)["original_id"], id);
+        assert!(hub.ask(PEER, &SEND, 1)["original_id"].is_null());
+    }
+
+    #[test]
+    fn rejects_mixed_modes_and_invalid_utf8_or_size_before_send() {
+        let mut hub = Hub::start();
+        for args in [&SEND[..2], &SEND[2..], &SEND[..]] {
+            assert!(
+                !hub.command(PEER, "0")
+                    .args(args)
+                    .args(["--original-id", "other"])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let path = hub.home.path().join("question");
+        for invalid in [vec![0xff], "é".repeat(4097).into_bytes()] {
+            replace_private(&path, &invalid).unwrap();
+            assert_eq!(hub.ask(PEER, &SEND, 1)["error"], "invalid_body");
+        }
+        assert!(
+            hub.queue
+                .receive(PEER, Duration::from_secs(30))
+                .unwrap()
+                .is_none()
+        );
+        replace_private(&path, "é".repeat(4096).as_bytes()).unwrap();
+        assert_eq!(hub.ask(PEER, &SEND, 2)["state"], "pending");
+    }
+}
+
+#[path = "codex_events_http/async_relay.rs"]
+mod async_relay;

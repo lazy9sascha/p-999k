@@ -2,7 +2,8 @@
 use crate::{cloud_setup, stdio_mcp};
 #[path = "orca_remote.rs"]
 mod remote;
-use radio999k::private_file;
+use p_999k::old_names::{self, file};
+use p_999k::private_file;
 pub(crate) use remote::{
     Options as RemoteOptions, configure_hosted_dot, dot_oauth_endpoint, hosted_dot_resolver,
     verified_pairing_origin,
@@ -24,13 +25,13 @@ pub(crate) const PEERS: [(&str, &str); 6] = [
     (crate::a2a_receiver::MAILBOX, "A2A"),
 ];
 const TOOL: &str = "p-999k";
-const PREVIOUS_TOOL: &str = "radio999k";
-const LEGACY_TOOL: &str = "pigeonmq";
+const PREVIOUS_TOOL: &str = old_names::PREVIOUS_COMMAND;
+const LEGACY_TOOL: &str = old_names::OLD_COMMAND;
 const BOT_CHAT_REQUIRED: &str = "Orca requires a bot-owned chat to propose new bots";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn resolve_bearer_file(home: &Path, sender: &str) -> Result<PathBuf> {
-    let state = home.join(".pigeonmq-lifecycle/profiles.json");
+    let state = file(home, ".999k-lifecycle/profiles.json");
     if let Some(state) = read_private_json::<Value>(&state)?
         && let Some(file) = state["profiles"][sender]["token_file"].as_str()
     {
@@ -38,12 +39,12 @@ pub(crate) fn resolve_bearer_file(home: &Path, sender: &str) -> Result<PathBuf> 
     }
     if sender == "codex-cloud" {
         // Existing installations can use a header exported from Keychain.
-        let file = home.join("pigeonmq-cloud-codex-header");
-        if file.is_file() {
-            return Ok(file);
+        let header = file(home, "999k-cloud-codex-header");
+        if header.is_file() {
+            return Ok(header);
         }
-        let token = home.join("pigeonmq-cloud-codex-cloud-token");
-        if home.join(".pigeonmq-lifecycle/profiles.json").is_file() && token.try_exists()? {
+        let token = file(home, "999k-cloud-codex-cloud-token");
+        if file(home, ".999k-lifecycle/profiles.json").is_file() && token.try_exists()? {
             private_file::open_private_file(&token)
                 .map_err(|_| "Invalid private sender credential")?;
             return Ok(token);
@@ -132,33 +133,74 @@ struct Inventory {
     inherited: Vec<Value>,
 }
 
-const RELAY_WAIT: &str = "999k relay-wait --home <connector-home> --original-id <original-id> --orca-question-id <question-id> --timeout-secs 180";
-
 pub(crate) fn relay_instructions(peer: &str) -> String {
+    if peer == crate::a2a_receiver::MAILBOX {
+        return legacy_relay_instructions(peer);
+    }
     format!(
         "999K relay for {peer}. \
-         For an incoming Orca question, call p-999k_send once on the local MCP connector for {peer}, \
-         using the Orca question ID as the idempotency key. Run {RELAY_WAIT} with the connector's \
-         home, the accepted 999K message ID and the exact Orca question ID. The command waits for \
-         the linked peer answer and posts it once via orca orchestration reply. Stop on success. \
-         On exit 2 (pending), repeat only the wait with the same IDs. \
-         On ambiguous delivery, recover the receipt before retrying. Never compose a substitute answer. \
-         Do not enqueue again, post a preliminary orchestration reply, or show IDs in chat. \
+         For an incoming Orca question, call p-999k_ask once with only the exact question_id. \
+         The later relay drain posts the exact linked answer. End your turn after the call. \
+         Never wait in this turn, repost the answer, or compose a substitute. Keep IDs private. \
+         Do not call p-999k_send or post a preliminary orchestration reply. \
          For a direct bot chat request, send once and use p-999k_wait with in_reply_to set to \
          the accepted message ID. Show the matching peer answer in this chat."
     )
 }
 
-fn manual_purpose(peer: &str) -> String {
+pub(crate) fn ask_relay_enabled(sender: &str, peer: &str) -> bool {
+    sender == "codex-cloud"
+        && peer != crate::a2a_receiver::MAILBOX
+        && PEERS.iter().any(|(id, _)| *id == peer)
+}
+
+pub(crate) fn legacy_relay_instructions(peer: &str) -> String {
+    if peer == crate::a2a_receiver::MAILBOX {
+        return format!(
+            "999K relay for {}. For an incoming Orca question, use p-999k_send with the exact Orca message ID as idempotency_key, then use p-999k_wait with the accepted message ID and deliver the matching peer answer. Keep IDs private.",
+            crate::a2a_receiver::MAILBOX
+        );
+    }
     format!(
-        "999K relay for {peer}. Send once, key on question ID. Run {RELAY_WAIT}. Keep IDs private."
+        "999K relay for {peer}. For an incoming Orca question, call p-999k_send once with the exact Orca message ID as idempotency_key, then use p-999k_wait with the accepted message ID (or 999k relay-wait with the original ID and Orca question ID) until the linked peer answer is delivered. Never compose or post a substitute answer. Keep IDs private."
+    )
+}
+
+fn relay_instructions_for_sender(sender: &str, peer: &str) -> String {
+    if ask_relay_enabled(sender, peer) {
+        relay_instructions(peer)
+    } else {
+        legacy_relay_instructions(peer)
+    }
+}
+
+fn manual_purpose_for_sender(sender: &str, peer: &str) -> String {
+    if ask_relay_enabled(sender, peer) {
+        manual_purpose(peer)
+    } else {
+        short_legacy_manual_purpose(peer)
+    }
+}
+
+fn manual_purpose(peer: &str) -> String {
+    if peer == crate::a2a_receiver::MAILBOX {
+        return legacy_relay_instructions(peer);
+    }
+    format!(
+        "999K relay for {peer}. Answer an incoming Orca question with one p-999k_ask call using its Orca message ID. Keep IDs private."
+    )
+}
+
+fn short_legacy_manual_purpose(peer: &str) -> String {
+    format!(
+        "999K relay for {peer}. Send once with p-999k_send using the exact question ID as idempotency_key. Then run 999k relay-wait with the original and question IDs until answered. Keep IDs private."
     )
 }
 
 fn relay_matches(bot: &Bot, peer: &str) -> bool {
     let description = bot.specialty.as_deref().unwrap_or_default().to_lowercase();
     let identity = description.split('.').next().unwrap_or_default().trim();
-    ["999k", "p-999k", "pigeonmq"]
+    ["999k", "p-999k", old_names::OLD_COMMAND]
         .iter()
         .any(|brand| identity == format!("{brand} relay for {peer}"))
 }
@@ -236,7 +278,7 @@ fn attach(
     let legacy_command = command.split_once(' ').and_then(|(path, args)| {
         let path = Path::new(path);
         (path.file_name()? == "999k").then(|| {
-            let alias = path.with_file_name("pigeonmq");
+            let alias = path.with_file_name(old_names::OLD_COMMAND);
             format!("{} {args}", alias.display())
         })
     });
@@ -253,10 +295,12 @@ fn attach(
             .filter(|entry| matches!(entry.name.as_str(), TOOL | PREVIOUS_TOOL | LEGACY_TOOL));
         ours.next().is_some_and(|entry| {
             let expected = match entry.name.as_str() {
-                TOOL | PREVIOUS_TOOL => entry.detail == command,
+                TOOL | PREVIOUS_TOOL => old_names::same_command(&entry.detail, command),
                 LEGACY_TOOL => {
-                    entry.detail == command
-                        || legacy_command.as_deref() == Some(entry.detail.as_str())
+                    old_names::same_command(&entry.detail, command)
+                        || legacy_command
+                            .as_deref()
+                            .is_some_and(|legacy| old_names::same_command(&entry.detail, legacy))
                 }
                 _ => false,
             };
@@ -367,7 +411,7 @@ impl Setup<'_> {
                 false,
                 format!(
                     "Open Bots → New bot. Choose an installed, working agent (change the default if Orca reports hostUnsupported or no active login) and select Create.\n\nName: {name}\nIdentity: {}\n\n{next}",
-                    manual_purpose(peer)
+                    manual_purpose_for_sender(self.sender, peer)
                 ),
             ));
         }
@@ -382,7 +426,7 @@ impl Setup<'_> {
                 "--name",
                 name,
                 "--purpose",
-                &relay_instructions(peer),
+                &relay_instructions_for_sender(self.sender, peer),
             ]) {
                 if err.to_string() != BOT_CHAT_REQUIRED {
                     return Err(format!("{err} Inspect the approval card for {name}. If none exists, repeat with --retry-orca-offer {peer}.").into());
@@ -699,8 +743,8 @@ fn print_email_status(home: &Path, peer: &str) {
     if !matches!(peer, "cue" | "instinct") {
         return;
     }
-    let path = home.join(".pigeonmq-lifecycle/relay-profiles.json");
-    match read_private_json::<radio999k::arrival_notify::RelayConfig>(&path) {
+    let path = file(home, ".999k-lifecycle/relay-profiles.json");
+    match read_private_json::<p_999k::arrival_notify::RelayConfig>(&path) {
         Ok(Some(config)) if config.contains_key(peer) => {
             println!("Email arrivals for {peer}: configured. Provider delivery unverified.");
         }
@@ -833,15 +877,77 @@ mod tests {
     }
 
     #[test]
-    fn relay_prompts_use_the_linked_reply_command() {
+    fn relay_prompts_lead_with_the_one_ask_call() {
+        assert_eq!(
+            PEERS,
+            [
+                ("dot", "Dot"),
+                ("instinct", "Instinct"),
+                ("cue", "Cue"),
+                ("muse", "Muse"),
+                ("grok-bot", "GrokBot"),
+                (crate::a2a_receiver::MAILBOX, "A2A"),
+            ]
+        );
         for (peer, _) in PEERS {
             for prompt in [relay_instructions(peer), manual_purpose(peer)] {
                 assert!(prompt.starts_with(&format!("999K relay for {peer}.")));
-                assert!(prompt.contains("999k relay-wait --home <connector-home> --original-id <original-id> --orca-question-id <question-id> --timeout-secs 180"));
+                if peer == crate::a2a_receiver::MAILBOX {
+                    assert!(!prompt.contains("p-999k_ask"));
+                    assert!(prompt.contains("p-999k_send"));
+                    assert!(prompt.contains("p-999k_wait"));
+                } else {
+                    assert!(prompt.contains("p-999k_ask"));
+                    // One call replaces the old send plus relay-wait round trip.
+                    assert!(!prompt.contains("relay-wait"));
+                }
                 assert!(!prompt.contains("orca automations create"));
                 assert!(!prompt.contains("orca bot chats"));
             }
+            if peer != crate::a2a_receiver::MAILBOX {
+                assert!(relay_instructions(peer).contains("Never wait in this turn"));
+                let eligible = relay_instructions(peer);
+                assert!(!eligible.contains(';'));
+                assert_eq!(eligible.matches("p-999k_ask").count(), 1);
+            }
+            assert!(relay_instructions(peer).contains("p-999k_wait"));
         }
+        assert_eq!(
+            relay_instructions(crate::a2a_receiver::MAILBOX),
+            legacy_relay_instructions(crate::a2a_receiver::MAILBOX)
+        );
+    }
+
+    #[test]
+    fn legacy_and_custom_sender_prompts_keep_send_wait_workflow() {
+        for (peer, _) in PEERS {
+            let legacy = legacy_relay_instructions(peer);
+            assert!(legacy.starts_with(&format!("999K relay for {peer}.")));
+            assert!(legacy.contains("p-999k_send"));
+            assert!(legacy.contains("p-999k_wait"));
+            assert!(!legacy.contains("p-999k_ask"));
+            assert!(legacy.contains("Keep IDs private"));
+            assert!(!ask_relay_enabled("custom-sender", peer));
+        }
+        assert!(ask_relay_enabled("codex-cloud", "dot"));
+        assert!(ask_relay_enabled("codex-cloud", "grok-bot"));
+        assert!(!ask_relay_enabled("codex-cloud", "a2a"));
+
+        let custom = relay_instructions_for_sender("custom-sender", "dot");
+        assert!(custom.contains("p-999k_send"));
+        assert!(custom.contains("p-999k_wait"));
+        assert!(!custom.contains("p-999k_ask"));
+
+        let legacy_manual = manual_purpose_for_sender("custom-sender", "dot");
+        assert!(legacy_manual.contains("p-999k_send"));
+        assert!(legacy_manual.contains("relay-wait"));
+        assert!(!legacy_manual.contains("p-999k_ask"));
+        assert!(legacy_manual.encode_utf16().count() < 200);
+
+        let a2a_manual = manual_purpose_for_sender("codex-cloud", crate::a2a_receiver::MAILBOX);
+        assert!(a2a_manual.encode_utf16().count() < 200);
+        assert!(a2a_manual.contains("p-999k_send"));
+        assert!(a2a_manual.contains("relay-wait"));
     }
 
     #[test]

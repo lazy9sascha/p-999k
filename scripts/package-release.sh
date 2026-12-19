@@ -19,6 +19,11 @@ if [[ "$target" != "$host" ]]; then
   exit 2
 fi
 
+if [[ -z "${P999K_RELEASE_REGISTRATION_URL:-${RADIO999K_RELEASE_REGISTRATION_URL:-}}" ]]; then
+  echo "Set P999K_RELEASE_REGISTRATION_URL to the registration origin for this release." >&2
+  exit 1
+fi
+
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 cd -- "$root"
