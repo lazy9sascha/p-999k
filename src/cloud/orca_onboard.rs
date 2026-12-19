@@ -609,10 +609,7 @@ pub(crate) fn onboard(
             let address = dot_entered.trim();
             if !address.is_empty() {
                 if !remote::valid_dot_email(address) {
-                    return Err(
-                        "No valid Dot login email. Run the same setup command again with --orca-dot-email <EMAIL>, using an inbox you can open."
-                            .into(),
-                    );
+                    return Err(remote::DOT_LOGIN_EMAIL_ERROR.into());
                 }
                 options.remote.dot_email = Some(address);
             }

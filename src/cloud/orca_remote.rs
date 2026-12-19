@@ -148,6 +148,10 @@ const ATTACH_PEER: &str = "Select this peer in Orca setup to attach it to the re
 
 const CONFIGURE_ROUTE: &str = "For operator-hosted setup, repeat the selected-peer command with --orca-reserve-address. For your own HTTPS ingress, add the peer’s exact MCP endpoint to your private orca-ingress.json.";
 
+// The one guidance for a missing or invalid hosted Dot login email. Both the
+// terminal prompt and the hosted configuration path must print it unchanged.
+pub(super) const DOT_LOGIN_EMAIL_ERROR: &str = "No valid Dot login email. Run the same setup command again with --orca-dot-email <EMAIL>. Replace <EMAIL> with your address. Use an inbox you can open.";
+
 fn peer_endpoint(
     home: &Path,
     peer: &str,
@@ -339,7 +343,7 @@ pub(crate) fn configure_hosted_dot(
     let email = email
         .or(saved_email)
         .filter(|s| valid_dot_email(s))
-        .ok_or("No valid Dot login email. Run the same setup command again with --orca-dot-email <EMAIL>, using an inbox you can open.")?
+        .ok_or(DOT_LOGIN_EMAIL_ERROR)?
         .to_owned();
     if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())
         && (settings.get("issuer") != Some(&json!(oauth.issuer))
@@ -460,8 +464,10 @@ fn prepare_dot(
         "999K checks your email and account identifier in the signed assertion during each request.\n",
         "Approval gives ChatGPT access to its 999K mailbox. The message queue stays on your Mac.\n",
         "Read the OAuth data notice at https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#oauth-sign-in-and-message-data\n",
-        "Add the configured Dot URL in ChatGPT and approve the connection. ",
-        "On the login page, enter the email you chose during Dot setup. ",
+        "In ChatGPT, add the dot value from your private orca-ingress.json as the private app URL. ",
+        "When prompted for email, use the exact email saved in cloudflare-access.json. ",
+        "This is the email you chose during hosted setup. ",
+        "Sign in, then approve the connection. ",
         "Verify authenticated tools and a linked reply in the original project."
     )))
 }
@@ -733,12 +739,33 @@ mod tests {
         assert!(notice.contains("email and account identifier"));
         assert!(notice.contains("The message queue stays on your Mac"));
         assert!(notice.contains("#oauth-sign-in-and-message-data"));
+        // Shared guidance for hosted and own-domain Dot: name the two private
+        // files, put sign-in before approval, and print neither saved value.
+        assert!(notice.contains("dot value"));
+        assert!(notice.contains("orca-ingress.json"));
+        assert!(notice.contains("cloudflare-access.json"));
+        assert!(notice.contains("email you chose during hosted setup"));
+        assert!(notice.contains("Sign in"));
+        assert!(!instructions.contains("fixture.example"));
+        assert!(!instructions.contains("fixture.cloudflareaccess.com"));
+        assert!(!instructions.contains('@'));
+        assert!(!instructions.to_lowercase().contains("code"));
         p_999k::private_file::replace_private(
             &inventory,
             br#"{"dot":"https://fixture.example/codex/mcp"}"#,
         )
         .unwrap();
         assert!(dot_oauth_endpoint(&home, "/dot/mcp").is_err());
+    }
+
+    #[test]
+    fn dot_login_email_error_is_actionable_and_carries_no_personal_data() {
+        assert!(DOT_LOGIN_EMAIL_ERROR.starts_with("No valid Dot login email."));
+        assert!(DOT_LOGIN_EMAIL_ERROR.contains("--orca-dot-email <EMAIL>"));
+        assert!(DOT_LOGIN_EMAIL_ERROR.contains("Replace <EMAIL> with your address."));
+        assert!(DOT_LOGIN_EMAIL_ERROR.contains("Use an inbox you can open."));
+        assert!(!DOT_LOGIN_EMAIL_ERROR.contains("owner"));
+        assert!(!DOT_LOGIN_EMAIL_ERROR.contains('@'));
     }
 
     #[cfg(target_os = "macos")]
