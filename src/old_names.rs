@@ -424,8 +424,12 @@ pub fn journal(home: &Path) -> io::Result<Option<serde_json::Value>> {
     let mut bytes = Vec::new();
     open_private_file(&path)
         .map_err(|_| unreadable())?
-        .take(1 << 20)
+        .take((1 << 20) + 1)
         .read_to_end(&mut bytes)?;
+    // The start of a longer file can be valid JSON on its own.
+    if bytes.len() > 1 << 20 {
+        return Err(unreadable());
+    }
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| unreadable())

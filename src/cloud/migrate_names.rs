@@ -3,7 +3,7 @@
 //! The journal records how many steps apply to the home. Each step reaches the same result
 //! from a partly finished state, so a repeated command continues after an interruption.
 use crate::{
-    a2a_receiver, auth,
+    a2a_receiver, async_relay, auth,
     cloud_credentials::{self, Item, ItemNames, SLUGS, SystemItems},
     cloud_service::{CompanionsManifest, RUN_LOCK},
     cloud_setup, lifecycle_profile,
@@ -740,7 +740,13 @@ impl Move<'_> {
             if path.symlink_metadata()?.is_dir() {
                 continue;
             }
-            let Some((bytes, mut value)) = read_json(&path) else {
+            // The relay writes its journal up to a larger limit than other files have.
+            let limit = if path == self.home.join(async_relay::JOURNAL) {
+                async_relay::JOURNAL_LIMIT
+            } else {
+                JSON_LIMIT
+            };
+            let Some((bytes, mut value)) = read_json(&path, limit) else {
                 if self.writes_json(&path) {
                     found.unread.push(path);
                 } else {
@@ -1015,13 +1021,17 @@ impl JsonFiles {
     }
 }
 
-fn read_json(path: &Path) -> Option<(Vec<u8>, Value)> {
+/// A file over the limit is not read. The start of one can be valid JSON on its own.
+fn read_json(path: &Path, limit: u64) -> Option<(Vec<u8>, Value)> {
     let mut bytes = Vec::new();
     open_private_file(path)
         .ok()?
-        .take(JSON_LIMIT)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    if bytes.len() as u64 > limit {
+        return None;
+    }
     let value = serde_json::from_slice(&bytes).ok()?;
     Some((bytes, value))
 }
