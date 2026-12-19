@@ -92,11 +92,10 @@ pub(crate) fn validate_version(connection: &Connection) -> Result<()> {
 pub(crate) fn validate_schema(connection: &Connection) -> Result<()> {
     validate_version(connection)?;
     // No reader or writer may enter a home between two migration steps.
-    let home = connection
+    if connection
         .path()
-        .filter(|path| !path.is_empty())
-        .and_then(|path| Path::new(path).parent());
-    if home.is_some_and(|home| !matches!(old_names::stopped(home), Ok(None))) {
+        .is_some_and(|path| old_names::closes(Path::new(path)))
+    {
         return Err(Error::Invalid("home_name_migration_unfinished"));
     }
     Ok(())
@@ -383,6 +382,10 @@ impl Queue {
     /// Open a current queue or create an empty queue. Never convert an existing schema.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        // A new queue has no schema to check yet. Do not create one in a closed home.
+        if old_names::closes(path) {
+            return Err(Error::Invalid("home_name_migration_unfinished"));
+        }
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;

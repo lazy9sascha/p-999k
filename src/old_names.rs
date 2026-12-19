@@ -320,17 +320,36 @@ pub fn same_command(left: &str, right: &str) -> bool {
 
 /// Stop before a home with two sets of names, or with an unfinished migration, is used.
 pub fn check(home: &Path) -> io::Result<()> {
+    unfinished(home)?;
+    // The guard proves that the migration finished, so a later stray file changes nothing.
+    if is_guard(&home.join(old_queue())) {
+        return Ok(());
+    }
+    one_set(home)
+}
+
+/// Stop when a migration of this home did not finish.
+pub fn unfinished(home: &Path) -> io::Result<()> {
     if let Some(stopped) = stopped(home)? {
         return Err(io::Error::other(format!(
             "The name migration of this home is not finished. Resume it with `{}`, or go back with `{}`",
             stopped.resume, stopped.go_back
         )));
     }
-    // The guard proves that the migration finished, so a later stray file changes nothing.
-    if is_guard(&home.join(old_queue())) {
-        return Ok(());
-    }
-    one_set(home)
+    Ok(())
+}
+
+/// A migration stopped, or its record cannot be read, in the home of this queue. The queue of
+/// added mailboxes, `local-mailboxes/mailboxes.sqlite3`, belongs to the home one level up.
+pub(crate) fn closes(queue: &Path) -> bool {
+    let Some(directory) = queue.parent().filter(|path| !path.as_os_str().is_empty()) else {
+        return false;
+    };
+    let added = directory.ends_with("local-mailboxes") && queue.ends_with("mailboxes.sqlite3");
+    [Some(directory), directory.parent().filter(|_| added)]
+        .into_iter()
+        .flatten()
+        .any(|home| !matches!(stopped(home), Ok(None)))
 }
 
 /// Stop when a home holds names of both sets.

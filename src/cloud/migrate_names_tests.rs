@@ -504,7 +504,11 @@ fn assert_closed(fixture: &Fixture) {
         && old_names::journal(&fixture.home).unwrap().unwrap()["complete"] != true
     {
         assert!(cloud_setup::require_home(&fixture.home).is_err());
-        for name in [QUEUE.to_owned(), old_names::old_queue()] {
+        for name in [
+            QUEUE.to_owned(),
+            old_names::old_queue(),
+            LOCAL_QUEUE.to_owned(),
+        ] {
             let path = fixture.home.join(name);
             if path.exists() {
                 assert!(Queue::open(&path).is_err(), "{path:?}");
@@ -513,6 +517,112 @@ fn assert_closed(fixture: &Fixture) {
     }
     // The old queue name always exists, so 0.3.18 cannot create an empty queue.
     assert!(fixture.home.join(old_names::old_queue()).exists());
+}
+
+/// An added mailbox of a home, with one request that waits in its queue.
+fn add_mailbox(home: &Path) -> PathBuf {
+    crate::runtime_profiles::init(home, ADDED, true).unwrap();
+    let queue = home.join(LOCAL_QUEUE);
+    let mut envelope = request("added");
+    envelope.recipient = ADDED.into();
+    Queue::open_existing(&queue)
+        .unwrap()
+        .send(envelope)
+        .unwrap();
+    queue
+}
+
+const ADDED: &str = "synthetic-added";
+
+fn assert_usable(home: &Path) {
+    let queue = home.join(LOCAL_QUEUE);
+    assert_eq!(
+        crate::runtime_profiles::load(home).unwrap().profiles.len(),
+        1
+    );
+    let repeated = crate::runtime_profiles::init(home, ADDED, true).unwrap();
+    assert_eq!(repeated["created"], false);
+    let mut envelope = request("added");
+    envelope.recipient = ADDED.into();
+    let replay = Queue::open(&queue).unwrap().send(envelope).unwrap();
+    assert!(replay.duplicate, "the waiting request was lost");
+}
+
+fn assert_added_closed(home: &Path) {
+    let queue = home.join(LOCAL_QUEUE);
+    let written = Queue::open(&queue).and_then(|mut queue| queue.send(request("stopped")));
+    assert!(written.is_err(), "a write reached the added mailbox queue");
+    assert!(Queue::open(&queue).is_err());
+    assert!(Queue::open_existing(&queue).is_err());
+    assert!(generation::active_storage(&queue, ADDED).is_err());
+    assert!(generation::retire(&queue, ADDED).is_err());
+    for refused in [
+        crate::runtime_profiles::load(home).map(drop),
+        crate::runtime_profiles::init(home, ADDED, true).map(drop),
+        crate::runtime_profiles::init(home, "synthetic-new", true).map(drop),
+        crate::runtime_profiles::remove(home, ADDED).map(drop),
+        crate::runtime_profiles::remove(home, "synthetic-absent").map(drop),
+    ] {
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("is not finished"), "{error}");
+    }
+}
+
+#[test]
+fn recovery_loop_unfinished_migration_closes_the_added_mailbox_queue() {
+    if !alone() {
+        return;
+    }
+    for (reverse, resume) in [(false, true), (false, false), (true, true), (true, false)] {
+        let fixture = Fixture::new();
+        let neighbor = fixture.root.path().canonicalize().unwrap().join("neighbor");
+        add_mailbox(&fixture.home);
+        add_mailbox(&neighbor);
+        if reverse {
+            fixture.go(false).unwrap();
+        }
+        crash_at(&fixture, reverse, 1).unwrap();
+
+        let stopped = fixture.tree();
+        for _ in 0..2 {
+            assert_added_closed(&fixture.home);
+            assert_eq!(fixture.tree(), stopped);
+        }
+        assert_usable(&neighbor);
+
+        // A journal that cannot be read keeps the queue closed.
+        let journal = old_names::journal_path(&fixture.home);
+        let saved = fs::read(&journal).unwrap();
+        private(&journal, b"{ not json");
+        assert!(Queue::open(fixture.home.join(LOCAL_QUEUE)).is_err());
+        assert!(crate::runtime_profiles::load(&fixture.home).is_err());
+        assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+        assert_eq!(fixture.tree(), stopped);
+        private(&journal, &saved);
+
+        fixture.go(reverse == resume).unwrap();
+        assert_usable(&fixture.home);
+    }
+
+    // Nothing is created for a queue that did not exist when the migration stopped.
+    let fixture = Fixture::new();
+    let queue = fixture.home.join(LOCAL_QUEUE);
+    fs::remove_file(&queue).unwrap();
+    crash_at(&fixture, false, 1).unwrap();
+    let stopped = fixture.tree();
+    for _ in 0..2 {
+        assert!(Queue::open(&queue).is_err());
+        assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+        assert_eq!(fixture.tree(), stopped);
+    }
+    fs::remove_dir_all(fixture.home.join(LOCAL_MAILBOXES)).unwrap();
+    assert!(crate::runtime_profiles::init(&fixture.home, ADDED, true).is_err());
+    assert!(!fixture.home.join(LOCAL_MAILBOXES).exists());
+    // A home with hub files accepts a mailbox only in a directory that it already has.
+    fixture.go(false).unwrap();
+    mkdir(&fixture.home.join(LOCAL_MAILBOXES));
+    add_mailbox(&fixture.home);
+    assert_usable(&fixture.home);
 }
 
 #[test]

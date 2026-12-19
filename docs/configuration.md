@@ -694,6 +694,8 @@ LaunchAgents. It does not print, copy, or change a credential. If it stops, the 
 does not start until you run the same command again, or add `--reverse` to undo it.
 `999k doctor` then shows `"names":{"state":"migration_unfinished"}` with both commands,
 `resume` and `go_back`.
+The [local mailboxes](#stage-local-mailboxes) of that home stay closed too. `init`, `remove`,
+and `serve-hub --mailbox-home` refuse until the move or the reversal finishes.
 
 The command changes nothing if one of these is true:
 
