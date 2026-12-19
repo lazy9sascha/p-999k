@@ -27,6 +27,9 @@ Choose the direct or tunnel procedure in [Dot owner setup](references/owner-setu
 
 Follow [Check the Dot connection](references/check.md). Report discovery,
 message delivery, and automatic wake separately.
+For direct OAuth, ask the owner to check that the login email matches
+`email` in `cloudflare-access.json`. Do not request or display the address.
+If no code arrives, ask the owner to check for typos and spam.
 
 ## 4. Read and reply
 

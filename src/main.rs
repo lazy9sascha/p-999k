@@ -287,7 +287,7 @@ enum Command {
         /// Set up one peer in Orca.
         #[arg(long, requires = "orca", value_parser = clap::builder::PossibleValuesParser::new(orca_onboard::PEERS.map(|(id, _)| id)))]
         orca_peer: Option<String>,
-        /// Cloudflare Access sign-in email for hosted Dot. Defaults to the saved email.
+        /// Hosted Dot login email. Use an inbox you can open. Defaults to the saved email. A separately configured Dot address ignores this flag.
         #[arg(long, requires = "orca_peer", value_name = "EMAIL")]
         orca_dot_email: Option<String>,
         /// Request owner-approved hosted setup for exactly this peer.
@@ -1046,5 +1046,22 @@ mod orca_cli_tests {
             assert!(Cli::try_parse_from(["999k", "init", flag, "dot"]).is_err());
         }
         assert!(Cli::try_parse_from(["999k", "init", "--orca"]).is_ok());
+    }
+
+    #[test]
+    fn orca_dot_email_help_keeps_the_hosted_scope() {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("init")
+            .unwrap()
+            .render_help()
+            .to_string();
+        // Wrapping can split sentences, so compare whitespace-normalized text.
+        // clap_derive strips one trailing period from an arg's help text.
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("Hosted Dot login email. Use an inbox you can open."));
+        assert!(help.contains("Defaults to the saved email."));
+        assert!(help.contains("A separately configured Dot address ignores this flag"));
     }
 }

@@ -170,14 +170,31 @@ Run the following command for Muse. For GrokBot, Cue, or Instinct, replace
 "$HOME/.local/bin/999k" init --orca --orca-peer muse --orca-reserve-address
 ```
 
-For hosted Dot, use the email you sign in to Cloudflare Access with on this Mac.
+For hosted Dot, use the same email for setup and login. Choose an inbox
+you can open. For your own domain, follow the
+[direct OAuth instructions](configuration.md#dot-and-codex-cloud-through-direct-oauth).
 
 ```sh
 999k init --orca --orca-peer dot --orca-reserve-address
 ```
 
-Setup uses the email saved in the private Access configuration or prompts for it in the terminal. For unattended setup, pass `--orca-dot-email <EMAIL>`. When the terminal reports **OAuth discovery ready**, add the
-protected Dot URL to ChatGPT.
+1. Enter your email when the terminal asks. Setup reuses the saved address
+   if you have one. For unattended setup or an invalid email error, run
+   the command above with `--orca-dot-email <EMAIL>`. Replace `<EMAIL>` with
+   your address.
+2. Wait for **OAuth discovery ready**. In your [999K home](configuration.md#configuration)
+   (usually `~/.999k`), find the `dot` URL in `orca-ingress.json`.
+3. In ChatGPT, open the existing Dot connection. For a first connection,
+   [add a custom MCP server](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt/#add-the-mcp-server)
+   under **Plugins**. Enter the full Dot URL under **Connection** and select OAuth.
+4. On the Cloudflare login page that ChatGPT opens, enter the same email.
+   Enter the code from your inbox. [Review the data notice](configuration.md#oauth-sign-in-and-message-data)
+   before you approve the connection.
+
+[If no code arrives](configuration.md#if-no-code-arrives), check the address and your spam folder.
+If the login email differs from the saved address, 999K refuses the connection
+with `403`. Sign in again with the saved address or
+[check how to change it](configuration.md#change-the-dot-login-email).
 
 For managed Cue and Instinct setup, enter the arrival email when prompted or press Enter for manual pull. For unattended setup, pass `--orca-email-recipient <EMAIL>` if the profile has no saved recipient. The hosted Worker advertises its built-in notifier at registration. It sends only the recipient and message ID and currently accepts addresses at `@bot.cue.im` and `@mail.instinct.com`. With the standalone Rust registrar or your own domain, supply `--orca-relay-command <PATH>` with the path to the approved private mail relay. Pass `--orca-manual-wake` for manual pull. Repeating managed setup with this flag removes only the selected peer's saved arrival email. If cleanup stops, repeat the same command.
 

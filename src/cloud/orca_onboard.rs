@@ -602,7 +602,7 @@ pub(crate) fn onboard(
                 .is_some_and(|(_, scope, _)| scope.mcp_paths.iter().any(|p| p == "/dot/mcp"));
         if needs_hosted {
             eprintln!(
-                "Enter the Mac owner's Cloudflare Access sign-in email for Dot OAuth (used only to verify your ChatGPT OAuth assertion on this Mac):"
+                "Choose the email you will use to log in to Dot. Use an inbox you can open.\nYou will enter the same email on the login page that ChatGPT opens.\nDot login email:"
             );
             if io::stdin().read_line(&mut dot_entered)? == 0 {
                 return Err("Dot OAuth email prompt closed.".into());
@@ -610,10 +610,7 @@ pub(crate) fn onboard(
             let address = dot_entered.trim();
             if !address.is_empty() {
                 if !remote::valid_dot_email(address) {
-                    return Err(
-                        "Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner."
-                            .into(),
-                    );
+                    return Err(remote::DOT_LOGIN_EMAIL_ERROR.into());
                 }
                 options.remote.dot_email = Some(address);
             }
