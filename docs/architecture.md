@@ -45,8 +45,10 @@ For an Orca project question, the scoped connector reads the question from
 the selected bot's inbox. It uses the question ID as the send key. The hub
 stores the text in the queue. Private relay records link each Orca question
 to its original 999K message. The managed hub checks for matching replies
-after the bot exits and resumes after a restart. Orca routes each answer
-back to the original question. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+after the bot exits and resumes after a restart. It wakes the bot with fixed
+instructions and the question ID. The bot claims the linked answer once
+and replies under its own identity. The hub checks the run inbox for a
+status matching the bot, run, question thread and exact body. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote

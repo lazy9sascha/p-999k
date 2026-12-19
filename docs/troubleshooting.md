@@ -136,7 +136,7 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-A queued notice confirms that the hub stored the question. The peer can
+The bot sends no preliminary notice. The peer can
 answer after the bot ends its turn. For a request from `p-999k_ask`, keep
 the managed hub and Orca running. To check for replies once, run the
 following command on the hub Mac. Use the same home as the connector.
@@ -147,25 +147,31 @@ following command on the hub Mac. Use the same home as the connector.
 
 Check the JSON counts from the sweep.
 
-- `pending` requests still need a linked answer or another check of the hub.
+- `pending` includes requests waiting for the peer, an open bot chat or
+  a bot that accepted a wake but has yet to claim its answer.
 - `awaiting_retry` means the send receipt is missing. Retry `p-999k_ask`
   with the same question ID on the same bot.
-- `uncertain` means Orca may have received a final answer. Check the
-  original chat and the delivery receipt. The hub will not post it again.
-- `delivered` counts answers posted during this sweep.
+- `uncertain` includes interrupted wakes and claimed answers without proof.
+- `delivered` counts new exact matches in the original Orca run inbox.
 
-If Orca is offline before a final post, the managed hub checks again
-when it can reach the bot. If a post was interrupted, first check the
-delivery receipt and the original chat. Only when you have confirmed
-that the answer did **not** arrive, allow a new post for that question.
+Check `999k doctor` under `orca_relay.errors` for wake errors. Upgrade
+Orca if `agent send` lacks JSON support. A refusal that explicitly says
+nothing changed gets up to three attempts. An unknown result goes to
+review immediately. A wake or claim without confirmation goes to review
+after ten minutes. The inbox check needs the original question and reply
+within the latest 1024 messages of their respective inboxes.
+
+For an old `answer_uncertain` entry or an interrupted attempt, check the
+original thread and the bot's activity first. Wait for any queued or
+running turn to finish. Only if the answer definitely did **not** arrive
+and no turn can still post it, rearm the original question.
 
 ```sh
 999k relay-drain --home <hub-home> --confirm-undelivered <question-id>
 ```
 
-Use the original Orca question ID. This option can duplicate an answer
-if you use it after a successful delivery with a lost receipt. If the
-outcome is still unknown, leave the request for review.
+The next sweep can wake the bot again. Rearming after delivery can cause
+a duplicate. Leave ambiguous cases for review.
 
 Do not send a new question or run `relay-wait` for these requests. If the
 peer has yet to read the request, check its intake in its app.

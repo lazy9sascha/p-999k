@@ -27,7 +27,7 @@ To hear about new releases, choose **Watch → Custom → Releases** on GitHub a
 ## Ask a connected peer
 
 [Ask from your Orca project chat](docs/orca.md#ask-in-orca)
-to get a queued notice and the peer's answer in the same chat.
+to get the peer's answer in the same chat.
 
 Run [`999k ask`](docs/orca.md#ask-a-peer-directly) to send a question from
 your terminal and receive the linked answer without a relay bot.

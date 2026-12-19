@@ -731,6 +731,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
             .build()
     {
         result["names"] = names(&home);
+        result["orca_relay"] = crate::async_relay::diagnostics(&home);
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);

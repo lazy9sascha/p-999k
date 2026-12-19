@@ -956,12 +956,12 @@ The client can list recipients, send to its peer and wait for that peer's replie
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
-original body with the question ID as the idempotency key. The managed hub
-returns the linked answer to the same question. The bot can end its turn
-as soon as the tool returns.
+original body with the question ID as the idempotency key. The bot ends its turn.
+The managed hub wakes it when a linked answer arrives. The same tool
+then releases the answer once for the bot to post to the original question.
 
 The connector keeps question IDs, bot chat handles, peer names, original IDs
-and delivery states in `orca-ask-journal.json` in the private hub home.
+and delivery states, attempt counts and Orca error codes in `orca-ask-journal.json` in the private hub home.
 It does not copy message bodies or credentials into the journal. Keep the
 journal with the queue during an upgrade. Removing it can lose pending
 deliveries and let a repeated call post the same answer twice.

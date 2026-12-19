@@ -196,11 +196,11 @@ enum Command {
     Ask(ask::Options),
     /// Wait for a linked reply and optionally deliver it to an Orca question.
     RelayWait(orca_relay_wait::Options),
-    /// One nonblocking relay drain sweep: post ready linked answers. No resend runs.
+    /// Wake bots for linked answers and check for confirmed replies.
     RelayDrain {
         #[arg(long)]
         home: Option<PathBuf>,
-        /// Explicitly reconcile only this uncertain final answer after checking Orca.
+        /// Rearm one uncertain answer for the next sweep after checking Orca.
         #[arg(long)]
         confirm_undelivered: Option<String>,
     },
