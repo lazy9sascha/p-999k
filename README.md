@@ -26,7 +26,8 @@ To hear about new releases, choose **Watch → Custom → Releases** on GitHub a
 
 ## Ask a connected peer
 
-For ordinary Orca project questions, have the project agent use
+Check the [sender setup](docs/orca.md#local-sender-accounts) first. The published 0.3.18 CLI lacks `ask`.
+For ordinary Orca project questions on a build with this command, have the project agent use
 [`999k ask`](docs/orca.md#ask-a-peer-directly) with `--timeout-secs 0`.
 If pending, check again with the same peer and `--original-id`. The agent
 returns the linked answer to your chat. For an explicit native bot reply,

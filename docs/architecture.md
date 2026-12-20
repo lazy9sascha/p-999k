@@ -67,6 +67,10 @@ new requests. Historical messages keep their original addresses.
 | ID-003 | A reply must link to the exact original and reverse its authenticated mailbox pair. Report the submitting mailbox separately from the route that delivered the answer. Acknowledgment, wake, acceptance or matching text alone cannot identify a responder. Never infer a model or a human author. |
 | ID-004 | Preserve identity on retries, restart and resume. The same request key under two principals represents separate requests. Never replay a historical send under a different account. If the original account cannot be determined, stop for reconciliation. |
 
+Processes with access to the same credential can act for the same account.
+Protect the whole hub home. If a historical `codex-cloud` request could
+be a lost receipt, reconcile it before sending under a new account.
+
 Test with three distinct credentials and the same question, peer and key.
 Check the recipient's view, then attempt a forged sender, a mismatched
 credential, a revoked credential, a different peer's reply and a reply for
@@ -76,7 +80,8 @@ resume under its original account or fail without posting or sending again.
 
 ### Orca relay
 
-For a bot request, the relay's local MCP connection can send to one peer.
+The local relay bots share the `orca-relay` account. Each connector can
+send to one peer.
 It can read replies to its own requests. Each connected peer has its own relay and mailbox.
 Several relays can answer in the same project chat. The plugin opens setup
 terminals. The relay bot handles requests after setup.
@@ -88,7 +93,7 @@ to its original 999K message and its Orca run. The managed hub checks for
 matching replies after the bot exits and resumes after a restart.
 
 Orca displays every native reply as the bot's answer. On `pending`, the
-connector returns only the state and original ID locally. The bot stops
+connector returns the state, sender and original ID locally. The bot stops
 without replying. Orca may mark that turn unanswered. For Dot, a handoff with
 one exact subject [avoids that notice](orca.md#asynchronous-dot-handoffs).
 The lookup checks the subject in the full row and treats any other handoff as

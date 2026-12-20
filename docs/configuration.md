@@ -120,11 +120,11 @@ metacharacters.
 | `--orca-remote-bearer-file PATH` | Read a separate private Bearer for the remote MCP check. |
 | `--orca-proof-original ID` | Check for a linked reply without sending another request. [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply) |
 
-To use a custom sender, run this command with your paths.
+For a custom hub, use the [relay account](orca.md#local-sender-accounts) and its private file.
 
 ```sh
 "$P999K_BIN" init --orca --orca-peer muse --home /absolute/path/to/hub-home \
-	--orca-sender codex-cloud --orca-bearer-file /absolute/path/to/private-bearer-file
+	--orca-sender orca-relay --orca-bearer-file /absolute/path/to/private-bearer-file
 ```
 
 ## Select existing hub profiles
@@ -141,7 +141,20 @@ By default, `run --home DIR` uses the conventional policy files in the Cloud hom
 }
 ```
 
-Valid adapter IDs are `muse`, `dot`, `grok-bot`, `codex-cloud`, `codex-local`, `cue`, and `instinct`. Use one entry per adapter, one route per entry, and a distinct private policy file. In `policy`, use a filename at the top of the Cloud home or the absolute path to an existing file, including one outside the Cloud home. Relative subpaths and `.` or `..` path segments are not allowed. The policy file and its containing directory must be owner-private and must not be symlinks. An MCP route can use a lowercase slug in `/<slug>/mcp`. The native receiver keeps `/receiver`. A route reserved for another adapter cannot be reused.
+Valid adapter IDs are `muse`, `dot`, `grok-bot`, `codex-cloud`, `codex-local`, `cue`, `instinct`, `project-cli`, and `orca-relay`. Use one entry per adapter, one route per entry, and a distinct private policy file. In `policy`, use a filename at the top of the Cloud home or the absolute path to an existing file, including one outside the Cloud home. Relative subpaths and `.` or `..` path segments are not allowed. The policy file and its containing directory must be owner-private and must not be symlinks. An MCP route can use a lowercase slug in `/<slug>/mcp`. The native receiver keeps `/receiver`. A route reserved for another adapter cannot be reused.
+
+The `project-cli` and `orca-relay` profiles require a manifest and the
+private Unix socket. Use `/project-cli/mcp` and `/orca-relay/mcp` for the
+built-in clients. The HTTP listener does not expose these profiles, even
+under a custom route. Peers can reply to their requests. They cannot start
+new conversations with these two accounts.
+
+For a foreground hub, use one registration row and a separate shared
+mailbox policy for each sender. Keep each principal ID and mailbox name
+equal. Provide separate owner-private files named
+`999k-cloud-project-cli-token` and `999k-cloud-orca-relay-token` in the home.
+Managed setup records the private paths for you. Never reuse a credential
+across profiles.
 
 The hub uses each mounted route exactly as written. The manifest mounts only the listed profiles. A renamed route does not leave an alias at the default route. A missing or invalid policy stops startup instead of falling back to a conventional file. The running supervisor pins the manifest contents when it starts. Restart the supervisor to apply a deliberate change. Use the existing Bearer policy and registration rules. The file cannot set credentials, grant access, add a new adapter, or start the hub by itself.
 
@@ -156,7 +169,7 @@ See [Build the CLI from source](quickstart.md#1-install-the-cli) for an owner-pr
 Use `init --home DIR` to prepare an absolute owner-private home for a new installation.
 Use `init NAME --home DIR` to stage a profile in that home.
 Run the installed executable with `init NAME --home DIR --apply` to start or reload the managed hub.
-A successful apply checks authenticated route readiness on loopback.
+Apply checks authenticated route readiness. The two local sender profiles use the private socket.
 Set `--port` at first staging to select a port other than 54843.
 
 Each macOS login uses one managed home and one fixed pair of labels, `p-999k.hub` and `p-999k.email-relay`.
@@ -1029,11 +1042,12 @@ Use `--peer <recipient-id>` to restrict this client to one recipient.
 The filter limits the available tools and recipients. The mailbox still
 controls which operations it allows. Check the [sender requirements for filtered waits](quickstart.md#check-a-reply-in-paseo) before enabling it.
 
-For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
+For Dot, GrokBot, Muse, Cue and Instinct, the scoped `orca-relay` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
 original body with the question ID as the idempotency key. A `pending`
-result contains only `state` and `original_id`. Stop without replying.
+result contains `state`, `sender` and `original_id`. Stop without replying.
+A `ready` result also identifies the `responder` and provides the completion command.
 Follow the [Orca relay steps](orca.md#native-bot-replies) for a genuine Orca question.
 For Dot, the ID can also name a [marked handoff](orca.md#asynchronous-dot-handoffs).
 The connector refuses new relay questions on an Orca CLI older than
@@ -1046,7 +1060,8 @@ in `orca-ask-journal.json` in the private hub home.
 It does not copy message bodies or credentials into the journal. Keep the
 journal with the queue during an upgrade. Removing it can lose pending
 deliveries and let a repeated call post the same answer twice. New entries
-record the Orca run ID and an `answer_only` flag. Older connectors may
+record the sender, the Orca run ID and an `answer_only` flag. Entries without
+a sender belong to `codex-cloud`. Never replay them as `orca-relay`. Older connectors may
 refuse journals with these fields. Back up the journal privately before
 upgrading and upgrade the managed hub and connector together.
 
@@ -1060,7 +1075,7 @@ workflow.
 
 Exit 0 means the answer was delivered. On exit 2, the relay can repeat the wait with the same IDs. If delivery is ambiguous, recover the receipt before retrying. For a direct bot chat request, the relay uses `p-999k_wait` with the accepted message ID as `in_reply_to` and shows the matching answer in that chat.
 
-For the default Orca sender, `codex-cloud`, `p-999k_wait` accepts whole milliseconds from 0 through 10000. Both `10000` and `10000.0` request a ten-second wait.
+For the default Orca sender, `orca-relay`, `p-999k_wait` accepts whole milliseconds from 0 through 10000. Both `10000` and `10000.0` request a ten-second wait.
 
 Give the client the bearer file path, not the bearer value. A missing or unauthenticated
 hub returns a protocol error. The adapter does not fall back to TCP. Closing the client

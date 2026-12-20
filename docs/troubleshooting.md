@@ -136,6 +136,16 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
+Check the [sender account](orca.md#local-sender-accounts) and the original
+peer first. If a credential is missing or revoked, restore access only to
+the intended account. Never copy another account's token. If a legacy
+request may already exist, check the original mailbox and relay journal
+before retrying. A new key can send another copy.
+
+For the older `relay-wait` workflow, check that the original is acknowledged
+and has a single reply with the expected sender, recipient, conversation
+and correlation. Resolve conflicting rows before attempting delivery.
+
 For [direct ask](orca.md#ask-a-peer-directly), check again with the same
 peer, `--original-id` and `--timeout-secs 0`. The relay commands below
 apply only to native bot questions.

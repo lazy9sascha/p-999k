@@ -237,6 +237,45 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 
 ## Ask in Orca
 
+### Local sender accounts
+
+Check which mailbox the peer should see before sending.
+
+| Path | Request sender | Where the answer appears |
+| --- | --- | --- |
+| `999k ask` | `project-cli` | The CLI returns the answer to the project agent. |
+| Native Orca relay | `orca-relay` | The relay posts the linked answer in the original Orca thread. |
+| Codex Cloud client | `codex-cloud` | Its own mailbox receives the answer. |
+
+For example, when Muse answers a direct request, the request has
+`sender: project-cli` and the CLI reports `responder: muse`. The responder
+identifies the authenticated mailbox. A bot card, a name in the text or
+a successful wake cannot tell you which model or person wrote the reply.
+See the [identity contract](architecture.md#request-and-reply-identity).
+
+Use a build that supports both private senders. On a new managed Mac,
+`999k init --orca` prepares both accounts. On an existing managed Mac, keep the same home, queue and installed executable path. Back up
+the private home and finish outstanding requests before changing the
+hub and connectors. Applying a profile can restart the managed hub.
+[Enable the private socket](configuration.md#local-mcp-over-stdio) first.
+
+```sh
+999k init project-cli --home <hub-home> --apply --stdio-socket
+999k init orca-relay --home <hub-home> --apply --stdio-socket
+```
+
+Give each sender its own credential. Review each peer's intake rules,
+including Watch and pollers, before authorizing a new sender. Keep
+existing safety checks in place. A request held for review is pending.
+
+On each existing relay bot, check the saved MCP command. If it still uses
+`--mailbox codex-cloud`, finish old requests with the original account.
+Remove only the old 999K tool from that bot and repeat the selected
+[peer setup](#connect-a-peer). Check that the new binding uses
+`--mailbox orca-relay` and its own bearer file. Refresh the tools. Keep the original
+queue and relay journal. An older hub may reject the new profiles or
+journal. Do not downgrade with pending work or restore a stale queue.
+
 For ordinary questions in a project chat, ask the project agent to
 [contact the peer directly](#ask-a-peer-directly). Use one route per question.
 
@@ -361,7 +400,7 @@ The guard has limits.
 Have the project agent run `999k ask` from the project with the approved
 question unchanged. Check `999k ask --help` first. The published 0.3.18 CLI does not include
 `ask`. A development build can show the same version and include the command.
-Use a hub with a private MCP socket and an authorized `codex-cloud` sender.
+Use a hub with a private MCP socket and an authorized [`project-cli` sender](#local-sender-accounts).
 Choose one connected mailbox, such as `grok-bot`, `muse`, `dot`, `cue`, or `instinct`.
 
 Give each new question a unique request key of 1 to 128 bytes.
@@ -375,7 +414,7 @@ key=$(uuidgen)
 Use `--body-file -` to read from standard input. Keep the question within
 8192 UTF-8 bytes. Pass the same `--home` on each call if you use a custom home.
 
-- **Answered (exit 0).** Read the JSON `body` and show the answer in the
+- **Answered (exit 0).** Check `sender` and `responder`. Read the JSON `body` and show the answer in the
   project chat. The command returns it to the caller. It does not post to Orca.
 - **Error (exit 1).** Check the JSON `error` field. If you have an
   `original_id`, use it to resume after you correct the error.
