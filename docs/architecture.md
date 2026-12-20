@@ -52,7 +52,27 @@ See [message lifecycle](#message-lifecycle) and [retry rules](#queue).
 | --- | --- | --- |
 | [Orca relay](orca.md#ask-in-orca) | The managed hub watches for a linked answer and wakes the original bot. | The bot runs the reply command in its own chat. The hub verifies delivery in the original run. |
 | [Paseo](quickstart.md#paseo) | The session agent checks its mailbox through MCP. The plugin attaches the client when the session opens. | The session agent shows the linked answer. The plugin has no background reply check or session wake. |
-| [Direct CLI](orca.md#ask-a-peer-directly) | `999k ask` waits while the command runs. The caller can resume with `--original-id`. | The calling agent reads the result and shows it in the chat. The CLI uses the private socket and the `codex-cloud` credential. |
+| [Direct CLI](orca.md#ask-a-peer-directly) | `999k ask` waits while the command runs. The caller can resume with `--original-id`. | The calling agent reads the result and shows it in the chat. The CLI uses the private socket and the `project-cli` credential. |
+
+### Request and reply identity
+
+A mailbox identifies an authenticated account. A person, model or particular
+automation behind a shared credential remains unknown. Use these rules for
+new requests. Historical messages keep their original addresses.
+
+| Rule | Required behavior |
+| --- | --- |
+| ID-001 | Direct `999k ask` uses the `project-cli` mailbox. The native asynchronous Orca relay uses `orca-relay`. Each needs its own registration, policy and credential. Reserve `codex-cloud` for that mailbox's own clients. Missing or revoked authority stops a new request. Never borrow another account. |
+| ID-002 | The hub sets the sender from the authenticated mailbox. A tool argument, message text, bot display name or environment label cannot select another principal. Peers use the envelope for decisions. A relay is an intermediary. Its mailbox does not establish which person initiated the request. |
+| ID-003 | A reply must link to the exact original and reverse its authenticated mailbox pair. Report the submitting mailbox separately from the route that delivered the answer. Acknowledgment, wake, acceptance or matching text alone cannot identify a responder. Never infer a model or a human author. |
+| ID-004 | Preserve identity on retries, restart and resume. The same request key under two principals represents separate requests. Never replay a historical send under a different account. If the original account cannot be determined, stop for reconciliation. |
+
+Test with three distinct credentials and the same question, peer and key.
+Check the recipient's view, then attempt a forged sender, a mismatched
+credential, a revoked credential, a different peer's reply and a reply for
+another original. Resume from a new process. Verify the answering mailbox
+and exact body only for the matching request. A legacy receipt must either
+resume under its original account or fail without posting or sending again.
 
 ### Orca relay
 
