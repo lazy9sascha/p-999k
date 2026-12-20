@@ -1026,7 +1026,8 @@ mailbox with its default route, and its existing owner-private bearer file:
 
 Use `--peer <recipient-id>` to restrict this client to one recipient.
 [Orca setup](orca.md#connect-a-peer) attaches a separate client to each relay bot.
-The client can list recipients, send to its peer and wait for that peer's replies.
+The filter limits the available tools and recipients. The mailbox still
+controls which operations it allows. Check the [sender requirements for filtered waits](quickstart.md#check-a-reply-in-paseo) before enabling it.
 
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector

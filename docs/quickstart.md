@@ -162,20 +162,28 @@ its `mcpServers` settings.
 
 #### Check a reply in Paseo
 
-The [delivery contract](architecture.md#message-delivery-contract) leaves
-the wait and the final answer with the Paseo agent. The plugin does not
-wake a closed session. For a mailbox that offers send and wait tools,
-ask the agent to follow these steps.
+Under the [delivery contract](architecture.md#message-delivery-contract),
+the Paseo agent checks for the answer and shows it in the session.
+The plugin does not wake a closed session.
+
+Check the **sending mailbox** before you send. The steps below cover
+`codex-cloud`, `cue` and `instinct` when the mailbox permits send and wait.
+The optional peer filter selects the recipient. It grants no new permissions.
+
+**Sender limitation.** With a peer filter, the client requires `in_reply_to`.
+The `muse` and `grok-bot` mailboxes accept only `timeout_ms` for waits and
+reject the required field. Avoid this combination. This limit concerns the
+sender. You can still ask Muse or GrokBot from an authorized sender.
 
 1. Call `p-999k_send` once with the recipient, body and a stable
    `idempotency_key`. Keep the original message ID from the receipt.
-2. Check the tool schema. If `p-999k_wait` accepts `in_reply_to`, set it
-   to that ID and set `timeout_ms` to at most 10000. A peer filter requires
-   the ID. Otherwise use the mailbox's permitted read tools to match the
-   reply to the original.
+2. Call `p-999k_wait` with `in_reply_to` set to that ID. Set `timeout_ms`
+   to 0 for one check or up to 10000 for a bounded wait.
 3. Show only the answer from the expected peer linked to that question.
    If the wait returns empty, keep the question pending. Check again with
    the same ID, including after you reopen a session with the same mailbox.
+   If the tool returns an error, keep the receipt and report the error.
+   Do not send another copy.
 
 The shared client can also list `p-999k_ask` for some mailbox and peer
 pairs. It requires an incoming Orca question. Do not use it or the
@@ -219,8 +227,9 @@ args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-fi
 ### Check mailbox access
 
 If the client lists `p-999k_read`, ask it to read a synthetic message
-from an authorized peer. A peer filter hides that tool. For a filtered
-client, check a [linked reply](#check-a-reply-in-paseo) with a test peer.
+from an authorized peer. A peer filter hides that tool. Check the
+[sender requirements](#check-a-reply-in-paseo) before testing a filtered
+client with a synthetic question.
 Closing the client leaves the hub running.
 
 ## 2. Try a local exchange
