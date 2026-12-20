@@ -26,6 +26,7 @@ const SUPPORTED_VERSION: &str = "1.4.314";
 const ACCEPTANCE: &str = "999K queued the question. Waiting for GrokBot.";
 
 struct Harness {
+    peer: &'static str,
     home: TempDir,
     queue: Queue,
     fake: PathBuf,
@@ -34,6 +35,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::for_peer(PEER)
+    }
+
+    fn for_peer(peer: &'static str) -> Self {
         let home = tempfile::tempdir().unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let db = home.path().join("queue.db");
@@ -66,7 +71,7 @@ impl Harness {
         .unwrap();
         let registration = json!({
             "codex-cloud":{"mailbox":"codex-cloud","revoked":false},
-            PEER:{"mailbox":PEER,"revoked":false}
+            peer:{"mailbox":peer,"revoked":false}
         });
         replace_private(
             &home.path().join("999k-cloud-registration.json"),
@@ -100,6 +105,7 @@ impl Harness {
         let ready = wait_for_hub(&mut child.0).0;
         assert_eq!(ready["local_stdio_socket"], true);
         Self {
+            peer,
             home,
             queue,
             fake,
@@ -126,7 +132,7 @@ impl Harness {
                     .to_str()
                     .unwrap(),
                 "--peer",
-                PEER,
+                self.peer,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -213,7 +219,7 @@ impl Harness {
     fn answer_now(&mut self, body: &str) -> String {
         let lease = self
             .queue
-            .receive(PEER, Duration::from_secs(30))
+            .receive(self.peer, Duration::from_secs(30))
             .unwrap()
             .expect("question was not queued");
         let id = lease.message.id.clone();
@@ -224,11 +230,11 @@ impl Harness {
         );
         self.queue
             .reply_and_ack(
-                PEER,
+                self.peer,
                 &id,
                 &lease.receipt,
                 Envelope {
-                    sender: PEER.into(),
+                    sender: self.peer.into(),
                     recipient: "codex-cloud".into(),
                     body: body.into(),
                     correlation_id: Some(id.clone()),
@@ -326,6 +332,24 @@ impl Harness {
             json!({"ok":true,"result":{"messages":rows}}).to_string(),
         )
         .unwrap();
+    }
+
+    /// Replace the bot inbox with one handoff that has this subject.
+    fn set_handoff(&self, subject: &str) {
+        let mut full = question_row();
+        full["type"] = json!("handoff");
+        full["subject"] = json!(subject);
+        let preview = json!({
+            "id":QUESTION_ID, "type":"handoff", "from":full["from_handle"],
+            "to":HANDLE, "subject":subject, "handled":true, "body":QUESTION
+        });
+        for (name, row) in [
+            ("orca-bot-full.json", full),
+            ("orca-bot-preview.json", preview),
+        ] {
+            let inbox = json!({"ok":true,"result":{"messages":[row]}});
+            fs::write(self.home.path().join(name), inbox.to_string()).unwrap();
+        }
     }
 
     fn reply_bytes(&self) -> Vec<u8> {
@@ -702,6 +726,52 @@ fn ready_ask_hides_the_answer_and_completion_posts_it_natively() {
     assert_eq!(h.sent_questions(), 1);
     assert_eq!(h.calls().matches("CALL\tagent\tsend").count(), 1);
     assert_eq!(h.calls().matches("CALL\torchestration\treply").count(), 1);
+}
+
+#[test]
+fn a_marked_dot_handoff_posts_only_the_exact_linked_answer() {
+    let mut h = Harness::for_peer("dot");
+    let mut bot = h.start_mcp();
+    bot.initialize();
+
+    // An ordinary handoff to Dot is work for the bot, not a relay request.
+    h.set_handoff("Review");
+    assert_rejected(&bot.call("p-999k_ask", json!({"question_id":QUESTION_ID})));
+    assert!(!h.home.path().join("orca-ask-journal.json").exists());
+    assert_eq!(h.sent_questions(), 0);
+
+    h.set_handoff("999K async Dot");
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    assert_eq!(h.journal()["requests"][QUESTION_ID]["run_id"], RUN);
+    // Nothing is posted while the answer is missing: no receipt, no notice.
+    assert!(h.drain().status.success());
+    assert!(!h.calls().contains("CALL\torchestration\treply"));
+
+    h.answer();
+    assert!(h.drain().status.success());
+    assert_eq!(ask(&mut bot)["state"], "ready");
+    // Another chat cannot post it.
+    assert!(!h.complete(Some("otherchat")).status.success());
+    assert_eq!(h.reply_posts(), 0);
+    assert!(h.complete(Some("fakechat")).status.success());
+    assert_eq!(h.reply_bytes(), ANSWER.as_bytes());
+    assert!(!h.complete(Some("fakechat")).status.success());
+    assert_eq!(h.reply_posts(), 1);
+
+    h.set_run_rows(&[ANSWER]);
+    assert_eq!(drain_until_delivered(&h, 3), 1);
+    assert_eq!(ask(&mut bot)["state"], "answered");
+    assert_eq!(h.sent_questions(), 1);
+}
+
+#[test]
+fn a_marked_handoff_to_another_peer_is_not_relayed() {
+    let h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    h.set_handoff("999K async Dot");
+    assert_rejected(&bot.call("p-999k_ask", json!({"question_id":QUESTION_ID})));
+    assert_eq!(h.sent_questions(), 0);
 }
 
 #[test]

@@ -69,7 +69,10 @@ matching replies after the bot exits and resumes after a restart.
 
 Orca displays every native reply as the bot's answer. On `pending`, the
 connector returns only the state and original ID locally. The bot stops
-without replying. Orca may mark that turn unanswered. The hub can wake
+without replying. Orca may mark that turn unanswered. For Dot, a handoff with
+one exact subject [avoids that notice](orca.md#ask-dot-without-the-unanswered-notice).
+The lookup checks the subject in the full row and treats any other handoff as
+not found. The hub can wake
 the bot on the first sweep that finds the answer. For ordinary project
 questions, use [direct ask](orca.md#ask-a-peer-directly).
 

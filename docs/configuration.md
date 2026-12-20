@@ -1035,6 +1035,7 @@ looks up the incoming question in that bot's Orca inbox. It sends the
 original body with the question ID as the idempotency key. A `pending`
 result contains only `state` and `original_id`. Stop without replying.
 Follow the [Orca relay steps](orca.md#native-bot-replies) for a genuine Orca question.
+For Dot, the ID can also name a [marked handoff](orca.md#ask-dot-without-the-unanswered-notice).
 The connector refuses new relay questions on an Orca CLI older than
 1.4.314. For a [Paseo session](quickstart.md#check-a-reply-in-paseo),
 use the mailbox tools even if the connector also lists the Orca tool.

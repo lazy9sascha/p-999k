@@ -241,6 +241,40 @@ answer text with the steps above.
 Direct bot chats have no orchestration question ID. They still use
 the send and wait tools.
 
+### Ask Dot without the unanswered notice
+
+When a bot stops on `pending`, Orca tells the project chat that the bot
+"ended its turn without answering" the question. Orca sends no such notice
+for a handoff. For Dot only, the relay also accepts a handoff with the exact
+subject `999K async Dot`. Run this from the project chat.
+
+```sh
+orca orchestration send --to bot:Dot --type handoff --subject '999K async Dot' --body-file question.txt
+```
+
+Do not change the subject or add `--thread-id`. The bot follows the two steps
+above, and the linked answer arrives later in the same thread. The relay
+refuses every other handoff, and this subject does nothing for other peers.
+
+Add this to the Dot bot's instructions first. Orca tells a bot that a handoff
+is its own job, and the built-in relay instructions mention only questions.
+
+> A handoff with the subject "999K async Dot" is a question for the 999K peer,
+> not a job for you. Call p-999k_ask with the message ID from its reply command.
+> On pending, stop without replying. If the tool refuses, stop. Never answer it
+> yourself.
+
+This route has limits.
+
+- Upgrade the Dot connector first. An older one cannot find the handoff.
+- Orca stays quiet only when the turn ends normally. It still reports a failed
+  turn, a paused bot or a deleted chat.
+- Orca still sends the notice for a request that began in an external chat,
+  such as Slack. An Orca worker cannot send a handoff to a bot.
+- If Dot never answers, nothing tells the project chat.
+  [Check the pending reply](troubleshooting.md#check-a-pending-orca-reply).
+- Orca shows the answer on a card and tells the project agent not to repeat it.
+
 ### Guard a Hermes relay bot
 
 Orca cannot refuse a reply that a bot's agent writes itself. If the relay bot

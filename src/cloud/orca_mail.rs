@@ -29,6 +29,11 @@ const MAX_ANSWER_BYTES: usize = 16384;
 /// Added to the output bound for each full run-inbox row requested: one
 /// supported answer with every byte escaped once, plus the row's other fields.
 const FULL_ROW_BYTES: usize = 2 * MAX_ANSWER_BYTES + 4096;
+/// Orca tells the asker when a bot ends its turn without answering a
+/// question, but not for a handoff. A sender opts in to that quiet wait with
+/// this exact subject, for this peer only.
+const ASYNC_HANDOFF_PEER: &str = "dot";
+const ASYNC_HANDOFF_SUBJECT: &str = "999K async Dot";
 
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -279,9 +284,21 @@ pub(crate) fn cli_supported() -> std::io::Result<()> {
     cli_supported_with(&resolve_cli()?)
 }
 
-fn matching_question<'a>(messages: &'a [Value], handle: &str, id: &str) -> Option<&'a Value> {
+/// Only the type is checked here: the subject of a preview row is not proof.
+fn relayed_type(peer: &str, row: &Value) -> bool {
+    row["type"] == "question" || (peer == ASYNC_HANDOFF_PEER && row["type"] == "handoff")
+}
+
+/// Pick the request from full rows. Any other handoff looks like no match.
+fn matching_question<'a>(
+    messages: &'a [Value],
+    peer: &str,
+    handle: &str,
+    id: &str,
+) -> Option<&'a Value> {
     messages.iter().find(|message| {
-        message.get("type").and_then(Value::as_str) == Some("question")
+        relayed_type(peer, message)
+            && (message["type"] == "question" || message["subject"] == ASYNC_HANDOFF_SUBJECT)
             && message.get("to_handle").and_then(Value::as_str) == Some(handle)
             && message.get("id").and_then(Value::as_str) == Some(id)
     })
@@ -425,7 +442,7 @@ fn find_question_with(cli: &Path, peer: &str, id: &str) -> std::io::Result<Optio
                 .as_array()
                 .ok_or_else(|| Error::other("Invalid Orca response"))?
                 .iter()
-                .position(|row| row["id"] == id && row["type"] == "question")
+                .position(|row| row["id"] == id && relayed_type(peer, row))
         };
         let Some(position) = position else { continue };
         let limit = (position + 1).to_string();
@@ -446,7 +463,7 @@ fn find_question_with(cli: &Path, peer: &str, id: &str) -> std::io::Result<Optio
             .and_then(Value::as_array)
             .ok_or_else(|| Error::other("Invalid Orca response"))?;
 
-        if let Some(message) = matching_question(messages, &handle, id) {
+        if let Some(message) = matching_question(messages, peer, &handle, id) {
             let body = message
                 .get("body")
                 .and_then(Value::as_str)
@@ -869,8 +886,89 @@ exit 1
         ];
         let wanted_handle = "orca_session_id:fakechat";
         let wanted_id = "msg_0123456789ab";
-        let matched = matching_question(&messages, wanted_handle, wanted_id);
+        let matched = matching_question(&messages, "grok-bot", wanted_handle, wanted_id);
         assert_eq!(matched, Some(&messages[2]));
+    }
+
+    /// Look up one bot inbox row for a peer through the fake CLI.
+    fn look_up(peer: &str, full: &Value, preview: &Value) -> std::io::Result<Option<Question>> {
+        let dir = tempfile::tempdir().unwrap();
+        let wrap = |row: &Value| json!({"ok":true,"result":{"messages":[row]}});
+        let empty = json!({"ok":true,"result":{"messages":[]}});
+        let cli = run_inbox_cli(dir.path(), &empty, &empty, &wrap(full), &wrap(preview));
+        find_question_with(&cli, peer, ID)
+    }
+
+    #[test]
+    fn only_a_marked_dot_handoff_is_relayed() {
+        let with = |field: &str, value: Value| {
+            let mut row = question_row("the job");
+            row["type"] = json!("handoff");
+            row["subject"] = json!("999K async Dot");
+            row[field] = value;
+            row
+        };
+        let marked = with("body", json!("the job"));
+        let found = look_up("dot", &marked, &concise(&marked))
+            .unwrap()
+            .expect("marked handoff");
+        assert_eq!(found.handle, HANDLE);
+        assert_eq!(found.body, "the job");
+        assert_eq!(found.run_id, "run_fixture");
+
+        // The same row is invisible to every other peer.
+        for (peer, _) in crate::orca_onboard::PEERS {
+            if peer != "dot" && peer != crate::a2a_receiver::MAILBOX {
+                assert!(
+                    look_up(peer, &marked, &concise(&marked)).unwrap().is_none(),
+                    "{peer}"
+                );
+            }
+        }
+        // Only the exact subject of the full row counts, even when the
+        // preview shows the marker. A missing subject is not a match.
+        for subject in [
+            json!("999k async dot"),
+            json!("999K async Dot "),
+            json!(" 999K async Dot"),
+            json!("Re: 999K async Dot"),
+            json!("999K async Dot: review"),
+            json!("Review"),
+            json!(""),
+            Value::Null,
+        ] {
+            let mut preview = concise(&marked);
+            preview["subject"] = json!("999K async Dot");
+            let row = with("subject", subject);
+            assert!(look_up("dot", &row, &preview).unwrap().is_none(), "{row}");
+        }
+        // The marker never admits another type, chat or message.
+        for row in [
+            with("type", json!("status")),
+            with("type", json!("dispatch")),
+            with("to_handle", json!("orca_session_id:other")),
+            with("id", json!("msg_other0000001")),
+        ] {
+            assert!(
+                look_up("dot", &row, &concise(&marked)).unwrap().is_none(),
+                "{row}"
+            );
+        }
+        // A handoff without a usable run or body is refused, as a question is.
+        for (field, value) in [("run_id", Value::Null), ("body", json!("  "))] {
+            let row = with(field, value);
+            let found = look_up("dot", &row, &concise(&marked));
+            assert!(found.is_err(), "{field} must be validated");
+        }
+        // Questions need no marker, for Dot or any other peer.
+        let question = question_row("plain");
+        for peer in ["dot", "grok-bot"] {
+            assert!(
+                look_up(peer, &question, &concise(&question))
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]
