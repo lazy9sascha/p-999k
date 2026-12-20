@@ -96,8 +96,7 @@ struct ExactTargets<'a> {
     dns_id: &'a str,
     tunnel_path: String,
     dns_path: String,
-    tunnel_name: String,
-    dns_marker: String,
+    installation_id: Uuid,
     dns_target: String,
     hostname: &'a str,
 }
@@ -317,8 +316,7 @@ impl CloudflareProvisioner {
             dns_id,
             tunnel_path: format!("accounts/{}/cfd_tunnel/{tunnel_id}", self.account_id),
             dns_path: format!("zones/{}/dns_records/{dns_id}", self.zone_id),
-            tunnel_name: format!("pigeonmq-{}", saved.installation_id),
-            dns_marker: format!("pigeonmq installation {}", saved.installation_id),
+            installation_id: saved.installation_id,
             dns_target: format!("{tunnel_id}.cfargotunnel.com"),
             hostname: saved.hostname,
         })
@@ -345,8 +343,12 @@ impl CloudflareProvisioner {
         else {
             return Ok(None);
         };
+        // The saved ID, tenant and config source must match, and the name must be exactly
+        // one of this installation's two forms. A tunnel keeps the name it was created with.
         if tunnel.identity.id != targets.tunnel_id
-            || !self.owned_tunnel(&tunnel.identity, &targets.tunnel_name)
+            || !ResourceNames::BOTH.into_iter().any(|names| {
+                self.owned_tunnel(&tunnel.identity, &names.tunnel(targets.installation_id))
+            })
         {
             return Err(ProvisionError::Conflict);
         }
@@ -358,16 +360,47 @@ impl CloudflareProvisioner {
         Ok(Some(tunnel))
     }
 
-    async fn dns_exists(&self, targets: &ExactTargets<'_>) -> Result<bool, ProvisionError> {
+    /// The form of the saved record's marker. The record must match the saved host and target.
+    async fn dns_form(
+        &self,
+        targets: &ExactTargets<'_>,
+    ) -> Result<Option<ResourceNames>, ProvisionError> {
         let Some(dns) = self.get_exact::<DnsRecord>(&targets.dns_path).await? else {
-            return Ok(false);
+            return Ok(None);
         };
-        if dns.id != targets.dns_id
-            || !dns.matches(targets.hostname, &targets.dns_target, &targets.dns_marker)
-        {
-            return Err(ProvisionError::Conflict);
+        let form = ResourceNames::BOTH.into_iter().find(|names| {
+            dns.matches(
+                targets.hostname,
+                &targets.dns_target,
+                &names.marker(targets.installation_id),
+            )
+        });
+        match form {
+            Some(form) if dns.id == targets.dns_id => Ok(Some(form)),
+            _ => Err(ProvisionError::Conflict),
         }
-        Ok(true)
+    }
+
+    async fn dns_exists(&self, targets: &ExactTargets<'_>) -> Result<bool, ProvisionError> {
+        Ok(self.dns_form(targets).await?.is_some())
+    }
+
+    /// Both resources exist only as a pair of one form, as in provisioning. A pair of two
+    /// forms is refused and nothing is deleted. When only one of them is left, as after an
+    /// interrupted deletion, either form is accepted.
+    fn require_one_form(
+        targets: &ExactTargets<'_>,
+        tunnel: Option<&TunnelDetails>,
+        dns: Option<ResourceNames>,
+    ) -> Result<(), ProvisionError> {
+        match (tunnel, dns) {
+            (Some(tunnel), Some(dns))
+                if tunnel.identity.name != dns.tunnel(targets.installation_id) =>
+            {
+                Err(ProvisionError::Conflict)
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn delete_exact(&self, path: &str) -> Result<(), ProvisionError> {
@@ -409,7 +442,9 @@ impl CloudflareProvisioner {
     ) -> Result<serde_json::Value, ProvisionError> {
         let targets = self.exact_targets(saved)?;
         let tunnel = self.read_tunnel(&targets).await?;
-        let dns_exists = self.dns_exists(&targets).await?;
+        let dns = self.dns_form(&targets).await?;
+        Self::require_one_form(&targets, tunnel.as_ref(), dns)?;
+        let dns_exists = dns.is_some();
         let dot_access = match saved.resources.dot_access_app.as_deref() {
             Some(app_id) => match self.read_dot_access(saved.hostname, app_id).await {
                 Ok(Some(app)) if app.oauth_enabled() => "present",
@@ -435,7 +470,9 @@ impl CloudflareProvisioner {
         use ProviderLifecycleOutcome::*;
         let targets = self.exact_targets(saved)?;
         let tunnel = self.read_tunnel(&targets).await?;
-        if self.dns_exists(&targets).await? {
+        let dns = self.dns_form(&targets).await?;
+        Self::require_one_form(&targets, tunnel.as_ref(), dns)?;
+        if dns.is_some() {
             self.delete_exact(&targets.dns_path).await?;
             if self.dns_exists(&targets).await? {
                 return Ok(Pending);
@@ -480,10 +517,13 @@ impl CloudflareProvisioner {
     ) -> Result<ProviderLifecycleOutcome, ProvisionError> {
         use ProviderLifecycleOutcome::*;
         let targets = self.exact_targets(saved)?;
-        let route_present = self.dns_exists(&targets).await?;
+        let dns = self.dns_form(&targets).await?;
+        let route_present = dns.is_some();
         // Read the exact tunnel after checking DNS, immediately before plain deletion.
         // Plain DELETE refuses active connectors so live sessions are never severed.
-        if let Some(tunnel) = self.read_tunnel(&targets).await? {
+        let tunnel = self.read_tunnel(&targets).await?;
+        Self::require_one_form(&targets, tunnel.as_ref(), dns)?;
+        if let Some(tunnel) = tunnel {
             if !check(&tunnel, route_present)? {
                 return Ok(Retained);
             }

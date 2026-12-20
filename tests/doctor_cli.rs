@@ -1,4 +1,4 @@
-use radio999k::{Envelope, Queue, private_file};
+use p_999k::{Envelope, Queue, private_file};
 use serde_json::{Value, json};
 use std::{
     net::TcpListener,
@@ -10,7 +10,7 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_999k");
-const QUEUE: &str = "pigeonmq-cloud-queue.sqlite3";
+const QUEUE: &str = "999k-cloud-queue.sqlite3";
 const BODY: &str = "private-fixture-message";
 const ORIGIN: &str = "https://registration.example.test";
 const CODE: &str = "TESTCODE";
@@ -73,7 +73,7 @@ fn staged_managed_home_reports_an_inactive_hub_and_invalid_enrollment() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let managed = home.join(".pigeonmq-lifecycle");
+    let managed = home.join(".999k-lifecycle");
     std::fs::create_dir(&managed).unwrap();
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profiles = json!({"port":54843,"registration":home.join("registry"),"relay_command":null,"profiles":{}});
@@ -98,7 +98,7 @@ fn email_wake_lists_only_active_peers_missing_a_recipient_or_relay() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let managed = home.join(".pigeonmq-lifecycle");
+    let managed = home.join(".999k-lifecycle");
     std::fs::create_dir(&managed).unwrap();
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile =
@@ -211,7 +211,7 @@ fn local_runner() -> (
     );
     let home = home.canonicalize().unwrap();
     private_file::replace_private(
-        &home.join("pigeonmq-cloud-registration.json"),
+        &home.join("999k-cloud-registration.json"),
         br#"{"instinct":{"mailbox":"instinct","revoked":false},"sender":{"mailbox":"sender","revoked":false}}"#,
     ).unwrap();
     let db = home.join(QUEUE);
@@ -240,8 +240,8 @@ fn local_runner() -> (
     let _runner = Runner(
         Command::new(BIN)
             .args(["run", "--home"])
-            .env("RADIO999K_TUNNEL", "external")
-            .env("RADIO999K_PUBLIC_URL", "https://127.0.0.1")
+            .env("P999K_TUNNEL", "external")
+            .env("P999K_PUBLIC_URL", "https://127.0.0.1")
             .arg(&home)
             .args(["--port", &port.to_string()])
             .stdout(Stdio::null())
@@ -302,7 +302,7 @@ fn recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures() {
     let mut staged = enrollment;
     staged["unix_nonce"] = json!(nonce);
     staged["unix_descriptor"] =
-        json!({"kind":"unix_v1","nonce":nonce,"hub_port":port,"mcp_paths":[]});
+        json!({"kind":"unix_v2","nonce":nonce,"hub_port":port,"mcp_paths":[]});
     staged["binding"] =
         json!({"installation_id":id,"public_url":ORIGIN,"expires_at":"2099-01-01T00:00:00Z"});
     let token = home.join("hosted-connector.token");
@@ -416,7 +416,7 @@ fn private_peer_files_report_only_configuration_state() {
     use std::os::unix::fs::DirBuilderExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    let managed = home.join(".pigeonmq-lifecycle");
+    let managed = home.join(".999k-lifecycle");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -425,7 +425,7 @@ fn private_peer_files_report_only_configuration_state() {
     let db = home.join(QUEUE);
     Queue::open(&db).unwrap();
     std::fs::set_permissions(&db, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let registry = home.join("pigeonmq-cloud-registration.json");
+    let registry = home.join("999k-cloud-registration.json");
     let profiles = managed.join("relay-profiles.json");
     let records = json!({
         "secret-token-xyz":{"mailbox":"secret-token-xyz","revoked":false},
@@ -489,7 +489,7 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
     use std::os::unix::fs::DirBuilderExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    let managed = home.join(".pigeonmq-lifecycle");
+    let managed = home.join(".999k-lifecycle");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -504,7 +504,7 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
         "instinct":{"mailbox":"instinct","revoked":false}
     });
     private_file::replace_private(
-        &home.join("pigeonmq-cloud-registration.json"),
+        &home.join("999k-cloud-registration.json"),
         records.to_string().as_bytes(),
     )
     .unwrap();
@@ -551,12 +551,12 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
     conn.execute_batch("CREATE TABLE dot_event_subscriptions(id TEXT, owner TEXT, url TEXT, active INTEGER, expires REAL);
         CREATE TABLE dot_event_outbox(subscription_id TEXT, message_id TEXT, state TEXT);
         CREATE TABLE dot_subscription_diagnostic(owner TEXT, reason TEXT, outcome TEXT, observed_at REAL);
-        INSERT INTO dot_subscription_diagnostic VALUES ('generation/pigeonmq-cloud-dot','unsupported_subscription','rejected',1);").unwrap();
+        INSERT INTO dot_subscription_diagnostic VALUES ('generation/999k-cloud-dot','unsupported_subscription','rejected',1);").unwrap();
     // A rejection for another generation must not affect the current Dot mailbox.
     let (_, state) = doctor(&home, &[]);
     assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "pending_setup");
     conn.execute(
-        "INSERT INTO dot_subscription_diagnostic VALUES ('pigeonmq-cloud-dot','unsupported_subscription','rejected',2)",
+        "INSERT INTO dot_subscription_diagnostic VALUES ('999k-cloud-dot','unsupported_subscription','rejected',2)",
         [],
     ).unwrap();
     let (_, state) = doctor(&home, &[]);

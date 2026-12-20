@@ -1,4 +1,4 @@
-use radio999k::{
+use p_999k::{
     Delivery, mcp_request,
     private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file},
     receiver_api::{Action, Request},
@@ -37,7 +37,7 @@ pub(crate) struct Options {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Binding {
+pub(crate) struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mailbox: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,7 +74,7 @@ impl Binding {
             return Err("invalid_a2a_binding");
         }
         let mailbox = binding.mailbox();
-        if !radio999k::grok_wake::valid_id(mailbox)
+        if !p_999k::grok_wake::valid_id(mailbox)
             || !mailbox
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -712,7 +712,7 @@ pub(crate) fn run(options: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use radio999k::{Envelope, Queue, private_file::replace_private, receiver_api};
+    use p_999k::{Envelope, Queue, private_file::replace_private, receiver_api};
 
     fn private_home() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;

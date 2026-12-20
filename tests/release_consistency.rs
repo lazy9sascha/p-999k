@@ -447,7 +447,7 @@ fn hygiene_scanner_flags_local_paths_stale_rc_links_and_tokens() {
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(
         root.join("docs/notes.md"),
-        "bad /Users/alice/secret\nbad /home/bob/key\nok /home/pigeonmq-cloud-registration.json\n\
+        "bad /Users/alice/secret\nbad /home/bob/key\nok /home/999k-cloud-registration.json\n\
          bad https://github.com/o/r/releases/tag/0.2.1-rc.3\n",
     )
     .unwrap();

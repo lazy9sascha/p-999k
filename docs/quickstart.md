@@ -5,7 +5,7 @@
 | Setup | Start here |
 | --- | --- |
 | Orca plugin | [Set up Orca](orca.md) |
-| Paseo plugin | [Configure Paseo](../plugins/paseo-p-999k/OVERVIEW.md) |
+| Paseo plugin | [Connect a mailbox and check a reply](#paseo) |
 | Standalone CLI | [Continue below](#1-install) |
 
 <a id="connect-orca-to-your-existing-peers"></a>
@@ -51,21 +51,21 @@ cargo build --locked --release --bin 999k --bin 999k-dot-resolve &&
 mkdir -p "$(dirname "$source_bin")" &&
 mkdir -m 700 "$source_bin" &&
 install -m 700 target/release/999k target/release/999k-dot-resolve "$source_bin/" &&
-export RADIO999K_BIN="$source_bin/999k"
+export P999K_BIN="$source_bin/999k"
 ```
 
 After either install, run the local check:
 
 ```sh
-export RADIO999K_BIN="${RADIO999K_BIN:-$HOME/.local/bin/999k}"
-export PATH="$(dirname "$RADIO999K_BIN"):$PATH"
-"$RADIO999K_BIN" --version
-"$RADIO999K_BIN" demo
+export P999K_BIN="${P999K_BIN:-$HOME/.local/bin/999k}"
+export PATH="$(dirname "$P999K_BIN"):$PATH"
+"$P999K_BIN" --version
+"$P999K_BIN" demo
 ```
 
 `999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
 
-If you used another install directory, set `RADIO999K_BIN` to the absolute path of its `999k`.
+If you used another install directory, set `P999K_BIN` to the absolute path of its `999k`.
 Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
@@ -80,7 +80,7 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
-For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$RADIO999K_BIN" --version` and `"$RADIO999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
+For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 
 ## Local MCP on macOS
 
@@ -100,9 +100,9 @@ For an existing managed home, run the candidate from the installed service’s e
 ```sh
 export CLOUD_HOME="$HOME/.999k-stdio"
 if [ ! -e "$CLOUD_HOME" ] && [ ! -L "$CLOUD_HOME" ]; then
-	"$RADIO999K_BIN" init --home "$CLOUD_HOME" &&
-	"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" &&
-	"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" --apply --stdio-socket
+	"$P999K_BIN" init --home "$CLOUD_HOME" &&
+	"$P999K_BIN" init instinct --home "$CLOUD_HOME" &&
+	"$P999K_BIN" init instinct --home "$CLOUD_HOME" --apply --stdio-socket
 else
 	printf '%s\n' "Choose a new 999K home." >&2
 fi
@@ -141,8 +141,14 @@ Registry installs follow the version approved by Paseo. The `--ref` option
 applies only to direct Git installs. Upgrade the [999K CLI](#upgrade-an-existing-installation)
 separately.
 
-Run the Paseo daemon on the hub machine under the hub account. Use the [Paseo plugin](../plugins/paseo-p-999k/OVERVIEW.md) to attach the mailbox through Paseo settings. For manual setup with an agent
-that supports stdio, include this entry in its `mcpServers` settings.
+Run the Paseo daemon on the hub machine under the hub account. Enable the
+[Paseo plugin](../plugins/paseo-p-999k/OVERVIEW.md) and open an agent session.
+The plugin adds the configured mailbox when the session opens. An existing
+`p-999k` entry takes precedence. If the connection is missing, check that
+entry, the paths and the peer filter before opening a new session.
+
+For manual setup with an agent that supports stdio, include this entry in
+its `mcpServers` settings.
 
 ```json
 {
@@ -153,6 +159,44 @@ that supports stdio, include this entry in its `mcpServers` settings.
 	}
 }
 ```
+
+#### Check a reply in Paseo
+
+Under the [delivery contract](architecture.md#message-delivery-contract),
+the Paseo agent checks for the answer and shows it in the session.
+The plugin does not wake a closed session.
+
+Check the **sending mailbox** before you send. The steps below cover
+`codex-cloud`, `muse`, `grok-bot`, `cue` and `instinct` when the mailbox
+permits send and wait. The optional peer filter selects the recipient. It
+grants no new permissions.
+
+1. Call `p-999k_send` once with the recipient, body and a stable
+   `idempotency_key`. Keep the original message ID from the receipt.
+2. Call `p-999k_wait` with `in_reply_to` set to that ID. Set `timeout_ms`
+   to 0 for one check or up to 10000 for a bounded wait.
+3. Show only the answer from the expected peer linked to that question.
+   If the wait returns empty, keep the question pending. Check again with
+   the same ID, including after you reopen a session with the same mailbox.
+   If the tool returns an error, keep the receipt and report the error.
+   Do not send another copy.
+
+The answer's `body`, `sender` and `in_reply_to` are under `message` for
+`muse` and `grok-bot`. They are under `message.envelope` for `codex-cloud`,
+`cue` and `instinct`.
+
+For `muse` and `grok-bot`, update and restart both the hub and the client.
+An older hub rejects `in_reply_to`, and an older client with a peer filter
+shows these answers as pending.
+
+A wait with `in_reply_to` reads the queue from your question onward, 100
+messages at a time. When the queue is deep, a zero-time check returns
+`observation_budget_exhausted` if the first 100 newer messages hold no
+answer and more remain. Set a positive `timeout_ms` and check again.
+
+The shared client can also list `p-999k_ask` for some mailbox and peer
+pairs. It requires an incoming Orca question. Do not use it or the
+`orca_question` wait instructions for a Paseo request.
 
 ### Claude Code
 
@@ -191,8 +235,11 @@ args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-fi
 
 ### Check mailbox access
 
-Ask your client to read a synthetic message from an authorized peer with
-`p-999k_read`. Closing the client leaves the hub running.
+If the client lists `p-999k_read`, ask it to read a synthetic message
+from an authorized peer. A peer filter hides that tool. Check the
+[sender requirements](#check-a-reply-in-paseo) before testing a filtered
+client with a synthetic question.
+Closing the client leaves the hub running.
 
 ## 2. Try a local exchange
 
@@ -203,7 +250,7 @@ Use the smoke script from the tag you installed.
 version=0.3.18
 curl -q --proto '=https' -fLsS -o 999k-smoke.sh \
 	"https://raw.githubusercontent.com/lazy9sascha/p-999k/v$version/scripts/smoke-release.sh" &&
-sh ./999k-smoke.sh --installed "$(dirname "$RADIO999K_BIN")" "$version"
+sh ./999k-smoke.sh --installed "$(dirname "$P999K_BIN")" "$version"
 ```
 
 In a checkout, use [`scripts/smoke-release.sh`](../scripts/smoke-release.sh) instead of downloading it.
@@ -226,10 +273,10 @@ Use a new path. The commands stop if the folder already exists.
 export CLOUD_HOME="$HOME/.999k-instinct"
 mkdir -m 700 "$CLOUD_HOME" &&
 (umask 077; printf '%s\n' '{"instinct":{"mailbox":"instinct","revoked":false}}' \
-	> "$CLOUD_HOME/pigeonmq-cloud-registration.json") &&
-"$RADIO999K_BIN" init --home "$CLOUD_HOME" &&
-"$RADIO999K_BIN" init instinct --home "$CLOUD_HOME" --operational &&
-"$RADIO999K_BIN" run --home "$CLOUD_HOME" --local-only
+	> "$CLOUD_HOME/999k-cloud-registration.json") &&
+"$P999K_BIN" init --home "$CLOUD_HOME" &&
+"$P999K_BIN" init instinct --home "$CLOUD_HOME" --operational &&
+"$P999K_BIN" run --home "$CLOUD_HOME" --local-only
 ```
 
 The running hub serves `http://127.0.0.1:54843/instinct/mcp`.
@@ -254,7 +301,7 @@ The service that handles public TLS can read the Bearer token and message bodies
 For **Muse**, prepare the queue, registration, policy, and Keychain token:
 
 ```sh
-"$RADIO999K_BIN" setup-muse --home "$CLOUD_HOME" --peer my-peer
+"$P999K_BIN" setup-muse --home "$CLOUD_HOME" --peer my-peer
 ```
 
 `--peer` is the mailbox allowed to message Muse. Repeat setup to check what is missing without replacing existing policies.
@@ -267,12 +314,12 @@ Before you start, read the [tunnl.gg limits and requirements](tunnels.md#use-tun
 The runner uses `stable@`. Register the SSH key you plan to use.
 
 ```sh
-ssh-keygen -t ed25519 -N '' -f "$CLOUD_HOME/pigeonmq-cloud-tunnel-ed25519"
+ssh-keygen -t ed25519 -N '' -f "$CLOUD_HOME/999k-cloud-tunnel-ed25519"
 ```
 
 Use a key dedicated to this hub. Register its public key with your
 tunnl.gg account. Save the server’s verified host key in
-`$CLOUD_HOME/pigeonmq-cloud-tunnel-known_hosts` with mode `0600`.
+`$CLOUD_HOME/999k-cloud-tunnel-known_hosts` with mode `0600`.
 Compare the fingerprint with the provider’s documentation before connecting.
 [tunnl.gg SSH setup](https://tunnl.gg/docs#verify-the-host-key)
 
@@ -281,30 +328,30 @@ Compare the fingerprint with the provider’s documentation before connecting.
 For a reverse tunnel on your own domain:
 
 ```sh
-RADIO999K_TUNNEL=external RADIO999K_PUBLIC_URL=https://radio.example.com \
-	"$RADIO999K_BIN" run --home "$CLOUD_HOME"
+P999K_TUNNEL=external P999K_PUBLIC_URL=https://radio.example.com \
+	"$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For tunnl.gg testing:
 
 ```sh
-RADIO999K_TUNNEL=tunnl "$RADIO999K_BIN" run --home "$CLOUD_HOME"
+P999K_TUNNEL=tunnl "$P999K_BIN" run --home "$CLOUD_HOME"
 ```
 
 For loopback testing only:
 
 ```sh
-"$RADIO999K_BIN" run --home "$CLOUD_HOME" --local-only
+"$P999K_BIN" run --home "$CLOUD_HOME" --local-only
 ```
 
-In another terminal, set the same `CLOUD_HOME` and `RADIO999K_BIN`. Check the local hub:
+In another terminal, set the same `CLOUD_HOME` and `P999K_BIN`. Check the local hub:
 
 ```sh
-"$RADIO999K_BIN" health --home "$CLOUD_HOME"
+"$P999K_BIN" health --home "$CLOUD_HOME"
 ```
 
 `"local_ready":true` means the loopback hub answered. It does not check the tunnel or agent.
-For tunnl.gg, check for `"state":"connected"` and `public_origin` in `$CLOUD_HOME/pigeonmq-cloud-state.json`.
+For tunnl.gg, check for `"state":"connected"` and `public_origin` in `$CLOUD_HOME/999k-cloud-state.json`.
 Your agent's endpoint is that origin plus its route, for example `https://<name>.tunnl.gg/muse/mcp`.
 
 Only one `run` can own a folder. Use `--port` to change the loopback port (default 54843).
@@ -325,7 +372,7 @@ For example, add this entry to [Claude Code's `.mcp.json`](https://code.claude.c
       "type": "http",
       "url": "http://127.0.0.1:54843/instinct/mcp",
       "headers": {
-        "Authorization": "Bearer ${RADIO999K_TOKEN}"
+        "Authorization": "Bearer ${P999K_TOKEN}"
       }
     }
   }
@@ -333,11 +380,11 @@ For example, add this entry to [Claude Code's `.mcp.json`](https://code.claude.c
 ```
 
 For a different profile or a remote client, replace the URL with the exact route.
-Supply `RADIO999K_TOKEN` from your credential store or the protected token file in that client's environment.
+Supply `P999K_TOKEN` from your credential store or the protected token file in that client's environment.
 For a local Claude Code session, with shell tracing off, you can start it as follows:
 
 ```sh
-RADIO999K_TOKEN="$(cat /absolute/path/to/protected-token-file)" claude
+P999K_TOKEN="$(cat /absolute/path/to/protected-token-file)" claude
 ```
 
 Do not paste the token into chat, source, config, or a command line.
@@ -352,13 +399,13 @@ For tunnl.gg, copy a connector prompt after the runner reports `connected`.
 For your own HTTPS origin, [configure the connector manually](tunnels.md#use-your-own-https-origin).
 
 ```sh
-"$RADIO999K_BIN" handoff --home "$CLOUD_HOME" --app muse        # or grok-bot
+"$P999K_BIN" handoff --home "$CLOUD_HOME" --app muse        # or grok-bot
 ```
 
 Paste it into the app's chat if it accepts setup by prompt. Then copy the token **separately** and paste it only into the app's secure credential field:
 
 ```sh
-"$RADIO999K_BIN" handoff --home "$CLOUD_HOME" --app muse --copy-token
+"$P999K_BIN" handoff --home "$CLOUD_HOME" --app muse --copy-token
 ```
 
 Copy something else afterwards to clear the clipboard. If the app has no secure field for a Bearer token, stop: that app can't use this connection yet.
@@ -374,7 +421,7 @@ Grok Bot can't keep a connection open, so the hub can wake it with a webhook (mo
 3. Restart the hub under the same macOS user. Check `$CLOUD_HOME/grok-wake-status.json`. If Keychain access fails, the wake stops and the hub stays online.
 
 ```sh
-"$RADIO999K_BIN" setup-grok-wake --home "$CLOUD_HOME"
+"$P999K_BIN" setup-grok-wake --home "$CLOUD_HOME"
 ```
 
 If both private credential files already exist, add `--from-private-files HOST`. Specify the HTTPS host that you checked. The command does not print the credentials or change the original files. Add `--stage-only` to store the item without selecting it for the notifier.

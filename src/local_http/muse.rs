@@ -8,14 +8,15 @@ use super::{
 use super::{MAX_MUSE_ENVELOPE, route_body_limit, transport};
 use crate::{auth, mcp_sdk};
 #[cfg(test)]
-use radio999k::Envelope;
-use radio999k::muse_mailbox::{self, MailboxError, MuseScope};
-use radio999k::{Error, Queue, inbox_page};
-use radio999k::{
+use p_999k::Envelope;
+use p_999k::mailbox_catalog as catalog;
+use p_999k::muse_mailbox::{self, MailboxError, MuseScope};
+use p_999k::{Error, Queue, inbox_page};
+use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
         accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
-        registered_send,
+        registered_send, registered_wait,
     },
 };
 use rmcp::{
@@ -229,7 +230,9 @@ fn call_muse_tool(
         "p-999k_recipients" => {
             registered_mailbox_fields(arguments, &[], &[])?;
             let scope = state.scope(authorization, auth::MuseOperation::Send, active, deadline)?;
-            json!({"recipients":scope.allowed_senders,"connection_status":"unknown"})
+            let mut recipients = scope.allowed_senders;
+            recipients.retain(|peer| catalog::accepts_requests(peer));
+            json!({"recipients":recipients,"connection_status":"unknown"})
         }
         "p-999k_confirm_terminal" => {
             let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
@@ -268,7 +271,7 @@ fn call_muse_tool(
             })?;
             json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
         }
-        radio999k::mailbox_tools::READ_THREAD => radio999k::conversation::read_thread_tool(
+        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
             &state.db,
             "muse",
             muse_mailbox::MAX_REQUEST_BYTES as i64,
@@ -292,11 +295,7 @@ fn call_muse_tool(
             serde_json::to_value(observed).map_err(|_| (500, "serialization_failed"))?
         }
         "p-999k_wait" => {
-            let args = registered_mailbox_fields(arguments, &["timeout_ms"], &[])?;
-            let timeout = args["timeout_ms"]
-                .as_u64()
-                .filter(|value| *value <= 10000)
-                .ok_or((400, "invalid_timeout"))?;
+            let (timeout, original) = registered_wait(arguments)?;
             state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
             if state
                 .waiting
@@ -311,16 +310,22 @@ fn call_muse_tool(
             // clients, persisted, returned as a cursor, or treated as ACK.
             // Requests take priority so a repeated terminal answer cannot
             // hide a pending request. Terminal observation still does not ACK.
+            // A wait for one original reads only terminal pages.
             let mut after_seq = 0;
-            let mut terminal = false;
+            let mut terminal = original.is_some();
             loop {
                 let scope =
                     state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
                 if timeout != 0 && Instant::now() >= until {
                     break json!({"state":"timeout","message":null});
                 }
-                let page = muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal)
-                    .map_err(muse_fault)?;
+                let page = match original {
+                    Some(original) => {
+                        muse_mailbox::scan_replies_page(&state.db, &scope, after_seq, original)
+                    }
+                    None => muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal),
+                }
+                .map_err(muse_fault)?;
                 let current =
                     state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
                 if timeout != 0 && Instant::now() >= until {
@@ -351,7 +356,7 @@ fn call_muse_tool(
                     break json!({"state":"timeout","message":null});
                 }
                 after_seq = 0;
-                terminal = false;
+                terminal = original.is_some();
                 thread::sleep((until - now).min(Duration::from_millis(100)));
             }
         }
@@ -395,6 +400,9 @@ pub(super) fn send_registered(
 ) -> Result<Value, Fault> {
     let (envelope, parent) = registered_send(mailbox, arguments)?;
     let recipient = envelope.recipient.clone();
+    if !catalog::accepts_requests(&recipient) {
+        return Err((403, "forbidden"));
+    }
     let peers = parent.map(|_| read_peers()).transpose()?;
     let mut fault = None;
     // The queue calls this before locking, after locking and before committing.
@@ -410,7 +418,7 @@ pub(super) fn send_registered(
         (Some(parent), Some(peers)) => queue.continue_checked(
             envelope,
             parent,
-            radio999k::conversation::ThreadScope {
+            p_999k::conversation::ThreadScope {
                 mailbox,
                 peers,
                 request_bytes,

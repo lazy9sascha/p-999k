@@ -1,6 +1,6 @@
 // Source: 999K e399161, src/codex_events_tests.rs (MIT), Cloud cases only.
 use super::*;
-use radio999k::{
+use p_999k::{
     Envelope, Queue, events::delivery::EventDelivery, events::subscriptions::SubscriptionStore,
 };
 use rusqlite::{Connection, params};
@@ -28,7 +28,7 @@ fn echo(_: &EventsPolicy, request: SignedCallback<'_>) -> Result<CallbackRespons
     let body: Value = serde_json::from_slice(request.body).unwrap();
     assert_eq!(body["type"], "verification");
     assert!(
-        radio999k::events::callback_transport::signed_headers(&request)
+        p_999k::events::callback_transport::signed_headers(&request)
             .unwrap()
             .contains_key("webhook-signature")
     );
@@ -47,9 +47,7 @@ impl Fixture {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let profile = Profile {
             hosted: None,
-            identity: crate::codex_mcp::Identity::BuiltIn(
-                radio999k::mailbox_catalog::codex().mailbox,
-            ),
+            identity: crate::codex_mcp::Identity::BuiltIn(p_999k::mailbox_catalog::codex().mailbox),
             db: dir.path().join("queue.db"),
             policy: dir.path().join("codex-policy.json"),
             registration: dir.path().join("registration.json"),
@@ -535,7 +533,7 @@ fn codex_retry_identity_survives_restart_and_old_grant_cannot_finish_new_one() {
     .unwrap();
     assert_eq!(
         restarted.finish(&retry, 410).unwrap(),
-        radio999k::events::delivery::DeliveryOutcome::Superseded
+        p_999k::events::delivery::DeliveryOutcome::Superseded
     );
     assert_eq!(
         f.conn()
@@ -674,11 +672,11 @@ fn inline_discovery_then_exact_read_preserves_queue_state() {
 
 #[test]
 fn callback_diagnostics_follow_persisted_failure_transitions() {
-    use radio999k::events::delivery::DeliveryOutcome;
+    use p_999k::events::delivery::DeliveryOutcome;
 
     // A parallel test can register a tracing callsite before this thread sees it,
     // caching no interest despite the thread-local subscriber below.
-    const CHILD: &str = "PIGEONMQ_TEST_CODEX_CALLBACK_DIAGNOSTICS";
+    const CHILD: &str = "P999K_TEST_CODEX_CALLBACK_DIAGNOSTICS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

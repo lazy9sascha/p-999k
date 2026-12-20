@@ -25,7 +25,8 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
       TARGET: ${{ matrix.target }}
-      RADIO999K_RELEASE_REGISTRATION_URL: ${{ vars.RADIO999K_RELEASE_REGISTRATION_URL }}
+      # The repository variable can still have its earlier name.
+      P999K_RELEASE_REGISTRATION_URL: ${{ vars.P999K_RELEASE_REGISTRATION_URL || vars.RADIO999K_RELEASE_REGISTRATION_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

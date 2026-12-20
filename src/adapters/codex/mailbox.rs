@@ -5,7 +5,7 @@ use crate::{
     local_http::terminal_confirmation_fault,
     runtime_profiles::LocalIdentity,
 };
-use radio999k::{
+use p_999k::{
     Envelope, Error, Message, Queue,
     conversation::{self, ThreadScope},
     inbox_page, mailbox_catalog as catalog,
@@ -104,7 +104,7 @@ impl Profile {
     }
     fn check_generation(&self) -> Result<(), Fault> {
         if let Identity::Local(local) = &self.identity {
-            let storage = radio999k::mailbox_generation::active_storage(&self.db, self.mailbox())
+            let storage = p_999k::mailbox_generation::active_storage(&self.db, self.mailbox())
                 .map_err(|_| (503, "mailbox_generation_unavailable"))?;
             if storage.as_deref() != Some(local.generation()) {
                 return Err((403, "mailbox_generation_retired"));
@@ -123,6 +123,9 @@ impl Profile {
     fn send_authority(&self, headers: &[Vec<u8>], recipient: &str) -> Result<(), Fault> {
         let p = self.owner(headers)?;
         p.operation(Operation::Send)?;
+        if !catalog::accepts_requests(recipient) {
+            return Err((403, "forbidden"));
+        }
         registration::validate_registration(&self.registration, self.mailbox(), recipient)
     }
     fn read_peers(&self, headers: &[Vec<u8>]) -> Result<Vec<String>, Fault> {
@@ -157,6 +160,22 @@ impl Profile {
             validate_terminal(message, &parent, self.mailbox())?;
         }
         self.registered_sender(&message.envelope.sender)
+    }
+    /// The CLI and Orca relay accounts wait only for the answer committed with the
+    /// original's ACK. A linked row alone does not complete their request.
+    fn committed_answer(&self, queue: &Queue, reply: &Message) -> Result<bool, Fault> {
+        if !matches!(self.mailbox(), "project-cli" | "orca-relay") {
+            return Ok(true);
+        }
+        let Some(parent_id) = &reply.envelope.in_reply_to else {
+            return Ok(false);
+        };
+        let sender = &reply.envelope.sender;
+        let parent = queue.observe_ordinary(parent_id, sender).map_err(mapped)?;
+        let stored = queue
+            .acknowledged_reply_id(parent_id, sender)
+            .map_err(mapped)?;
+        Ok(parent.conversation_id == reply.conversation_id && stored.as_ref() == Some(&reply.id))
     }
     #[cfg(test)]
     fn call(&self, headers: &[Vec<u8>], name: &str, args: Value) -> Result<Value, Fault> {
@@ -229,7 +248,11 @@ impl Profile {
                     &self.registration,
                     self.mailbox(),
                     // A comma is the MCP send tool's subset separator, not a literal target.
-                    |recipient| send_recipient(recipient) && !recipient.contains(','),
+                    |recipient| {
+                        send_recipient(recipient)
+                            && !recipient.contains(',')
+                            && catalog::accepts_requests(recipient)
+                    },
                 )?;
                 Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
             }
@@ -266,6 +289,11 @@ impl Profile {
                                 Ok(()) => {}
                                 Err((403 | 404, _)) => continue,
                                 Err(fault) => return Err(fault),
+                            }
+                            if b.in_reply_to.is_some()
+                                && !self.committed_answer(&queue, &message)?
+                            {
+                                continue;
                             }
                             check_open()?;
                             self.mailbox_authority(headers, Operation::Wait)?;
@@ -471,9 +499,7 @@ impl Profile {
     #[cfg(test)]
     pub fn dispatch(&self, headers: &[Vec<u8>], body: &[u8]) -> Result<Option<Value>, Fault> {
         let context =
-            radio999k::mcp_request::Context::new(Instant::now() + Duration::from_secs(15), &|| {
-                false
-            });
+            p_999k::mcp_request::Context::new(Instant::now() + Duration::from_secs(15), &|| false);
         self.dispatch_with_events(headers, body, None, &context)
     }
     pub(super) fn dispatch_streamable_http(
@@ -483,7 +509,7 @@ impl Profile {
         authorization: &[Vec<u8>],
         body: &[u8],
         events: Option<&crate::codex_events::Runtime>,
-        (max_body, context): (usize, &radio999k::mcp_request::Context<'_>),
+        (max_body, context): (usize, &p_999k::mcp_request::Context<'_>),
     ) -> Result<http::Response<Vec<u8>>, Fault> {
         self.owner(authorization)?;
         let check_open = || {
@@ -500,8 +526,7 @@ impl Profile {
             self.definition()?.server_name
         };
         // Keep the duplicate-key policy. Forward the original body without rewriting it.
-        let value =
-            radio999k::mcp_request::strict_json(body).map_err(|_| (400, "invalid_fields"))?;
+        let value = p_999k::mcp_request::strict_json(body).map_err(|_| (400, "invalid_fields"))?;
         if !value.as_object().is_some_and(|object| {
             object
                 .keys()
@@ -567,7 +592,7 @@ impl Profile {
         authorization: &[Vec<u8>],
         body: &[u8],
         events: Option<&crate::codex_events::Runtime>,
-        context: &radio999k::mcp_request::Context<'_>,
+        context: &p_999k::mcp_request::Context<'_>,
     ) -> Result<Option<Value>, Fault> {
         const HOST: &str = "127.0.0.1:1234";
         let mut headers = vec![
@@ -666,7 +691,7 @@ fn validate_terminal(reply: &Message, parent: &Message, mailbox: &str) -> Result
     Ok(())
 }
 fn tools() -> Value {
-    radio999k::mailbox_tools::with_thread_tools(json!([
+    p_999k::mailbox_tools::with_thread_tools(json!([
         inbox_tool(),
         {"name":"p-999k_recipients","description":"List current registered recipients this authenticated sender may send to. Connection status is unknown, not offline. Read-only: no enqueue, claim or ACK. Send revalidates authority.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
         {"name":"p-999k_confirm_terminal","description":"Confirm that this exact terminal answer body reached the authenticated mailbox consumer. Call only after receiving the answer. ACKs only that terminal, never an ordinary request or model processing; creates no reply. Identical retries are safe.","inputSchema":{"type":"object","properties":{"message_id":{"type":"string","maxLength":128}},"required":["message_id"],"additionalProperties":false}},
@@ -1342,6 +1367,80 @@ mod tests {
         let newer = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
         assert_eq!(wait(json!({"timeout_ms":0}))["message"]["id"], newer);
         assert_eq!(count(&p).2, 1);
+    }
+
+    #[test]
+    fn client_accounts_wait_only_for_the_committed_answer() {
+        for account in ["project-cli", "orca-relay"] {
+            let (_d, mut p) = fixture();
+            p.identity = Identity::BuiltIn(catalog::by_mailbox(account).unwrap().mailbox);
+            put(
+                &p.policy,
+                json!({"principals":[{"id":account,"token_sha256":Sha256::digest(TOKEN).iter().map(|b|format!("{b:02x}")).collect::<String>(),"operations":["read","wait","reply","send"],"send_to":["dot"],"mailboxes":[account],"revoked":false}]}),
+            );
+            put(
+                &p.registration,
+                json!({account:{"mailbox":account,"revoked":false},"dot":{"mailbox":"dot","revoked":false}}),
+            );
+            let mut q = Queue::open_existing(&p.db).unwrap();
+            let parent = q.send(envelope(account, "dot")).unwrap().message;
+            let mut answer = envelope("dot", account);
+            answer.in_reply_to = Some(parent.id.clone());
+            answer.correlation_id = Some(parent.id.clone());
+            answer.idempotency_key = Some(format!("gw-reply-{}", parent.id));
+            let linked = q.send(answer.clone()).unwrap().message;
+            let wait = || {
+                p.call(
+                    &headers(),
+                    "p-999k_wait",
+                    json!({"timeout_ms":0,"in_reply_to":parent.id}),
+                )
+                .unwrap()["message"]["id"]
+                    .clone()
+            };
+            assert_eq!(wait(), Value::Null, "{account}: uncommitted linked row");
+
+            let committed = q
+                .reply_unclaimed_checked("dot", &parent.id, answer.clone(), || Ok(()))
+                .unwrap();
+            assert_eq!(committed.id, linked.id);
+            assert_eq!(wait(), json!(committed.id), "{account}");
+
+            let db = rusqlite::Connection::open(&p.db).unwrap();
+            let thread = |id: &str, conversation: &str| {
+                db.execute(
+                    "UPDATE messages SET conversation_id=?1 WHERE id=?2",
+                    [conversation, id],
+                )
+                .unwrap();
+            };
+            thread(&committed.id, &committed.id);
+            assert_eq!(wait(), Value::Null, "{account}: other conversation");
+            thread(&committed.id, &parent.conversation_id);
+            db.execute(
+                "UPDATE messages SET acknowledged_at_ms=NULL WHERE id=?",
+                [&parent.id],
+            )
+            .unwrap();
+            assert_eq!(wait(), Value::Null, "{account}: original not acknowledged");
+            db.execute(
+                "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
+                [&parent.id],
+            )
+            .unwrap();
+
+            // Once the stored answer is confirmed, a later linked row must not replace it.
+            p.call(
+                &headers(),
+                "p-999k_confirm_terminal",
+                json!({"message_id":committed.id}),
+            )
+            .unwrap();
+            answer.idempotency_key = None;
+            let extra = q.send(answer).unwrap().message.id;
+            thread(&extra, &parent.conversation_id);
+            assert_eq!(wait(), Value::Null, "{account}: not the stored answer");
+        }
     }
 
     #[test]

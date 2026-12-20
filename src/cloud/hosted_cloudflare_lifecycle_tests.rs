@@ -28,13 +28,25 @@ fn saved(resources: &CloudflareResources) -> SavedCloudflareInstallation<'_> {
 }
 
 fn tunnel_exact(method: &'static str, status: &str) -> Step {
-    let mut result = tunnel();
+    tunnel_exact_as(ResourceNames::Current, method, status)
+}
+
+fn tunnel_exact_as(names: ResourceNames, method: &'static str, status: &str) -> Step {
+    let mut result = tunnel_as(names);
     result["status"] = json!(status);
     Step::result(method, format!("{}/{ID}", tunnels_path()), result)
 }
 
 fn dns_exact(method: &'static str) -> Step {
-    Step::result(method, format!("{}/{DNS_ID}", dns_path()), dns(&marker()))
+    dns_exact_as(ResourceNames::Current, method)
+}
+
+fn dns_exact_as(names: ResourceNames, method: &'static str) -> Step {
+    Step::result(
+        method,
+        format!("{}/{DNS_ID}", dns_path()),
+        dns(&marker_as(names)),
+    )
 }
 
 fn connector_list(method: &'static str, result: serde_json::Value) -> Step {
@@ -113,8 +125,9 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
     let (home, operator) = crate::tests::fixture();
-    let now = 1_800_000_000;
     let day = 24 * 60 * 60;
+    // Saving resources checks the real clock, so the 30-day-old approvals must not be expired yet.
+    let now = crate::epoch_seconds().unwrap() + 31 * day;
     let proof = URL_SAFE_NO_PAD.encode([7; 32]);
     let issue = |at| {
         let id = operator
@@ -206,7 +219,7 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
     let raw_settings = crate::read_private(&settings_path).unwrap();
     let mut bad_settings: serde_json::Value = serde_json::from_slice(&raw_settings).unwrap();
     bad_settings["idle_reclaim_days"] = json!(14);
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&bad_settings).unwrap(),
     )
@@ -215,7 +228,7 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
 
     // Wrong / non-ready exempt installation fails closed before hitting Cloudflare.
     bad_settings["hosted_exempt_installation"] = json!(Uuid::new_v4());
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&bad_settings).unwrap(),
     )
@@ -227,12 +240,12 @@ async fn idle_reclaim_requires_ready_exempt_and_preserves_active_recent_and_reco
 
     let mut valid_settings = bad_settings;
     valid_settings["hosted_exempt_installation"] = json!(owner);
-    radio999k::private_file::replace_private(
+    p_999k::private_file::replace_private(
         &settings_path,
         &serde_json::to_vec(&valid_settings).unwrap(),
     )
     .unwrap();
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let open = || {
         let mut operator = crate::Operator::from_home(home.path()).unwrap();
@@ -465,4 +478,255 @@ async fn expiry_resumes_dns_cleanup_after_confirmed_tunnel_deletion() {
         ProviderLifecycleOutcome::Complete
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_and_idle_reclaim_work_for_both_name_forms() {
+    for names in ResourceNames::BOTH {
+        let resources = saved_resources();
+        let deleted = || {
+            let mut step = tunnel_exact_as(names, "GET", "down");
+            step.status = 404;
+            step
+        };
+        let dns_gone = || dns_exact_as(names, "GET").status(404);
+        // Revoke: read the tunnel, remove the record, then the tunnel.
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(names, "GET", "healthy"),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+            connector_list("GET", json!([])),
+            tunnel_exact_as(names, "DELETE", "healthy"),
+            deleted(),
+            // Idle reclaim of the same shape. The tunnel was down for 20 days.
+            dns_exact_as(names, "GET"),
+            {
+                let mut idle = tunnel_exact_as(names, "GET", "down");
+                idle.result["conns_inactive_at"] = json!("2027-01-01T00:00:00Z");
+                idle
+            },
+            tunnel_exact_as(names, "DELETE", "down"),
+            deleted(),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider.revoke(&saved(&resources)).await.unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "{names:?}"
+        );
+        let now = chrono::DateTime::parse_from_rfc3339("2027-01-21T00:00:00Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            provider
+                .expire_idle(&saved(&resources), now, 14 * 24 * 60 * 60)
+                .await
+                .unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "{names:?}"
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_refuses_a_similar_marker_or_name_without_any_delete() {
+    let other = Uuid::new_v4();
+    let resources = saved_resources();
+    let comments = [
+        format!("pigeonmq installation {other}"),
+        format!("p-999k installation {other}"),
+        format!("pigeonmq installation {INSTALLATION} "),
+        format!("pigeonmq installation {INSTALLATION}x"),
+        format!("P-999K installation {INSTALLATION}"),
+        format!("p-999k-installation {INSTALLATION}"),
+    ];
+    for comment in comments {
+        let mut record = dns_exact("GET");
+        record.result["comment"] = json!(comment);
+        let (provider, server) = fixture(vec![tunnel_exact("GET", "healthy"), record]).await;
+        assert!(
+            matches!(
+                provider.revoke(&saved(&resources)).await,
+                Err(ProvisionError::Conflict)
+            ),
+            "{comment:?}"
+        );
+        server.await.unwrap();
+    }
+    for name in [
+        format!("pigeonmq-{other}"),
+        format!("p-999k-{other}"),
+        format!("p-999k-{INSTALLATION}-2"),
+        format!("999k-{INSTALLATION}"),
+    ] {
+        let mut tunnel = tunnel_exact("GET", "healthy");
+        tunnel.result["name"] = json!(name);
+        let (provider, server) = fixture(vec![tunnel]).await;
+        assert!(
+            matches!(
+                provider.revoke(&saved(&resources)).await,
+                Err(ProvisionError::Conflict)
+            ),
+            "{name:?}"
+        );
+        server.await.unwrap();
+    }
+    // Another tenant or a record for another host is not ours either.
+    let mut tenant = tunnel_exact("GET", "healthy");
+    tenant.result["account_tag"] = json!("4".repeat(32));
+    let (provider, server) = fixture(vec![tenant]).await;
+    assert!(matches!(
+        provider.revoke(&saved(&resources)).await,
+        Err(ProvisionError::Conflict)
+    ));
+    server.await.unwrap();
+    let mut host = dns_exact("GET");
+    host.result["name"] = json!("other.example.test");
+    let (provider, server) = fixture(vec![tunnel_exact("GET", "healthy"), host]).await;
+    assert!(matches!(
+        provider.revoke(&saved(&resources)).await,
+        Err(ProvisionError::Conflict)
+    ));
+    server.await.unwrap();
+    let mut target = dns_exact("GET");
+    target.result["content"] = json!(format!("{}.cfargotunnel.com", Uuid::new_v4()));
+    let (provider, server) = fixture(vec![tunnel_exact("GET", "healthy"), target]).await;
+    assert!(matches!(
+        provider.revoke(&saved(&resources)).await,
+        Err(ProvisionError::Conflict)
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_mixed_exact_pair_is_refused_by_revoke_and_expiry_and_nothing_is_deleted() {
+    // Each side is an exact form of this installation, but not the same form. Provisioning
+    // refuses this pair, so the lifecycle must too. Only the reads are scripted: any DELETE
+    // would be an unexpected request and fail the fixture.
+    let resources = saved_resources();
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-21T00:00:00Z")
+        .unwrap()
+        .timestamp();
+    for (tunnel, record) in [
+        (ResourceNames::Current, ResourceNames::Legacy),
+        (ResourceNames::Legacy, ResourceNames::Current),
+    ] {
+        let idle_down = || {
+            let mut step = tunnel_exact_as(tunnel, "GET", "down");
+            step.result["conns_inactive_at"] = json!("2027-01-01T00:00:00Z");
+            step
+        };
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(tunnel, "GET", "healthy"),
+            dns_exact_as(record, "GET"),
+        ])
+        .await;
+        let outcome = provider.revoke(&saved(&resources)).await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "revoke {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![dns_exact_as(record, "GET"), idle_down()]).await;
+        let outcome = provider
+            .expire_idle(&saved(&resources), now, 14 * 24 * 60 * 60)
+            .await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "idle {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![
+            dns_exact_as(record, "GET"),
+            tunnel_exact_as(tunnel, "GET", "inactive"),
+        ])
+        .await;
+        let outcome = provider.expire_unopened(&saved(&resources)).await;
+        assert!(
+            matches!(outcome, Err(ProvisionError::Conflict)),
+            "unopened {tunnel:?}/{record:?}: {outcome:?}"
+        );
+        server.await.unwrap();
+
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(tunnel, "GET", "healthy"),
+            dns_exact_as(record, "GET"),
+        ])
+        .await;
+        assert!(matches!(
+            provider.inspect_owned(&saved(&resources)).await,
+            Err(ProvisionError::Conflict)
+        ));
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn one_remaining_resource_is_deleted_in_either_form() {
+    // An interrupted deletion leaves only one side. It has no partner to compare with.
+    let resources = saved_resources();
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-21T00:00:00Z")
+        .unwrap()
+        .timestamp();
+    for names in ResourceNames::BOTH {
+        let tunnel_gone = || {
+            let mut step = tunnel_exact_as(names, "GET", "down");
+            step.status = 404;
+            step
+        };
+        let dns_gone = || dns_exact_as(names, "GET").status(404);
+        // Revoke with only the tunnel left, then with only the record left.
+        let (provider, server) = fixture(vec![
+            tunnel_exact_as(names, "GET", "healthy"),
+            dns_gone(),
+            connector_list("GET", json!([])),
+            tunnel_exact_as(names, "DELETE", "healthy"),
+            tunnel_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider.revoke(&saved(&resources)).await.unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "tunnel only {names:?}"
+        );
+        server.await.unwrap();
+        let (provider, server) = fixture(vec![
+            tunnel_gone(),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider.revoke(&saved(&resources)).await.unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "record only {names:?}"
+        );
+        server.await.unwrap();
+        // Idle reclaim with only the record left.
+        let (provider, server) = fixture(vec![
+            dns_exact_as(names, "GET"),
+            tunnel_gone(),
+            dns_exact_as(names, "GET"),
+            dns_exact_as(names, "DELETE"),
+            dns_gone(),
+        ])
+        .await;
+        assert_eq!(
+            provider
+                .expire_idle(&saved(&resources), now, 14 * 24 * 60 * 60)
+                .await
+                .unwrap(),
+            ProviderLifecycleOutcome::Complete,
+            "idle, record only {names:?}"
+        );
+        server.await.unwrap();
+    }
 }

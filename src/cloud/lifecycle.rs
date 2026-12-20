@@ -1,6 +1,8 @@
 //! Staged registration of existing built-in profiles and explicit launchd activation.
 #[path = "lifecycle/jobs.rs"]
 mod jobs;
+#[cfg(any(target_os = "macos", test))]
+use crate::lifecycle_service::{HOSTED_LABEL, RELAY_LABEL};
 #[cfg(target_os = "macos")]
 use jobs::system_jobs_for;
 use jobs::{Jobs, hosted_job, managed_hub_job, schedule_jobs, system_jobs};
@@ -9,12 +11,12 @@ use {crate::lifecycle_service::LaunchControl, jobs::InstallPaths};
 
 use crate::{
     lifecycle_profile,
-    lifecycle_service::{HOSTED_LABEL, HUB_LABEL, RELAY_LABEL, SystemLaunchctl, verify_plist},
-    mailbox_startup::{Binding, Manifest, QUEUE, REGISTRATION, bindings, valid_route},
+    lifecycle_service::{SystemLaunchctl, verify_plist},
+    mailbox_startup::{Binding, Manifest, QUEUE, REGISTRATION, bindings, file, valid_route},
 };
-use radio999k::{
+use p_999k::{
     arrival_notify::{RelayConfig, RelayTarget, lock_state},
-    mailbox_catalog as catalog, mailbox_generation as generation, private_file,
+    mailbox_catalog as catalog, mailbox_generation as generation, old_names, private_file,
 };
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,13 +32,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const DIRECTORY: &str = ".pigeonmq-lifecycle";
+const DIRECTORY: &str = old_names::LIFECYCLE;
 const STATE: &str = "profiles.json";
 const RELAY_CONFIG: &str = "relay-profiles.json";
 const RELAY_STATE: &str = "relay-state.json";
 const HOSTED_CREDENTIAL: &str = "hosted-connector-sha256.json";
 const HOSTED_OWNER: &str = "hosted-unix-owner.json";
 const DEFAULT_PORT: u16 = 54843;
+/// Independent sender identities for direct `999k ask` and the Orca relay.
+const SENDERS: [&str; 2] = ["project-cli", "orca-relay"];
+const RELAY_SENDER: &str = SENDERS[1];
 
 fn error(reason: &'static str) -> io::Error {
     io::Error::other(reason)
@@ -46,7 +51,11 @@ pub(crate) fn supported(name: &str) -> bool {
     matches!(
         name,
         "dot" | "codex-cloud" | "muse" | "grok-bot" | "cue" | "instinct"
-    )
+    ) || SENDERS.contains(&name)
+}
+
+fn private_only(name: &str) -> bool {
+    catalog::http_by_id(name).is_some_and(|profile| profile.private_only)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -251,12 +260,12 @@ fn configured(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<Bi
         .filter(|_| supported(name))
         .ok_or_else(|| error("profile lifecycle is unavailable"))?;
     if let Some(path) = manifest {
-        let file = Manifest::load(path, home)?;
-        let entries = bindings(home, Some(&file));
+        let manifest = Manifest::load(path, home)?;
+        let entries = bindings(home, Some(&manifest));
         let registration = entries
             .iter()
             .find_map(|entry| entry.registration.clone())
-            .unwrap_or_else(|| home.join(REGISTRATION));
+            .unwrap_or_else(|| file(home, REGISTRATION));
         let mut selected = entries
             .into_iter()
             .find(|entry| entry.descriptor.id == name)
@@ -264,10 +273,10 @@ fn configured(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<Bi
         selected.registration = Some(registration);
         return Ok(selected);
     }
-    let policy = home.join(descriptor.policy_file);
+    let policy = file(home, descriptor.policy_file);
     open_private(&policy)?;
     let mut selected = Binding::bundled(descriptor, policy, home);
-    selected.registration = Some(home.join(REGISTRATION));
+    selected.registration = Some(file(home, REGISTRATION));
     Ok(selected)
 }
 
@@ -275,7 +284,7 @@ fn registration(binding: &Binding, home: &Path) -> PathBuf {
     binding
         .registration
         .clone()
-        .unwrap_or_else(|| home.join(REGISTRATION))
+        .unwrap_or_else(|| file(home, REGISTRATION))
 }
 
 pub(crate) fn validate_email(name: &str, value: &str) -> io::Result<()> {
@@ -311,7 +320,7 @@ fn validate_command(command: &Path) -> io::Result<()> {
 }
 
 fn registration_data(path: &Path) -> io::Result<Value> {
-    radio999k::registration::load_registrations(path)
+    p_999k::registration::load_registrations(path)
         .map_err(|_| error("invalid mailbox registration"))?;
     read_json(path)
 }
@@ -343,9 +352,9 @@ fn fresh_profile(name: &str) -> bool {
 fn init_home(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<PathBuf> {
     let home = private_dir(home)?;
     let fresh = fresh_profile(name) && manifest.is_none();
-    let queue = home.join(QUEUE);
+    let queue = file(&home, QUEUE);
     if fresh && (absent(&queue)? || queue.symlink_metadata()?.len() == 0) {
-        let path = home.join(REGISTRATION);
+        let path = file(&home, REGISTRATION);
         for entry in fs::read_dir(&home)? {
             let entry = entry?;
             if entry.path() != path && entry.path() != queue {
@@ -369,7 +378,7 @@ fn init_home(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<Pat
                 .sync_all()?;
         }
         open_private(&queue)?;
-        radio999k::Queue::open(&queue).map_err(io::Error::other)?;
+        p_999k::Queue::open(&queue).map_err(io::Error::other)?;
     }
     Ok(home)
 }
@@ -395,10 +404,10 @@ fn stage_fresh(
     state: &Registry,
     email: Option<&str>,
 ) -> io::Result<Profile> {
-    let queue = home.join(QUEUE);
+    let queue = file(home, QUEUE);
     let descriptor = catalog::http_by_id(name)
         .ok_or_else(|| error("prepare this connector's protected policy before init"))?;
-    if !absent(&home.join(descriptor.policy_file))?
+    if !absent(&file(home, descriptor.policy_file))?
         || registration_data(&state.registration)?.get(name).is_some()
         || !unused_mailbox(&queue, name)?
     {
@@ -406,7 +415,7 @@ fn stage_fresh(
             "existing profile files or queue rows need explicit review",
         ));
     }
-    let directory = home.join(DIRECTORY).join(format!("initial-{name}"));
+    let directory = file(home, DIRECTORY).join(format!("initial-{name}"));
     mkdir_private(&directory)?;
     let result = crate::reply_mailbox_setup::stage_local(&directory, name, &state.registration)?;
     let policy = result["policy"]
@@ -491,7 +500,7 @@ struct HostedOwner {
 }
 
 fn read_hosted_owner(home: &Path) -> io::Result<Option<HostedOwner>> {
-    let path = home.join(DIRECTORY).join(HOSTED_OWNER);
+    let path = file(home, DIRECTORY).join(HOSTED_OWNER);
     if absent(&path)? {
         Ok(None)
     } else {
@@ -513,12 +522,12 @@ pub(crate) fn hosted_connector_running(home: &Path) -> io::Result<Option<bool>> 
     };
     let job = hosted_job(&jobs, home)?;
     Ok(Some(
-        job.loaded && SystemLaunchctl::running_pid(HOSTED_LABEL, &job.path)?.is_some(),
+        job.loaded && SystemLaunchctl::running_pid(job.label, &job.path)?.is_some(),
     ))
 }
 
 fn optional_registry(home: &Path) -> io::Result<Option<Registry>> {
-    let path = home.join(DIRECTORY).join(STATE);
+    let path = file(home, DIRECTORY).join(STATE);
     if absent(&path)? {
         Ok(None)
     } else {
@@ -619,7 +628,7 @@ pub(crate) fn email_wake(home: &Path) -> io::Result<Value> {
 }
 
 pub(crate) fn hosted_cue_mode(home: &Path, installation: uuid::Uuid) -> io::Result<bool> {
-    let state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
+    let state: Registry = read_json(&file(home, DIRECTORY).join(STATE))?;
     match state.finite_cue_installation {
         None => Ok(false),
         Some(value) if value == installation.to_string() => Ok(true),
@@ -630,7 +639,7 @@ pub(crate) fn hosted_cue_mode(home: &Path, installation: uuid::Uuid) -> io::Resu
 }
 
 pub(crate) fn verify_finite_cue_pairing_bearer(home: &Path, bearer: &str) -> io::Result<bool> {
-    let state_path = home.join(DIRECTORY).join(STATE);
+    let state_path = file(home, DIRECTORY).join(STATE);
     if absent(&state_path)? {
         return Ok(false);
     }
@@ -651,7 +660,7 @@ pub(crate) fn verify_finite_cue_pairing_bearer(home: &Path, bearer: &str) -> io:
         return Err(unavailable());
     }
     let generation = crate::local_http::protect_pairing_generation(
-        &home.join(QUEUE),
+        &file(home, QUEUE),
         "cue",
         profile.storage("cue"),
     )?;
@@ -664,7 +673,7 @@ pub(crate) fn verify_finite_cue_pairing_bearer(home: &Path, bearer: &str) -> io:
         .authorize(&[format!("Bearer {bearer}").into_bytes()])
         .map_err(|_| unavailable())?;
     crate::auth::active_hosted_cue_policy(&profile.policy).map_err(|_| unavailable())?;
-    radio999k::registration::validate_registration(&state.registration, "cue", "cue")
+    p_999k::registration::validate_registration(&state.registration, "cue", "cue")
         .map_err(|_| unavailable())?;
     drop(generation);
     Ok(true)
@@ -684,7 +693,7 @@ pub(crate) fn hosted_cue_bearer_status(home: &Path) -> io::Result<Value> {
 
 pub(crate) fn hosted_cue_bearer(home: &Path, rotate: Option<(u64, &Path)>) -> io::Result<()> {
     let home = private_dir(home)?;
-    let dir = private_dir(&home.join(DIRECTORY))?;
+    let dir = private_dir(&file(&home, DIRECTORY))?;
     let _owner_guard = lock(&dir)?;
     let owner = read_hosted_owner(&home)?.ok_or_else(|| error("no managed hosted Unix owner"))?;
     let (installation, descriptor, _) = hosted_scope(&home, &owner)?;
@@ -717,7 +726,7 @@ pub(crate) fn hosted_cue_bearer(home: &Path, rotate: Option<(u64, &Path)>) -> io
                 "stop the owned managed hub before enabling finite hosted Cue Bearers",
             ));
         }
-        Some(crate::local_http::lock_hub_queue(&home.join(QUEUE))?)
+        Some(crate::local_http::lock_hub_queue(&file(&home, QUEUE))?)
     } else {
         None
     };
@@ -764,7 +773,7 @@ fn active_scope(
     state: &Registry,
     mut scope: crate::hosted_registration::OriginDescriptor,
 ) -> Option<crate::hosted_registration::OriginDescriptor> {
-    let active = active_routes(state);
+    let active = loopback_routes(state);
     scope.mcp_paths.retain(|route| active.contains(route));
     (scope.hub_port == state.port && !scope.mcp_paths.is_empty()).then_some(scope)
 }
@@ -783,13 +792,13 @@ fn stop_hosted(jobs: &Jobs<'_>, home: &Path, owner: &HostedOwner) -> io::Result<
     }
     let job = hosted_job(jobs, home)?;
     if job.loaded {
-        jobs.service.bootout(HOSTED_LABEL)?;
+        jobs.service.bootout(job.label)?;
     }
     if job.exists {
         fs::remove_file(job.path)?;
         File::open(jobs.directory)?.sync_all()?;
     }
-    let dir = home.join(DIRECTORY);
+    let dir = file(home, DIRECTORY);
     if !absent(&dir.join(HOSTED_CREDENTIAL))? {
         fs::remove_file(dir.join(HOSTED_CREDENTIAL))?;
     }
@@ -861,6 +870,16 @@ fn active_routes(state: &Registry) -> Vec<String> {
         .collect()
 }
 
+/// Routes that loopback probes and hosted ingress can reach.
+fn loopback_routes(state: &Registry) -> Vec<String> {
+    state
+        .profiles
+        .iter()
+        .filter(|(name, profile)| profile.phase == Phase::Active && !private_only(name))
+        .map(|(_, profile)| profile.source.route.clone())
+        .collect()
+}
+
 fn change(
     jobs: &Jobs<'_>,
     home: &Path,
@@ -869,8 +888,8 @@ fn change(
     name: &str,
     phase_changed: bool,
 ) -> io::Result<()> {
-    let dir = home.join(DIRECTORY);
-    let queue = home.join(QUEUE);
+    let dir = file(home, DIRECTORY);
+    let queue = file(home, QUEUE);
     let stdio_changed = next.local_stdio && !current.local_stdio;
     let email_added = !phase_changed
         && current.profiles[name].email_recipient.is_none()
@@ -937,7 +956,7 @@ fn change(
         stop_hosted(jobs, home, &owner)?;
     }
     if (phase_changed || stdio_changed) && hub.loaded {
-        jobs.service.bootout(HUB_LABEL)?;
+        jobs.service.bootout(hub.label)?;
     }
     let transition = (|| {
         if phase_changed {
@@ -960,11 +979,13 @@ fn change(
                     let binding = profile.binding(name, &next.registration)?;
                     if profile.provisioned && profile.generation.is_none() {
                         match name {
-                            "dot" => radio999k::dot_profile::check(&queue, &binding.policy, true)?,
-                            "muse" => radio999k::muse_mailbox::prepare(&queue)
-                                .map_err(io::Error::other)?,
-                            "grok-bot" => radio999k::grok_mailbox::prepare(&queue)
-                                .map_err(io::Error::other)?,
+                            "dot" => p_999k::dot_profile::check(&queue, &binding.policy, true)?,
+                            "muse" => {
+                                p_999k::muse_mailbox::prepare(&queue).map_err(io::Error::other)?
+                            }
+                            "grok-bot" => {
+                                p_999k::grok_mailbox::prepare(&queue).map_err(io::Error::other)?
+                            }
                             _ => {}
                         }
                     }
@@ -990,8 +1011,9 @@ fn change(
             if !hub.loaded || phase_changed || stdio_changed {
                 hub.start(jobs)?;
             }
+            let loopback: &[String] = if private_only(name) { &[] } else { routes };
             jobs.service
-                .hub_ready(&hub.path, next.port, routes, false)?;
+                .hub_ready(&hub.path, next.port, loopback, false)?;
             if next.local_stdio {
                 jobs.service.stdio_ready(&hub.path, home, routes)?;
             }
@@ -1005,8 +1027,8 @@ fn change(
             // The former generation remains retired and the relay map is still unchanged.
             // Stdio-only activation reuses this rollback so an unloaded prior hub is
             // not started and a loaded prior hub is restored.
-            if jobs.service.loaded(HUB_LABEL, &hub.path)? {
-                jobs.service.bootout(HUB_LABEL)?;
+            if jobs.service.loaded(hub.label, &hub.path)? {
+                jobs.service.bootout(hub.label)?;
             }
             write_json(&dir.join(STATE), current)?;
             if let Some(registration_before) = registration_before.as_ref()
@@ -1018,7 +1040,7 @@ fn change(
             if hub.loaded && !restored_routes.is_empty() {
                 hub.start(jobs)?;
                 jobs.service
-                    .hub_ready(&hub.path, current.port, &restored_routes, true)?;
+                    .hub_ready(&hub.path, current.port, &loopback_routes(current), true)?;
             } else if !hub.exists && verify_plist(jobs.directory, hub.label, &hub.args)?.is_some() {
                 fs::remove_file(&hub.path)?;
                 File::open(jobs.directory)?.sync_all()?;
@@ -1039,7 +1061,7 @@ fn change(
         {
             // A retired binding cannot be restored. Recover only if removal
             // failed before its queue identity changed.
-            if !jobs.service.loaded(HUB_LABEL, &hub.path)? {
+            if !jobs.service.loaded(hub.label, &hub.path)? {
                 hub.start(jobs)?;
             }
         }
@@ -1071,7 +1093,7 @@ fn change(
     if let Some(relay) = relay {
         if current_relay.is_empty() {
             if relay.loaded {
-                jobs.service.bootout(RELAY_LABEL)?;
+                jobs.service.bootout(relay.label)?;
             }
             if relay.exists {
                 fs::remove_file(relay.path)?;
@@ -1087,13 +1109,21 @@ fn change(
 const DOT_RELOAD_PENDING: &str = "dot-reload-pending";
 
 pub(super) fn mark_dot_reload(home: &Path) -> io::Result<()> {
-    write_json(&home.join(DIRECTORY).join(DOT_RELOAD_PENDING), &true)
+    write_json(&file(home, DIRECTORY).join(DOT_RELOAD_PENDING), &true)
 }
 
-pub(crate) const HOSTED_DOT_BEARER: &str = "pigeonmq-cloud-dot-token";
+const HOSTED_DOT_BEARER: &str = "999k-cloud-dot-token";
+
+pub(crate) fn hosted_dot_bearer_name(home: &Path) -> String {
+    file(home, HOSTED_DOT_BEARER)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(HOSTED_DOT_BEARER)
+        .into()
+}
 
 fn active_dot_profile(home: &Path) -> io::Result<Profile> {
-    let mut state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
+    let mut state: Registry = read_json(&file(home, DIRECTORY).join(STATE))?;
     state
         .profiles
         .remove("dot")
@@ -1105,7 +1135,7 @@ pub(crate) fn hosted_dot_bearer_file(home: &Path) -> io::Result<PathBuf> {
     let profile = active_dot_profile(home)?;
     Ok(profile
         .token_file
-        .unwrap_or_else(|| home.join(HOSTED_DOT_BEARER)))
+        .unwrap_or_else(|| file(home, HOSTED_DOT_BEARER)))
 }
 
 pub(crate) fn configure_hosted_dot(
@@ -1115,20 +1145,20 @@ pub(crate) fn configure_hosted_dot(
     email: Option<&str>,
     find_resolver: impl FnOnce(&Path, &Path) -> Option<PathBuf>,
 ) -> Result<(), String> {
-    let _guard = lock(&home.join(DIRECTORY)).map_err(|_| "Managed hub setup is busy")?;
+    let _guard = lock(&file(home, DIRECTORY)).map_err(|_| "Managed hub setup is busy")?;
     let profile = active_dot_profile(home).map_err(|err| err.to_string())?;
     let token_path = profile
         .token_file
         .as_deref()
         .map(Path::to_owned)
-        .unwrap_or_else(|| home.join(HOSTED_DOT_BEARER));
+        .unwrap_or_else(|| file(home, HOSTED_DOT_BEARER));
     let token = crate::stdio_mcp::bearer(&token_path)
         .map_err(|_| "The active Dot profile needs its owner-private Bearer file")?;
-    radio999k::dot_service_preflight::DotPolicy::load(&profile.policy)
+    p_999k::dot_service_preflight::DotPolicy::load(&profile.policy)
         .and_then(|policy| policy.authorize(&token).map(|_| ()))
         .map_err(|_| "The active Dot policy and its owner-private Bearer file must match")?;
     crate::orca_onboard::configure_hosted_dot(home, origin, oauth, email, || {
-        let db = home.join(QUEUE);
+        let db = file(home, QUEUE);
         let mut policy: Value = read_json(&profile.policy)?;
         if policy.get("events").is_none_or(Value::is_null) {
             if let Some(resolver) = find_resolver(&db, &profile.policy) {
@@ -1140,7 +1170,7 @@ pub(crate) fn configure_hosted_dot(
                     .tempdir_in(home)?;
                 let candidate = staging.path().join("dot-policy.json");
                 write_json(&candidate, &policy)?;
-                radio999k::dot_profile::check_with_generation(
+                p_999k::dot_profile::check_with_generation(
                     &db,
                     &candidate,
                     true,
@@ -1157,7 +1187,7 @@ pub(crate) fn configure_hosted_dot(
 }
 
 pub(crate) fn schedule_hosted_unix(home: &Path, selected_route: Option<&str>) -> io::Result<bool> {
-    let dir = home.join(DIRECTORY);
+    let dir = file(home, DIRECTORY);
     if absent(&dir)? {
         return Ok(false);
     }
@@ -1206,7 +1236,7 @@ fn schedule_hosted_with(
     cloudflared: &Path,
     selected_route: Option<&str>,
 ) -> io::Result<bool> {
-    let dir = private_dir(&home.join(DIRECTORY))?;
+    let dir = private_dir(&file(home, DIRECTORY))?;
     let _guard = lock(&dir)?;
     let state: Registry = read_json(&dir.join(STATE))?;
     let Some((id, scope, _)) =
@@ -1260,7 +1290,7 @@ fn schedule_hosted_with(
         hub.start(jobs)?;
         readiness()?;
     } else if reload || !was_hosted || readiness().is_err() {
-        jobs.service.bootout(HUB_LABEL)?;
+        jobs.service.bootout(hub.label)?;
         hub.start(jobs)?;
         readiness()?;
     }
@@ -1270,14 +1300,14 @@ fn schedule_hosted_with(
     // A loaded job keeps its old credential. A legacy job without a digest
     // needs one restart to establish which credential it was launched with.
     if hosted.loaded && changed {
-        jobs.service.bootout(HOSTED_LABEL)?;
+        jobs.service.bootout(hosted.label)?;
     }
     if !hosted.loaded || changed {
         // Bootstrap can succeed before its result is observed. Invalidate the
         // old digest first, even if the next retry rotates back to that value.
         write_json(&applied, &None::<[u8; 32]>)?;
         hosted.start(jobs)?;
-        if !jobs.service.loaded(HOSTED_LABEL, &hosted.path)? {
+        if !jobs.service.loaded(hosted.label, &hosted.path)? {
             return Err(error("hosted connector did not load"));
         }
         write_json(&applied, &digest)?;
@@ -1289,7 +1319,7 @@ fn schedule_hosted_with(
 pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     let home = private_dir(home)?;
-    let dir = private_dir(&home.join(DIRECTORY))?;
+    let dir = private_dir(&file(&home, DIRECTORY))?;
     let owner = read_hosted_owner(&home)?
         .ok_or_else(|| error("hosted LaunchAgent is not owned by this home"))?;
     let (id, scope, authority) = hosted_scope(&home, &owner)?;
@@ -1309,7 +1339,7 @@ pub(crate) fn serve_hosted_connector(home: &Path) -> io::Result<()> {
     };
     let hosted = hosted_job(&jobs, &home)?;
     if !hosted.loaded
-        || !SystemLaunchctl::owns_running_job(HOSTED_LABEL, &hosted.path, std::process::id())?
+        || !SystemLaunchctl::owns_running_job(hosted.label, &hosted.path, std::process::id())?
     {
         return Err(error(
             "connector process is not the owned hosted LaunchAgent",
@@ -1356,7 +1386,7 @@ pub(crate) struct ManagedDiagnostics {
 }
 
 pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagnostics>> {
-    let directory = home.join(DIRECTORY);
+    let directory = file(home, DIRECTORY);
     if absent(&directory)? {
         return Ok(None);
     }
@@ -1381,7 +1411,19 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         if !job.loaded {
             return Err(error("managed hub is inactive"));
         }
-        jobs.service.hub_ready(&job.path, state.port, &routes, true)
+        let mut disabled =
+            jobs.service
+                .hub_ready(&job.path, state.port, &loopback_routes(&state), true)?;
+        for (name, profile) in &state.profiles {
+            let route = std::slice::from_ref(&profile.source.route);
+            if profile.phase == Phase::Active
+                && private_only(name)
+                && jobs.service.stdio_ready(&job.path, home, route).is_err()
+            {
+                disabled.push(profile.source.route.clone());
+            }
+        }
+        Ok(disabled)
     })()
     .ok();
     let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
@@ -1392,6 +1434,7 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
                 .filter(|(_, p)| {
                     p.phase == Phase::Active && scope.mcp_paths.contains(&p.source.route)
                 })
+                .filter(|(name, _)| !private_only(name))
                 .map(|(name, p)| (name, &p.source.route))
                 .collect();
             if paths.is_empty() {
@@ -1420,8 +1463,8 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
 /// Return the existing managed hub queue path without opening it.
 #[allow(dead_code)]
 pub(crate) fn managed_hub_queue(home: &Path) -> Option<PathBuf> {
-    let queue = home.join("pigeonmq-cloud-queue.sqlite3");
-    let state = home.join(DIRECTORY).join(STATE);
+    let queue = file(home, QUEUE);
+    let state = file(home, DIRECTORY).join(STATE);
     if queue.is_file() && state.is_file() {
         Some(queue)
     } else {
@@ -1444,42 +1487,84 @@ fn orca_sender_file_with(
     let guard = File::open(&home)?;
     guard.lock()?;
     let pending = home.join(".orca-first-install-pending");
-    let sender = "codex-cloud";
     if absent(&pending)? {
         if fs::read_dir(&home)?.next().transpose()?.is_some()
             && !crate::hosted_enrollment::address_only_home(&home)?
         {
-            return crate::orca_onboard::resolve_bearer_file(&home, sender);
+            require_senders(&home)?;
+            return crate::orca_onboard::resolve_bearer_file(&home, RELAY_SENDER);
         }
         write_json(&pending, &1u8)?;
     }
     if read_json::<u8>(&pending)? != 1 {
         return Err(error("invalid Orca first-install state").into());
     }
-    let queue = home.join(QUEUE);
+    let queue = file(&home, QUEUE);
     if !absent(&queue)? && open_private(&queue)?.metadata()?.len() == 0 {
         // Resume after the first initialization created the private file but
         // exited before SQLite wrote the schema.
-        radio999k::Queue::open(&queue)?;
+        p_999k::Queue::open(&queue)?;
     }
     crate::cloud_setup::initialize_home(&home)?;
-    let registration = home.join(REGISTRATION);
-    let entries = json!({
-        "codex-cloud":{"mailbox":"codex-cloud","revoked":false}
-    });
+    let registration = file(&home, REGISTRATION);
     if absent(&registration)? {
-        write_json(&registration, &entries)?;
-    } else if registration_data(&registration)? != entries {
+        write_json(&registration, &json!({}))?;
+    } else if !bootstrap_registration(&registration_data(&registration)?) {
         return Err(
             error("Orca bootstrap registration changed; existing settings preserved").into(),
         );
     }
-    crate::reply_mailbox_setup::stage_local(&home, sender, &registration)?;
-    activate(&home, sender, &orca_options())?;
+    // Each activation stages its own credential and registration row.
+    for sender in SENDERS {
+        activate(&home, sender, &orca_options())?;
+    }
     fs::remove_file(pending)?;
     File::open(&home)?.sync_all()?;
-    println!("Local hub and sender ready.");
-    crate::orca_onboard::resolve_bearer_file(&home, sender)
+    println!("Local hub and senders ready.");
+    crate::orca_onboard::resolve_bearer_file(&home, RELAY_SENDER)
+}
+
+/// Rows an unfinished first install can hold. Earlier versions registered only
+/// `codex-cloud`; that row stays as it is.
+fn bootstrap_registration(entries: &Value) -> bool {
+    entries.as_object().is_some_and(|entries| {
+        entries.iter().all(|(name, entry)| {
+            (name == "codex-cloud" || SENDERS.contains(&name.as_str()))
+                && *entry == json!({"mailbox":name,"revoked":false})
+        })
+    })
+}
+
+/// An existing home gains a sender only when its owner runs init for it.
+fn require_senders(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let state = optional_registry(home)?;
+    let commands: Vec<String> = SENDERS
+        .iter()
+        .filter(|name| {
+            !state.as_ref().is_some_and(|state| {
+                state
+                    .profiles
+                    .get(**name)
+                    .is_some_and(|profile| profile.phase == Phase::Active)
+            })
+        })
+        .map(|name| {
+            format!(
+                "999k init {name} --home '{}' --stdio-socket --apply",
+                home.display()
+            )
+        })
+        .collect();
+    if commands.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Orca setup needs the project-cli and orca-relay sender mailboxes. Nothing changed. \
+         With the owner's approval, because the managed hub restarts, run:\n{}\n\
+         Then repeat Orca setup.",
+        commands.join("\n")
+    )
+    .into())
 }
 
 pub(crate) fn init(home: &Path, name: &str, options: &Options<'_>) -> io::Result<Value> {
@@ -1534,7 +1619,7 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
-    const MARKER: &[u8] = b"pigeonmq-codex-local-preview-v1\n";
+    const MARKER: &[u8] = b"p-999k-codex-local-preview-v1\n";
     const MAILBOX: &str = "cue";
 
     fn digest(reader: &mut impl Read) -> io::Result<[u8; 32]> {
@@ -1555,12 +1640,25 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
         .filter(|path| path.is_absolute())
         .ok_or_else(|| error("Codex preview needs an absolute user home"))?
         .canonicalize()?;
-    let prefix = private_dir(&user.join(".pmq-codex-preview"))?;
+    // An account that already ran the earlier preview keeps its directory, marker, and binary.
+    let current = user.join(".999k-codex-preview");
+    let previous = user.join(old_names::OLD_PREVIEW_DIRECTORY);
+    let old_preview = absent(&current)? && !absent(&previous)?;
+    let (prefix, expected_marker, binary) = if old_preview {
+        (
+            previous,
+            old_names::OLD_PREVIEW_MARKER,
+            old_names::OLD_COMMAND,
+        )
+    } else {
+        (current, MARKER, "999k")
+    };
+    let prefix = private_dir(&prefix)?;
     let mut marker = Vec::new();
     open_private(&prefix.join("enable"))?
-        .take((MARKER.len() + 1) as u64)
+        .take((expected_marker.len() + 1) as u64)
         .read_to_end(&mut marker)?;
-    if marker != MARKER {
+    if marker != expected_marker {
         return Err(error(
             "enable this Codex preview in a disposable macOS account",
         ));
@@ -1568,7 +1666,7 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
     // Codex can open a discovery connection while the thread connection starts.
     let guard = lock_until(&prefix, std::time::Duration::from_secs(8))?;
     let home = prefix.join("hub");
-    let durable = prefix.join("pigeonmq");
+    let durable = prefix.join(binary);
     let running = std::env::current_exe()?;
     let expected = digest(&mut File::open(&running)?)?;
     if absent(&durable)? {
@@ -1586,7 +1684,7 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
             if digest(&mut open_private(&temporary)?)? != expected {
                 return Err(error("Codex preview binary changed during installation"));
             }
-            crate::lifecycle_service::publish_new(&temporary, &durable)?;
+            private_file::publish_new(&temporary, &durable)?;
             Ok(())
         })();
         // Only remove this attempt's unique staging file.
@@ -1607,7 +1705,11 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
         installation: Some(&installation),
     };
     managed_hub_job(&jobs, &home)?;
-    for label in [HOSTED_LABEL, RELAY_LABEL] {
+    for label in [HOSTED_LABEL, RELAY_LABEL]
+        .into_iter()
+        .flat_map(|label| [Some(label), old_names::old_label(label)])
+        .flatten()
+    {
         let path = directory.join(format!("{label}.plist"));
         if !absent(&path)? || jobs.service.loaded(label, &path)? {
             return Err(error(
@@ -1616,11 +1718,11 @@ pub(crate) fn codex_preview_stdio() -> io::Result<()> {
         }
     }
     mkdir_private(&home)?;
-    let credentials = home.join(DIRECTORY).join("initial-cue");
-    let state_path = home.join(DIRECTORY).join(STATE);
+    let credentials = file(&home, DIRECTORY).join("initial-cue");
+    let state_path = file(&home, DIRECTORY).join(STATE);
     if !absent(&state_path)? {
         let state: Registry = read_json(&state_path)?;
-        if state.registration != home.join(REGISTRATION)
+        if state.registration != file(&home, REGISTRATION)
             || state.relay_command.is_some()
             || state.profiles.len() != 1
             || !state.profiles.get(MAILBOX).is_some_and(|profile| {
@@ -1689,8 +1791,8 @@ fn init_selected(
     } else {
         init_home(home, name, options.profiles_file)?
     };
-    let queue = home.join(QUEUE);
-    let dir = home.join(DIRECTORY);
+    let queue = file(&home, QUEUE);
+    let dir = file(&home, DIRECTORY);
     let state_path = dir.join(STATE);
     if selected && absent(&state_path)? {
         return Err(error("connect this peer on an existing managed hub"));
@@ -1726,7 +1828,7 @@ fn init_selected(
         let registration = if options.profiles_file.is_some() {
             registration(&configured(&home, name, options.profiles_file)?, &home)
         } else {
-            home.join(REGISTRATION)
+            file(&home, REGISTRATION)
         };
         Registry {
             port: options.port.unwrap_or(DEFAULT_PORT),
@@ -1742,6 +1844,11 @@ fn init_selected(
     if options.local_stdio && !options.apply {
         return Err(error(
             "enable managed stdio with --apply on an active profile in this home",
+        ));
+    }
+    if private_only(name) && jobs.is_some() && !options.local_stdio && !state.local_stdio {
+        return Err(error(
+            "this sender mailbox answers on the private socket only; add --stdio-socket",
         ));
     }
     if options.port.is_some_and(|value| value != state.port)
@@ -1799,13 +1906,12 @@ fn init_selected(
                 .get(name)
                 .is_some_and(|r| r["revoked"] != false)
             || (profile.is_none()
-                && (!absent(
-                    &home.join(
-                        catalog::http_by_id(name)
-                            .ok_or_else(|| error("unknown peer"))?
-                            .policy_file,
-                    ),
-                )? || registrations.get(name).is_some()))
+                && (!absent(&file(
+                    &home,
+                    catalog::http_by_id(name)
+                        .ok_or_else(|| error("unknown peer"))?
+                        .policy_file,
+                ))? || registrations.get(name).is_some()))
         {
             return Err(error(
                 "Existing peer settings need review before connecting this mailbox",
@@ -1869,7 +1975,7 @@ fn init_selected(
                     "retired profile is inconsistent with its queue generation",
                 ));
             }
-            let newer = generation::new_storage();
+            let newer = generation::new_storage(&home);
             let credential_dir = dir.join(newer.replace(':', "-"));
             mkdir_private(&credential_dir)?;
             let (policy, token_file) = lifecycle_profile::stage_replacement(
@@ -1890,9 +1996,9 @@ fn init_selected(
                 },
             );
         }
-        None if (fresh_profile(name) || selected)
+        None if (fresh_profile(name) || private_only(name) || selected)
             && options.profiles_file.is_none()
-            && absent(&home.join(catalog::http_by_id(name).unwrap().policy_file))? =>
+            && absent(&file(&home, catalog::http_by_id(name).unwrap().policy_file))? =>
         {
             let profile = stage_fresh(&home, name, &state, options.email_recipient)?;
             state.profiles.insert(name.into(), profile);
@@ -1966,14 +2072,14 @@ pub(crate) fn remove(home: &Path, name: &str, apply: bool) -> io::Result<Value> 
 
 fn remove_with(home: &Path, name: &str, jobs: Option<&Jobs<'_>>) -> io::Result<Value> {
     let home = private_dir(home)?;
-    let queue = home.join(QUEUE);
+    let queue = file(&home, QUEUE);
     open_private(&queue)?;
     if !generation::supports(&queue).map_err(io::Error::other)? {
         return Err(error(
             "legacy queue lacks the generation catalog; removal is unavailable",
         ));
     }
-    let dir = private_dir(&home.join(DIRECTORY))?;
+    let dir = private_dir(&file(&home, DIRECTORY))?;
     let state_path = dir.join(STATE);
     let _owner = lock(&dir)?;
     let mut state: Registry = read_json(&state_path)?;
@@ -2004,7 +2110,7 @@ fn remove_with(home: &Path, name: &str, jobs: Option<&Jobs<'_>>) -> io::Result<V
 }
 
 pub(crate) fn check_manual_stage(home: &Path, mailbox: &str) -> io::Result<()> {
-    let dir = home.join(DIRECTORY);
+    let dir = file(home, DIRECTORY);
     if !absent(&dir)? {
         let state_path = dir.join(STATE);
         if !absent(&state_path)?
@@ -2020,8 +2126,8 @@ pub(crate) fn check_manual_stage(home: &Path, mailbox: &str) -> io::Result<()> {
 
 pub(crate) fn serve(home: &Path) -> io::Result<()> {
     let home = private_dir(home)?;
-    let state: Registry = read_json(&home.join(DIRECTORY).join(STATE))?;
-    let queue = home.join(QUEUE);
+    let state: Registry = read_json(&file(&home, DIRECTORY).join(STATE))?;
+    let queue = file(&home, QUEUE);
     let ports = state.port;
     let hosted = (|| {
         let owner = read_hosted_owner(&home).ok()??;

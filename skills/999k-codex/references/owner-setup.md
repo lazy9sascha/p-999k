@@ -34,7 +34,7 @@ Use the actual port and route in the tunnel client settings below.
 | Setting | Value |
 | --- | --- |
 | `--mcp.server-url` | `http://127.0.0.1:54843/codex/mcp` |
-| `--mcp.extra-headers` | `Authorization: file:/absolute/private/path/pigeonmq-cloud-codex-header` |
+| `--mcp.extra-headers` | `Authorization: file:/absolute/private/path/999k-cloud-codex-header` |
 | `--mcp.discovery-extra-headers` | Same header file |
 | `--control-plane.tunnel-id` | The authorized tunnel ID |
 | `--control-plane.api-key` | `file:/absolute/private/path/runtime-key` |

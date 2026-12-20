@@ -1,5 +1,6 @@
 //! Lease-first Codex receiver. No native owner creation or automatic resubmission.
-//! Any registered Pigeon sender may send; Pigeon registration decides who can send.
+//! Any registered 999K sender may send; 999K registration decides who can send.
+pub use crate::adapters::CodexBinding as Binding;
 use crate::{
     Delivery, Message,
     adapters::codex::owner::SubmissionScan,
@@ -21,38 +22,6 @@ use std::{
 };
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Binding {
-    pub thread_id: String,
-    pub endpoint: PathBuf,
-    pub cwd: PathBuf,
-    // FIXME(yagni): dead approved_inputs field - rewrite old bindings once and drop it
-    /// Ignored. Kept only so existing binding files still load.
-    #[serde(default)]
-    pub approved_inputs: Vec<String>,
-    pub registration: PathBuf,
-}
-impl Binding {
-    pub fn validate(&self) -> Result<()> {
-        if self.thread_id.trim().is_empty()
-            || self.thread_id.len() > 1024
-            || !self.endpoint.is_absolute()
-            || !self.cwd.is_absolute()
-            || !self.registration.is_absolute()
-        {
-            return Err("invalid_codex_binding");
-        }
-        if serde_json::to_vec(self)
-            .map_err(|_| "invalid_codex_binding")?
-            .len()
-            > 65536
-        {
-            return Err("binding_too_large");
-        }
-        Ok(())
-    }
-}
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -91,6 +60,9 @@ struct Pending {
     binding: Binding,
     delivery: Delivery,
     prompt: String,
+    /// The client ID from the admission record. Journals from 0.3.18 and earlier have none.
+    #[serde(default)]
+    input_id: Option<String>,
     admission: Option<String>,
     turn: Option<String>,
     input_seen: bool,
@@ -101,6 +73,13 @@ struct Pending {
     blocked: Option<String>,
     #[serde(default)]
     reconciliation_scan: SubmissionScan,
+}
+impl Pending {
+    fn input_id(&self) -> String {
+        self.input_id
+            .clone()
+            .unwrap_or_else(|| crate::old_names::old_input_id(&self.delivery.message.id))
+    }
 }
 fn read_pending(path: &Path) -> Result<Pending> {
     let mut bytes = Vec::new();
@@ -126,7 +105,7 @@ fn failure_body(reason: &str) -> String {
         "[codex-local receiver] Not completed: {reason}. It was not resubmitted to Codex; send it again if still needed."
     )
 }
-/// What the bound thread shows for `pigeon-<message>` (looked up, never resubmitted).
+/// What the bound thread shows for this message's client ID (looked up, never resubmitted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     /// The turn completed with this final answer.
@@ -332,6 +311,7 @@ impl Receiver {
             binding: self.binding.clone(),
             delivery,
             prompt,
+            input_id: None,
             admission: None,
             turn: None,
             input_seen: false,
@@ -348,15 +328,19 @@ impl Receiver {
         }
         self.authorize()?;
         let p = self.pending.as_ref().ok_or("no_pending")?;
-        let _: crate::runtime_admission::Record = self
+        let admission: crate::runtime_admission::Record = self
             .call(Action::Begin {
                 message_id: p.delivery.message.id.clone(),
                 receipt: p.delivery.receipt.clone(),
                 payload_digest: digest(&p.prompt)?,
             })
             .map_err(|_| "admission_fence_failed")?;
+        // Save the ID before the native submission, so a lookup finds the same one.
+        self.pending.as_mut().ok_or("no_pending")?.input_id = Some(admission.input_id);
+        self.save()?;
+        let p = self.pending.as_ref().ok_or("no_pending")?;
         Ok(Some(
-            json!({"threadId":self.binding.thread_id,"clientUserMessageId":format!("pigeon-{}",p.delivery.message.id),
+            json!({"threadId":self.binding.thread_id,"clientUserMessageId":p.input_id(),
             "input":[{"type":"text","text":p.prompt,"text_elements":[]}]}),
         ))
     }
@@ -440,7 +424,7 @@ impl Receiver {
         let item = &params["item"];
         let input =
             matches!(method, "item/started" | "item/completed") && item["type"] == "userMessage";
-        let matching = input && item["clientId"] == format!("pigeon-{}", p.delivery.message.id);
+        let matching = input && item["clientId"] == p.input_id();
         if input && !matching {
             if let Some(t) = turn {
                 if p.turn.as_deref() == Some(t) {
@@ -556,7 +540,7 @@ impl Receiver {
     }
     /// Unknown native outcome: never ACK, never resubmit. The journal is kept
     /// (renamed to `.unresolved-<message>-<attempt>`) for reconciliation by
-    /// clientUserMessageId `pigeon-<message>` in the bound thread, and the
+    /// its clientUserMessageId in the bound thread, and the
     /// claim is parked for 7 days so it is not redelivered meanwhile. The
     /// receiver can then take other messages.
     pub fn set_aside(&mut self, reason: &str) -> Result<PathBuf> {
@@ -632,7 +616,7 @@ impl Receiver {
             })
             .filter_map(|path| {
                 let p = read_pending(&path).ok()?;
-                let client = format!("pigeon-{}", p.delivery.message.id);
+                let client = p.input_id();
                 Some((path, client, p.admission.is_some()))
             })
             .collect();
@@ -744,7 +728,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate as radio999k;
+    use crate as p_999k;
     use crate::{Envelope, Queue};
     include!("../../../tests/receiver_support/mod.rs");
     use std::os::unix::fs::PermissionsExt;
@@ -1104,7 +1088,7 @@ mod tests {
             .unwrap();
         let allowed = send(&db, false);
         let mut r = open(&db, b).unwrap();
-        assert_eq!(accept(&mut r), format!("pigeon-{allowed}"));
+        assert_eq!(accept(&mut r), format!("p999k-{allowed}"));
         let untouched: bool = rusqlite::Connection::open(&db).unwrap()
             .query_row(
                 "SELECT count(*)=1 FROM messages WHERE sender='stranger' AND attempts=0 AND receipt IS NULL",
@@ -1126,7 +1110,7 @@ mod tests {
             .execute("UPDATE messages SET lease_until_ms=0", [])
             .unwrap();
         let mut r = open(&db, b).unwrap();
-        assert_eq!(accept(&mut r), format!("pigeon-{original}"));
+        assert_eq!(accept(&mut r), format!("p999k-{original}"));
         assert!(r.claim().is_err());
     }
     #[test]
@@ -1148,13 +1132,13 @@ mod tests {
         let path = |id: &str| {
             parked
                 .iter()
-                .find(|p| p.1 == format!("pigeon-{id}"))
+                .find(|p| p.1 == format!("p999k-{id}"))
                 .unwrap()
                 .0
                 .clone()
         };
-        assert!(parked.iter().any(|p| p.1 == format!("pigeon-{a}") && p.2));
-        assert!(parked.iter().any(|p| p.1 == format!("pigeon-{n}") && !p.2));
+        assert!(parked.iter().any(|p| p.1 == format!("p999k-{a}") && p.2));
+        assert!(parked.iter().any(|p| p.1 == format!("p999k-{n}") && !p.2));
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute("UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1", [&k])
@@ -1183,7 +1167,7 @@ mod tests {
         assert_eq!(counts(&db), (8, 4));
         let left = r.unresolved();
         assert_eq!(left.len(), 1);
-        assert_eq!(left[0].1, format!("pigeon-{u}"));
+        assert_eq!(left[0].1, format!("p999k-{u}"));
         let body: String = rusqlite::Connection::open(&db)
             .unwrap()
             .query_row(
@@ -1203,7 +1187,7 @@ mod tests {
             let id = send(&db, false);
             let mut receiver = open(&db, binding.clone()).unwrap();
             let params = receiver.claim().unwrap().unwrap();
-            assert_eq!(params["clientUserMessageId"], format!("pigeon-{id}"));
+            assert_eq!(params["clientUserMessageId"], format!("p999k-{id}"));
             if local_admission_saved {
                 // Native admission was saved locally, but the hub update did not succeed.
                 receiver.pending.as_mut().unwrap().admission = Some("native-admission".into());
@@ -1276,7 +1260,7 @@ mod tests {
         assert!(lease > now().unwrap() + 86_400_000);
         // The next message is still taken.
         let params = r.claim().unwrap().unwrap();
-        assert_ne!(params["clientUserMessageId"], format!("pigeon-{first}"));
+        assert_ne!(params["clientUserMessageId"], format!("p999k-{first}"));
         drop(d);
     }
     #[test]

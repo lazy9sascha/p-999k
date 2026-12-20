@@ -15,7 +15,7 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
     let db = temp.path().join("queue.sqlite3");
     let queue = Queue::open(&db).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-    let registration = temp.path().join("pigeonmq-cloud-dot-registration.json");
+    let registration = temp.path().join("p999k-cloud-dot-registration.json");
     private_json(
         &registration,
         json!({
@@ -23,7 +23,7 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
             "test-peer":{"mailbox":"test-peer","revoked":false}
         }),
     );
-    let policy = temp.path().join("pigeonmq-cloud-dot-policy.json");
+    let policy = temp.path().join("999k-cloud-dot-policy.json");
     let digest: String = Sha256::digest(TOKEN)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -33,14 +33,14 @@ fn fixture() -> (tempfile::TempDir, Queue, Arc<HubState>) {
         json!({"principal":"pigeonmq-cloud-dot","mailbox":"dot","enabled":true,
         "registration":registration,"token_sha256":digest}),
     );
-    radio999k::dot_profile::check(&db, &policy, true).unwrap();
+    p_999k::dot_profile::check(&db, &policy, true).unwrap();
     let mut routes = HubRoutes::default();
     let descriptor = catalog::by_adapter(catalog::Adapter::Dot);
     routes
         .mount(
             descriptor.route,
             descriptor.body_limit(MAX_HEADERS),
-            RouteHandler::Dot(radio999k::dot_profile::DotBackend::host(db.clone(), policy)),
+            RouteHandler::Dot(p_999k::dot_profile::DotBackend::host(db.clone(), policy)),
         )
         .unwrap();
     let state = Arc::new(HubState {
@@ -97,8 +97,8 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
     drop(Queue::open(&db).unwrap());
     fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
     let local = "test-local-cue";
-    let policy = home.path().join("pigeonmq-cloud-cue-policy.json");
-    let registration = home.path().join("pigeonmq-cloud-registration.json");
+    let policy = home.path().join("999k-cloud-cue-policy.json");
+    let registration = home.path().join("999k-cloud-registration.json");
     let digest: String = Sha256::digest(local)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -127,7 +127,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
         .unwrap()
         .port();
     let installation = uuid::Uuid::new_v4();
-    let life = home.path().join(".pigeonmq-lifecycle");
+    let life = home.path().join(".999k-lifecycle");
     fs::create_dir(&life).unwrap();
     fs::set_permissions(&life, fs::Permissions::from_mode(0o700)).unwrap();
     let state = life.join("profiles.json");
@@ -135,7 +135,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
         json!({"port":port,"registration":registration,"relay_command":null,"profiles":{}});
     private_json(&state, baseline.clone());
     let descriptor: crate::hosted_registration::OriginDescriptor = serde_json::from_value(json!({
-        "kind":"unix_v1","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/muse/mcp", "/cue/mcp"],
+        "kind":"unix_v2","nonce":origin.nonce(),"hub_port":port,"mcp_paths":["/muse/mcp", "/cue/mcp"],
     }))
     .unwrap();
     let cue = Binding::bundled(
@@ -226,7 +226,7 @@ fn hosted_cue_rotates_its_bearer_with_an_invalid_muse_profile() {
     tcp.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 403 "));
     let bearer_file = home.path().join("synthetic-cue.key");
-    radio999k::private_file::replace_private(&bearer_file, local.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&bearer_file, local.as_bytes()).unwrap();
     let code = crate::pairing::issue(home.path(), "cue", &bearer_file).unwrap();
     let body = json!({"code": code}).to_string();
     let pair = |host, route, extra| request(&socket, host, route, extra, &body);
@@ -301,7 +301,7 @@ fn hosted_unix_uses_same_queue_and_auth_without_targeting_tcp() {
 #[test]
 fn hosted_unix_serves_dot_after_instinct_retires() {
     check_hosted_dot(|home, mut scope| {
-        let lifecycle = home.join(".pigeonmq-lifecycle");
+        let lifecycle = home.join(".999k-lifecycle");
         fs::create_dir(&lifecycle).unwrap();
         fs::set_permissions(&lifecycle, fs::Permissions::from_mode(0o700)).unwrap();
         let profile = |name: &str, phase: &str| {
@@ -312,7 +312,7 @@ fn hosted_unix_serves_dot_after_instinct_retires() {
         private_json(
             &lifecycle.join("profiles.json"),
             json!({
-                "port":scope.hub_port, "registration":home.join("pigeonmq-cloud-dot-registration.json"),
+                "port":scope.hub_port, "registration":home.join("p999k-cloud-dot-registration.json"),
                 "profiles":{"dot":profile("dot","active"), "instinct":profile("instinct","retired")}
             }),
         );
@@ -343,13 +343,13 @@ fn check_hosted_dot(
         .port();
     let installation = uuid::Uuid::new_v4();
     let scope: crate::hosted_registration::OriginDescriptor = serde_json::from_value(json!({
-        "kind":"unix_v1", "nonce":origin.nonce(), "hub_port":port, "mcp_paths":["/dot/mcp"],
+        "kind":"unix_v2", "nonce":origin.nonce(), "hub_port":port, "mcp_paths":["/dot/mcp"],
     }))
     .unwrap();
     let scope = select(home.path(), scope);
     let dot = Binding::bundled(
         catalog::by_adapter(catalog::Adapter::Dot),
-        home.path().join("pigeonmq-cloud-dot-policy.json"),
+        home.path().join("999k-cloud-dot-policy.json"),
         home.path(),
     );
     let database = state.db.clone();
@@ -500,7 +500,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
     use super::cloudflare_access::tests::{signed, verifier_with_claims, verifier_with_email};
     let (temp, _, mut state) = fixture();
     let bearer_file = temp.path().join("dot-mailbox.key");
-    radio999k::private_file::replace_private(&bearer_file, format!("Bearer {TOKEN}\n").as_bytes())
+    p_999k::private_file::replace_private(&bearer_file, format!("Bearer {TOKEN}\n").as_bytes())
         .unwrap();
     let (verifier, mut claims) = verifier_with_claims();
     Arc::get_mut(&mut state)
@@ -660,7 +660,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
         403
     );
     let bearer_file = second_home.path().join("dot-mailbox.key");
-    radio999k::private_file::replace_private(&bearer_file, TOKEN.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&bearer_file, TOKEN.as_bytes()).unwrap();
     Arc::get_mut(&mut second_state)
         .unwrap()
         .routes
@@ -700,7 +700,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
 #[test]
 fn dot_can_list_and_address_registered_codex_sessions() {
     let (temp, mut queue, state) = fixture();
-    let registration = temp.path().join("pigeonmq-cloud-dot-registration.json");
+    let registration = temp.path().join("p999k-cloud-dot-registration.json");
     private_json(
         &registration,
         json!({

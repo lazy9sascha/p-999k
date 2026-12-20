@@ -28,19 +28,23 @@ Use the same executable and private `CLOUD_HOME` from the [quickstart](quickstar
 If a setup command fails, read its terminal error first. If `run` started, check the loopback hub:
 
 ```sh
-"$RADIO999K_BIN" health --home "$CLOUD_HOME"
+"$P999K_BIN" health --home "$CLOUD_HOME"
 ```
 
-If the hub is not ready, check `$CLOUD_HOME/pigeonmq-cloud-state.json` for the runner's `reason`.
+If the hub is not ready, check `$CLOUD_HOME/999k-cloud-state.json` for the runner's `reason`.
 If the hub is ready but the agent cannot connect, check [the tunnel](#through-the-tunnel) separately.
 
 ## Older queue databases
 
-This release opens schema 4 only. If `init` or startup rejects an existing queue, check its version without changing it:
+This release opens schema versions 4 and 5. If `init` or startup rejects an existing queue, check its version without changing it:
 
 ```sh
-sqlite3 -readonly "$CLOUD_HOME/pigeonmq-cloud-queue.sqlite3" 'PRAGMA user_version;'
+sqlite3 -readonly "$CLOUD_HOME/999k-cloud-queue.sqlite3" 'PRAGMA user_version;'
 ```
+
+In a home from 0.3.18 or earlier the file is `pigeonmq-cloud-queue.sqlite3`.
+
+If 0.3.18 reports `unsupported database schema version: 5`, the home was moved to the current names. Use the newer release, or [return the home to the old names](configuration.md#move-a-home-to-the-current-names).
 
 If it reports `2`, do not edit the version number. This release has no supported converter.
 
@@ -61,10 +65,10 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `queue_identity_changed_restart_required` | Queue file changed during hub recovery | Review the replacement, then restart `run` |
 | `recovering` | Hub exited and the runner is restarting it | Check repeated failures. The queue and Events outbox remain on disk. |
 | `local_ready` | Local hub is running without a managed public tunnel | Check your external proxy or tunnel and any Cloud subscription separately |
-| `tunnel_mode_required` | `run` started with no tunnel mode | Set `RADIO999K_TUNNEL=external` and `RADIO999K_PUBLIC_URL` for your own domain, or `RADIO999K_TUNNEL=tunnl` for testing. Use `--local-only` for loopback tests only. |
+| `tunnel_mode_required` | `run` started with no tunnel mode | Set `P999K_TUNNEL=external` and `P999K_PUBLIC_URL` for your own domain, or `P999K_TUNNEL=tunnl` for testing. Use `--local-only` for loopback tests only. |
 | `tunnel_env_file_unavailable` | Cannot read the selected private env file | Check the file path and owner-only permissions on the file and its directory |
 | `invalid_tunnel_env_file` or `tunnel_env_file_requires_mode` | Invalid assignment or missing tunnel mode in the file | Follow the [private file format](tunnels.md#use-a-private-env-file) |
-| `ssh_auth_or_host_key_rejected` | SSH key refused or host key changed | Check `pigeonmq-cloud-tunnel-ed25519` and the pinned host key. The runner won't retry this. |
+| `ssh_auth_or_host_key_rejected` | SSH key refused or host key changed | Check `999k-cloud-tunnel-ed25519` and the pinned host key. The runner won't retry this. |
 | `transient_tunnel_start`, repeating | No URL within 30 s. Retrying every second | Network or provider issue. A provider can reject port forwarding after key auth succeeds. The reason is not shown. |
 | `unexpected_stable_url` | The tunnl.gg runner did not report a `https://*.tunnl.gg/` origin | Check the tunnl.gg provider output |
 | `cloud_runner_owned_or_home_unavailable` | Another `run` owns this home | Use that runner, or stop it first |
@@ -109,7 +113,7 @@ For Dot and Codex Cloud Events, look for JSON warnings on hub stderr with `compo
 | `auth_blocked` | The webhook returned 401 or 403, or file credentials failed validation. | In Keychain mode, fix the credential or access. Then restart the hub. In file mode, fix the two credential files. The notifier resumes after they change. |
 | `rate_limited` | Webhook returned 429. Paused 5 minutes. | Wait. Also check routine run limits. |
 | `failed` | Notifier couldn't start. The hub still serves. | See `detail.reason` |
-| `failed`, `detail.reason` = `unsafe_lock_file` | The lock file `pigeonmq-cloud-queue.grok-wake.lock` next to the queue is not a private regular file (mode 0600, owned by you, one link) | Set it to mode 600, then restart `run`. Older builds created it as 0644. |
+| `failed`, `detail.reason` = `unsafe_lock_file` | The lock file `999k-cloud-queue.grok-wake.lock` next to the queue is not a private regular file (mode 0600, owned by you, one link) | Set it to mode 600, then restart `run`. Older builds created it as 0644. |
 | `failed`, `detail.reason` = `already_running` | Another notifier holds the lock for this queue | Run only one hub per queue. |
 | file missing | Wake did not start. | Enable the Grok policy. At hub startup, the Keychain marker or both private files must exist. |
 
@@ -132,14 +136,107 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-If Orca reports **Queued**, the hub has stored the request. In a project chat,
-the relay uses the wait command in the send receipt and the question ID from
-the incoming Orca message. Exit code 2 means the peer has yet to reply. The
-relay can repeat that wait with the same IDs. In a direct bot chat, the
-receipt identifies the matching MCP wait call.
+Check the [sender account](orca.md#local-sender-accounts) and the original
+peer first. If a credential is missing or revoked, restore access only to
+the intended account. Never copy another account's token. If a legacy
+request may already exist, check the original mailbox and relay journal
+before retrying. A new key can send another copy.
 
-If the relay ends its turn early, ask it to resume the original wait. If the
-peer has yet to read the request, check its intake in its existing app.
+For the older `relay-wait` workflow, check that the original is acknowledged
+and has a single reply with the expected sender, recipient, conversation
+and correlation. Resolve conflicting rows before attempting delivery.
+
+For [direct ask](orca.md#ask-a-peer-directly), check again with the same
+peer, `--original-id` and `--timeout-secs 0`. The relay commands below
+apply only to native bot questions.
+
+The [delivery contract](architecture.md#message-delivery-contract) separates
+queue acceptance, the peer's reply and delivery to the chat. An unanswered
+turn warning can appear while the peer is still working. Check the original
+thread before taking action. For a request from `p-999k_ask`, keep
+the managed hub and Orca running. To check for replies once, run the
+following command on the hub Mac. Use the same home as the connector.
+
+```sh
+999k relay-drain --home <hub-home>
+```
+
+Check the JSON counts from the sweep.
+
+- `pending` includes requests waiting for the peer, an open bot chat or
+  a bot that accepted a wake but has yet to run its completion command.
+- `awaiting_retry` means the send receipt is missing. Retry `p-999k_ask`
+  with the same question ID on the same bot.
+- `uncertain` includes interrupted wakes, claimed answers without proof
+  and duplicate replies.
+- `delivered` counts new single exact matches in the original Orca run inbox.
+- `skipped` counts unfinished requests that the sweep did not check because
+  their lock was busy. A running `p-999k_ask`, `relay-accept`, `relay-complete` or another
+  sweep can hold it, and some requests share a lock. A skipped request is in
+  no other count. Run the command again.
+
+Orca may report an unanswered turn when a bot stops on `pending`. The
+hub can still wake it for a late answer. For Dot, you can
+[ask without that notice](orca.md#asynchronous-dot-handoffs). Never post a receipt by hand.
+The legacy `relay-accept` command checks the calling chat and posts
+nothing. If an earlier connector attempted a receipt, the hub continues
+checking for the answer even after an interrupted attempt.
+
+An `orca_ambiguous_reply` review means an older request lacks proof that
+no receipt was attempted and the answer exactly matches the old receipt.
+Check the original thread before taking action. New requests can deliver
+that same text as a verified peer answer.
+
+If `relay-complete` or `relay-accept` reports `relay_session_mismatch`, it took no claim
+and posted nothing. Return to the original open bot chat. Hermes can use
+Orca's authenticated tool session even when the session ID is absent.
+Orca must identify that chat as the only `self` entry for the expected bot.
+An explicit session ID must also match. Keep Orca's environment intact
+and never copy credentials or set a sender. Ask the same bot to call
+`p-999k_ask` with the original question ID and follow its current result.
+
+Check `999k doctor` under `orca_relay.errors` for wake and reply errors,
+and its `warnings` for a `relay` entry whenever something needs review.
+Upgrade Orca if `agent send` lacks JSON support. The connector also
+refuses new questions from an Orca CLI older than 1.4.314. A refusal that
+explicitly says nothing changed gets up to three attempts. An unknown
+result goes to review immediately. A wake or claim without confirmation
+goes to review after ten minutes. The inbox check reads the run recorded
+with the question and narrows its statuses through concise previews (type
+and both handles) before fetching full rows. It needs the original question
+and reply within the latest 1024 rows of their inboxes, and a duplicate
+older than that is not seen.
+
+Each inbox read must finish within five seconds. Previews are limited to
+4 MiB. The full run inbox read is limited to 4 MiB plus 36 KiB for each row
+requested, at most 40 MiB. A larger response confirms nothing. The question
+lookup in the bot inbox keeps the 4 MiB limit.
+
+The preview and the full rows are two separate reads. A check confirms only
+when both return the same rows in the same order, down to the oldest
+candidate. If a message arrives between the reads, or a row has no ID, the
+request stays `uncertain` and a later sweep checks again. A run inbox that
+stays busy can prevent confirmation. After ten minutes the request goes to
+review.
+
+For an old `answer_uncertain` entry or an interrupted attempt, check the
+original thread and the bot's activity first. Wait for any queued or
+running turn to finish. Only if the answer definitely did **not** arrive
+and no turn can still post it, rearm the original question.
+
+```sh
+999k relay-drain --home <hub-home> --confirm-undelivered <question-id>
+```
+
+The next sweep can wake the bot again. Rearming after delivery can cause
+a duplicate. Leave ambiguous cases for review.
+
+Do not send a new question or run `relay-wait` for these requests. If the
+peer has yet to read the request, check its intake in its app.
+
+For an older relay that used `p-999k_send`, exit code 2 from `relay-wait`
+means the question is pending. Resume that wait with the same IDs.
+In a direct bot chat, use the MCP wait call from the send receipt.
 
 If you have the original 999K ID and need to check the hub, run your peer's
 setup command with `--orca-proof-original <original-id>`. Use the same hub
@@ -191,7 +288,7 @@ Some failures come from limits in external platforms rather than the local hub.
 
 | Platform | Limit or failure mode | Mitigation |
 | --- | --- | --- |
-| Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
+| Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. [Check the inbox](orca.md#handle-overlapping-dot-events) for requests that arrived while it was paused. |
 | External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Use the wake mode and the oldest unclaimed request to choose a recovery step. |
 | Retired files from earlier releases | Doctor lists unused files in the hub home under `"peer": "legacy"`. | Review the listed files and remove those you no longer use. |
 

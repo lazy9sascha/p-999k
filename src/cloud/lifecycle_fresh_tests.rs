@@ -1,4 +1,5 @@
 use super::*;
+use crate::lifecycle_service::HUB_LABEL;
 use std::{cell::RefCell, collections::BTreeSet, os::unix::fs::PermissionsExt};
 
 #[derive(Default)]
@@ -11,6 +12,18 @@ struct FakeLaunchctl {
 impl LaunchControl for FakeLaunchctl {
     fn loaded(&self, label: &str, _expected_plist: &Path) -> io::Result<bool> {
         Ok(self.loaded.borrow().contains(label))
+    }
+
+    // The sender mailboxes answer on the private socket only, so a loopback
+    // probe of either route would time out on a real hub.
+    fn hub_ready(&self, _: &Path, _: u16, routes: &[String], _: bool) -> io::Result<Vec<String>> {
+        if routes
+            .iter()
+            .any(|route| matches!(route.as_str(), "/project-cli/mcp" | "/orca-relay/mcp"))
+        {
+            return Err(error("loopback probe of a private sender route"));
+        }
+        Ok(Vec::new())
     }
 
     fn bootstrap(&self, path: &Path) -> io::Result<()> {
@@ -190,7 +203,7 @@ fn hosted_dot_writes_private_access_and_events_for_the_active_profile() {
         json!({"callback_hosts":["connectors.api.openai.com"],"resolver":resolver})
     );
     assert!(
-        radio999k::dot_profile::check_with_generation(
+        p_999k::dot_profile::check_with_generation(
             &home.join(QUEUE),
             &profile.policy,
             false,
@@ -508,29 +521,27 @@ fn orca_fresh_home_resumes_after_partial_activation_with_sender_only() {
     File::create(home.join(QUEUE)).unwrap();
     fs::set_permissions(home.join(QUEUE), fs::Permissions::from_mode(0o600)).unwrap();
     let result = orca_sender_file_with(&home, |home, name, options| {
-        assert_eq!(name, "codex-cloud");
+        assert_eq!(name, "project-cli");
         init_with(home, name, options, Some(&jobs))?;
         Err(error("simulated interruption"))
     });
     assert_eq!(result.unwrap_err().to_string(), "simulated interruption");
-    let token = fs::read(home.join("pigeonmq-cloud-codex-cloud-token")).unwrap();
+    let interrupted = sender_token(&home, "project-cli");
     let file = orca_sender_file_with(&home, |home, name, options| {
         init_with(home, name, options, Some(&jobs))
     })
     .unwrap();
-    assert!(fs::read(&file).unwrap() == token);
-    let owner = mailbox(&home, "codex-cloud");
-    let catalog = tool(
-        &owner,
-        std::str::from_utf8(&token).unwrap(),
-        "p-999k_recipients",
-        json!({}),
-    )
-    .unwrap();
+    assert_eq!(sender_token(&home, "project-cli"), interrupted);
+    let relay = sender_token(&home, "orca-relay");
+    assert_eq!(fs::read_to_string(&file).unwrap(), relay);
+    let owner = mailbox(&home, "orca-relay");
+    let catalog = tool(&owner, &relay, "p-999k_recipients", json!({})).unwrap();
     assert_eq!(catalog["recipients"], json!([]));
     let registry = state(&home);
-    assert_eq!(registry.profiles.len(), 1);
-    assert_eq!(registry.profiles["codex-cloud"].phase, Phase::Active);
+    assert_eq!(registry.profiles.len(), 2);
+    for name in SENDER_NAMES {
+        assert_eq!(registry.profiles[name].phase, Phase::Active);
+    }
     assert!(registry.local_stdio);
     assert_eq!(
         file,
@@ -761,6 +772,7 @@ fn orca_adds_only_selected_peers_and_reuses_credentials_on_retry() {
     let sender = fs::read_to_string(&sender_file).unwrap();
     let mut peers = BTreeSet::new();
     assert!(select("codex-cloud").is_err());
+    assert!(select("project-cli").is_err());
     for name in ["dot", "instinct", "cue", "muse", "grok-bot"] {
         let selected = select(name).unwrap();
         assert_eq!(selected["state"], "active");
@@ -768,11 +780,11 @@ fn orca_adds_only_selected_peers_and_reuses_credentials_on_retry() {
         assert_ne!(token, sender);
         let added = state(&home);
         peers.insert(name);
-        assert_eq!(added.profiles.len(), peers.len() + 1);
+        assert_eq!(added.profiles.len(), peers.len() + SENDER_NAMES.len());
         assert_eq!(added.profiles[name].phase, Phase::Active);
         assert_eq!(
             tool(
-                &mailbox(&home, "codex-cloud"),
+                &mailbox(&home, "orca-relay"),
                 &sender,
                 "p-999k_recipients",
                 json!({}),
@@ -852,7 +864,7 @@ fn orca_adds_email_to_an_active_peer_without_restarting_the_hub_or_backfilling()
     let prior = state(&home);
     let registry = fs::read(&prior.registration).unwrap();
     let policy = fs::read(&prior.profiles["cue"].policy).unwrap();
-    tool(&mailbox(&home, "codex-cloud"), &sender, "p-999k_send",
+    tool(&mailbox(&home, "orca-relay"), &sender, "p-999k_send",
         json!({"recipient":"cue","body":"synthetic pre-opt-in message","idempotency_key":"before-relay"})).unwrap();
     let boundary = high_water(&home.join(QUEUE)).unwrap();
 
@@ -879,7 +891,7 @@ fn orca_adds_email_to_an_active_peer_without_restarting_the_hub_or_backfilling()
     assert_eq!(targets.len(), 1);
     assert_eq!(targets["cue"].after, boundary);
     assert_eq!(*launch.changes.borrow(), [(RELAY_LABEL.into(), true)]);
-    tool(&mailbox(&home, "codex-cloud"), &sender, "p-999k_send",
+    tool(&mailbox(&home, "orca-relay"), &sender, "p-999k_send",
         json!({"recipient":"cue","body":"synthetic post-opt-in message","idempotency_key":"after-relay"})).unwrap();
     init_selected(&home, "cue", &options, Some(&jobs), true).unwrap();
     targets = read_json(&config_path).unwrap();
@@ -898,7 +910,7 @@ fn setup_hosted_email(home: &Path, id: uuid::Uuid, jobs: &Jobs<'_>) {
         init_with(home, name, options, Some(jobs))
     })
     .unwrap();
-    assert_eq!(state(home).profiles.len(), 1);
+    assert_eq!(state(home).profiles.len(), SENDER_NAMES.len());
     let (id_after, scope, _) = crate::hosted_enrollment::staged_unix(home)
         .unwrap()
         .unwrap();
@@ -983,4 +995,231 @@ fn recovery_loop_manual_wake_survives_interrupted_relay_writes() {
         apply("cue", &opt_in);
         assert!(read_json::<RelayConfig>(&path).unwrap().contains_key("cue"));
     }
+}
+
+const SENDER_NAMES: [&str; 2] = ["project-cli", "orca-relay"];
+
+fn sender_token(home: &Path, name: &str) -> String {
+    fs::read_to_string(state(home).profiles[name].token_file.as_ref().unwrap()).unwrap()
+}
+
+#[test]
+fn orca_fresh_home_separates_project_cli_and_relay_principals() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("hub");
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.path().join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    let file = orca_sender_file_with(&home, |home, name, options| {
+        init_selected(home, name, options, Some(&jobs), false)
+    })
+    .unwrap();
+    let registry = state(&home);
+    assert_eq!(
+        registry.profiles.keys().collect::<Vec<_>>(),
+        ["orca-relay", "project-cli"]
+    );
+    assert!(registry.local_stdio);
+    let [cli, relay] = SENDER_NAMES.map(|name| sender_token(&home, name));
+    assert_ne!(cli, relay);
+    assert_eq!(fs::read_to_string(&file).unwrap(), relay);
+
+    let manual = Options {
+        manual_wake: true,
+        ..orca_options()
+    };
+    let added = init_selected(&home, "cue", &manual, Some(&jobs), true).unwrap();
+    let (_, cue_token) = staged_token(&added);
+    let cue = mailbox(&home, "cue");
+    let [cli_box, relay_box] = SENDER_NAMES.map(|name| mailbox(&home, name));
+
+    // Hosted ingress keeps app routes and drops both sender routes.
+    let paths = ["/cue/mcp", "/project-cli/mcp", "/orca-relay/mcp"];
+    crate::hosted_enrollment::stage_unix_fixture(&home, uuid::Uuid::new_v4(), DEFAULT_PORT, &paths);
+    let (_, hosted, _) = crate::hosted_enrollment::staged_unix(&home)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        scoped_for_test(&home, hosted).unwrap().mcp_paths,
+        ["/cue/mcp"]
+    );
+
+    // A bearer opens its own mailbox and no other.
+    for (owner, foreign) in [
+        (&cli_box, [&relay, &cue_token]),
+        (&relay_box, [&cli, &cue_token]),
+        (&cue, [&cli, &relay]),
+    ] {
+        for token in foreign {
+            assert_eq!(
+                tool(owner, token, "p-999k_inbox", json!({})).unwrap_err(),
+                401
+            );
+        }
+        assert_eq!(
+            tool(owner, &"0".repeat(64), "p-999k_inbox", json!({})).unwrap_err(),
+            401
+        );
+    }
+
+    // One peer and key under two principals stays two requests, and each
+    // sender comes from the credential.
+    let request =
+        json!({"recipient":"cue","body":"synthetic question","idempotency_key":"same-key"});
+    let sent = [(&cli_box, &cli), (&relay_box, &relay)].map(|(owner, token)| {
+        let sent = tool(owner, token, "p-999k_send", request.clone()).unwrap();
+        sent["message"]["id"].as_str().unwrap().to_owned()
+    });
+    assert_ne!(sent[0], sent[1]);
+    for (id, sender) in sent.iter().zip(SENDER_NAMES) {
+        let read = tool(&cue, &cue_token, "p-999k_read", json!({"message_id":id})).unwrap();
+        assert_eq!(read["envelope"]["sender"], sender);
+    }
+    let mut forged = request.clone();
+    forged["sender"] = json!("orca-relay");
+    assert!(tool(&cli_box, &cli, "p-999k_send", forged).is_err());
+
+    // Peers answer a sender mailbox but cannot open a new request to it.
+    assert_eq!(
+        tool(&cue, &cue_token, "p-999k_recipients", json!({})).unwrap()["recipients"],
+        json!([])
+    );
+    for name in SENDER_NAMES {
+        let unsolicited = json!({"recipient":name,"body":"unrelated","idempotency_key":"new"});
+        assert!(tool(&cue, &cue_token, "p-999k_send", unsolicited).is_err());
+    }
+    let replies = sent.each_ref().map(|id| {
+        let answer = json!({"message_id":id,"body":"synthetic answer"});
+        tool(&cue, &cue_token, "p-999k_reply", answer).unwrap()["reply_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let read = tool(
+        &cli_box,
+        &cli,
+        "p-999k_read",
+        json!({"message_id":replies[0]}),
+    )
+    .unwrap();
+    assert_eq!(read["envelope"]["sender"], "cue");
+    assert_eq!(read["envelope"]["in_reply_to"], sent[0].as_str());
+    assert!(
+        tool(
+            &relay_box,
+            &relay,
+            "p-999k_read",
+            json!({"message_id":replies[0]})
+        )
+        .is_err()
+    );
+
+    let unrelated: i64 = Connection::open(home.join(QUEUE))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE body='unrelated'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unrelated, 0);
+
+    // Revoking one sender stops it and leaves the other in service.
+    set_revoked(&registry.registration, "orca-relay", true, true).unwrap();
+    let next = json!({"recipient":"cue","body":"after revoke","idempotency_key":"next"});
+    assert!(tool(&relay_box, &relay, "p-999k_send", next.clone()).is_err());
+    tool(&cli_box, &cli, "p-999k_send", next).unwrap();
+}
+
+#[test]
+fn orca_existing_home_gets_senders_only_by_explicit_init() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("hub");
+    mkdir_private(&home).unwrap();
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.path().join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    let without_socket = Options {
+        apply: true,
+        ..fresh_options(None, None)
+    };
+    init_with(&home, "cue", &without_socket, Some(&jobs)).unwrap();
+    let before = state(&home);
+    let registration = fs::read(&before.registration).unwrap();
+
+    let refused = orca_sender_file_with(&home, |_, _, _| panic!("provisioned on upgrade"))
+        .unwrap_err()
+        .to_string();
+    for name in SENDER_NAMES {
+        assert!(
+            refused.contains(&format!("999k init {name} --home")),
+            "{refused}"
+        );
+    }
+    assert!(state(&home) == before);
+    assert_eq!(fs::read(&before.registration).unwrap(), registration);
+
+    let refused = init_with(&home, "project-cli", &without_socket, Some(&jobs)).unwrap_err();
+    assert!(refused.to_string().contains("--stdio-socket"), "{refused}");
+    for name in SENDER_NAMES {
+        init_with(&home, name, &orca_options(), Some(&jobs)).unwrap();
+    }
+    let file = orca_sender_file_with(&home, |_, _, _| panic!("repeated activation")).unwrap();
+    let old = fs::read_to_string(&file).unwrap();
+    assert_eq!(old, sender_token(&home, "orca-relay"));
+
+    // A retired sender is refused until an explicit init issues a new bearer.
+    remove_with(&home, "orca-relay", Some(&jobs)).unwrap();
+    assert!(orca_sender_file_with(&home, |_, _, _| panic!("restored a retired sender")).is_err());
+    init_with(&home, "orca-relay", &orca_options(), Some(&jobs)).unwrap();
+    let relay = mailbox(&home, "orca-relay");
+    assert_eq!(
+        tool(&relay, &old, "p-999k_inbox", json!({})).unwrap_err(),
+        401
+    );
+    tool(
+        &relay,
+        &sender_token(&home, "orca-relay"),
+        "p-999k_inbox",
+        json!({}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn orca_resumes_an_unfinished_single_sender_first_install() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("hub");
+    mkdir_private(&home).unwrap();
+    write_json(&home.join(".orca-first-install-pending"), &1u8).unwrap();
+    crate::cloud_setup::initialize_home(&home).unwrap();
+    write_json(
+        &home.join(REGISTRATION),
+        &json!({"codex-cloud":{"mailbox":"codex-cloud","revoked":false}}),
+    )
+    .unwrap();
+    let launch = FakeLaunchctl::default();
+    let jobs = Jobs {
+        service: &launch,
+        directory: &root.path().join("LaunchAgents"),
+        executable: &std::env::current_exe().unwrap(),
+        installation: None,
+    };
+    let file = orca_sender_file_with(&home, |home, name, options| {
+        init_with(home, name, options, Some(&jobs))
+    })
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        sender_token(&home, "orca-relay")
+    );
+    assert!(!home.join(".orca-first-install-pending").exists());
 }

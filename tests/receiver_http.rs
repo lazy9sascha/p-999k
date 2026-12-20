@@ -1,5 +1,5 @@
 //! Synthetic main-binary HTTP coverage. No native agent or external connection.
-use radio999k::{
+use p_999k::{
     Delivery, Envelope, Message, Queue, hub_http,
     receiver_api::{Action, Request},
     runtime_admission::Record,
@@ -104,7 +104,7 @@ impl Hub {
             .stderr(Stdio::inherit());
         if receiver {
             let manifest = home.path().join("profiles.json");
-            radio999k::private_file::replace_private(
+            p_999k::private_file::replace_private(
                 &manifest,
                 &serde_json::to_vec(&json!({"registration":registry,"profiles":[
                     {"adapter":"codex-local","route":"/receiver","policy":policy}
@@ -204,14 +204,13 @@ fn a2a_receiver_round_trip() {
     let token = home.join("token");
     let agent = home.join("agent");
     for (path, bytes) in [(&token, TOKEN.as_bytes()), (&agent, A2A_TOKEN.as_bytes())] {
-        radio999k::private_file::replace_private(path, bytes).unwrap();
+        p_999k::private_file::replace_private(path, bytes).unwrap();
     }
     let config = json!({
         "hub_port":origin.port, "hub_token_file":token, "agent_token_file":agent,
         "agent_card_url":format!("http://127.0.0.1:{}/.well-known/agent-card.json",target.port)
     });
-    radio999k::private_file::replace_private(&binding, &serde_json::to_vec(&config).unwrap())
-        .unwrap();
+    p_999k::private_file::replace_private(&binding, &serde_json::to_vec(&config).unwrap()).unwrap();
     let original = origin.send_to("a2a");
     let mut receiver = Command::new(env!("CARGO_BIN_EXE_999k"))
         .env_clear()
@@ -345,12 +344,12 @@ fn a2a_receiver_commits_one_reply_and_resumes_only_known_tasks() {
         assert!(open_stream.is_some());
     });
     let token_file = hub._home.path().join("a2a-token");
-    radio999k::private_file::replace_private(&token_file, TOKEN.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&token_file, TOKEN.as_bytes()).unwrap();
     let agent_token_file = hub._home.path().join("a2a-agent-token");
-    radio999k::private_file::replace_private(&agent_token_file, A2A_TOKEN.as_bytes()).unwrap();
+    p_999k::private_file::replace_private(&agent_token_file, A2A_TOKEN.as_bytes()).unwrap();
     let binding = hub._home.path().join("a2a.json");
     let configure = |stream| {
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &binding,
             &serde_json::to_vec(&json!({
                 "hub_port":hub.port,"hub_token_file":token_file,"endpoint":endpoint,

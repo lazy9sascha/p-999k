@@ -22,12 +22,65 @@ enum Task {
 }
 
 const RECOVERY: &[&str] = &[
+    "recovery_loop_relay_wait_refuses_an_invalid_linked_reply",
+    "recovery_loop_relay_wait_never_picks_among_several_linked_replies",
     "lifecycle::fresh_tests::recovery_loop_manual_wake_survives_interrupted_relay_writes",
     "lifecycle::tests::recovery_loop_connector_rotation_retries_only_the_owned_job",
     "recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures",
     "recovery_loop_mailbox_socket_survives_restart",
     "recovery_loop_changed_binding_skips_reserved_work",
     "recovery_loop_malformed_reservation_fails_closed",
+    "cloud_transport::providers::tests::recovery_loop_tunnel_preflight_follows_the_home_spelling",
+    "migrate_names::tests::recovery_loop_a_migration_holds_every_lock_or_stops",
+    "migrate_names::tests::recovery_loop_a_migration_reads_the_whole_relay_journal",
+    "migrate_names::tests::recovery_loop_a_migration_rewrites_only_the_json_files_of_999k",
+    "migrate_names::tests::recovery_loop_unfinished_migration_closes_the_added_mailbox_queue",
+    "cloud_service::tests::recovery_loop_service_refuses_unsafe_tunnel_files_before_ssh",
+    "recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders",
+];
+
+// Unit and integration cases share the `async_relay::` filter.
+const RELAY_RECOVERY: &[&str] = &[
+    "async_relay::identical_direct_and_relay_requests_stay_separate_and_only_the_relay_is_answered",
+    "async_relay::a_journal_entry_without_a_sender_finishes_only_as_codex_cloud",
+    "async_relay::a_codex_cloud_connector_cannot_relay_a_new_question",
+    "async_relay::a_question_that_codex_cloud_already_sent_is_not_sent_by_the_relay",
+    "async_relay::tests::a_new_entry_records_the_relay_sender_and_the_receipt_reports_it",
+    "async_relay::tests::a_ready_receipt_takes_the_responder_from_the_reply",
+    "async_relay::tests::a_legacy_entry_finishes_as_codex_cloud_and_is_never_resent",
+    "async_relay::tests::an_unconfirmed_legacy_intent_is_refused_and_never_sent",
+    "async_relay::tests::interrupted_intent_resends_the_same_key_and_recovers_the_original",
+    "async_relay::tests::restart_at_each_boundary_never_replays_an_external_effect",
+    "async_relay::tests::a_failed_reply_goes_to_review_and_never_replays",
+    "async_relay::tests::old_uncertain_entry_needs_owner_rearm_and_closed_chat_stays_pending",
+    "async_relay::tests::sweep_sends_duplicate_statuses_to_review",
+    "async_relay::tests::a_lock_contended_question_is_skipped_until_its_holder_finishes",
+    "async_relay::tests::same_question_id_is_rejected_across_peer_scopes_before_send",
+    "async_relay::tests::complete_fails_closed_on_identity_scope_phase_and_missing_work",
+    "async_relay::an_arrival_between_reads_cannot_hide_a_duplicate_reply",
+    "async_relay::a_large_run_window_confirms_once_after_an_over_limit_read",
+    "async_relay::duplicate_exact_statuses_require_review",
+    "async_relay::closed_chat_gets_no_wake_and_lost_result_requires_review",
+    "async_relay::malformed_wake_receipt_is_not_accepted",
+    "async_relay::refused_wake_stops_after_three_attempts_and_rearm_recovers",
+    "async_relay::refused_or_slow_reply_goes_to_review_and_rearm_reposts_once",
+    "async_relay::completion_is_once_only_even_if_invoked_twice",
+    "async_relay::completion_fails_closed_on_wrong_or_missing_identity",
+    "async_relay::tool_session_completes_once_from_the_saved_bot_chat",
+    "async_relay::tool_session_rejects_conflicts_and_recovers_before_claim",
+    "async_relay::pending_and_legacy_accept_never_post_before_the_linked_answer",
+    "async_relay::legacy_accept_checks_tool_session_without_posting",
+    "async_relay::a_new_linked_answer_can_match_the_old_notice",
+    "async_relay::historical_receipt_cannot_prove_an_identical_answer",
+    "async_relay::legacy_receipt_phases_still_deliver_distinct_answers_once",
+    "async_relay::tests::an_interrupted_or_rearmed_acceptance_is_never_posted_again",
+];
+
+const RELAY_VERIFICATION: &[&str] = &[
+    "orca_mail::tests::caller_receipt_requires_named_unambiguous_fields",
+    "orca_mail::tests::a_shifted_or_incomplete_full_window_confirms_nothing",
+    "orca_mail::tests::delivered_narrows_by_preview_fields_and_verifies_exact_full_rows",
+    "orca_mail::tests::large_selected_windows_confirm_within_a_row_sized_bound",
 ];
 
 fn main() -> io::Result<()> {
@@ -142,10 +195,42 @@ fn recovery(rounds: usize) -> io::Result<()> {
                 "receiver_api",
                 "--test",
                 "runtime_mailboxes",
+                "--test",
+                "profile_registry",
+                "--test",
+                "relay_wait_cli",
             ],
             "recovery_loop_",
             RECOVERY,
         )?;
+        rust_tests(
+            &["--bin", "999k", "--test", "codex_events_http"],
+            "async_relay::",
+            RELAY_RECOVERY,
+        )?;
+        rust_tests(&["--bin", "999k"], "orca_mail::tests::", RELAY_VERIFICATION)?;
+        for name in [
+            "lifecycle::fresh_tests::orca_fresh_home_separates_project_cli_and_relay_principals",
+            "lifecycle::fresh_tests::orca_existing_home_gets_senders_only_by_explicit_init",
+            "lifecycle::fresh_tests::orca_resumes_an_unfinished_single_sender_first_install",
+            "codex_mcp::tests::client_accounts_wait_only_for_the_committed_answer",
+            "ask::tests::legacy_send_survives_mailbox_replacement",
+            "ask::tests::legacy_send_without_catalog",
+        ] {
+            rust_tests(&["--bin", "999k"], name, &[name])?;
+        }
+        rust_tests(
+            &["--test", "codex_events_http"],
+            "ask::a_",
+            &[
+                "ask::a_missing_project_cli_credential_never_borrows_codex_cloud",
+                "ask::a_codex_cloud_original_is_not_resumed_or_answered_as_project_cli",
+                "ask::a_codex_cloud_request_is_not_sent_again_under_project_cli",
+                "ask::a_later_codex_cloud_row_does_not_block_a_project_cli_retry",
+            ],
+        )?;
+        let transport = "sender_mailboxes_answer_on_the_private_socket_only";
+        rust_tests(&["--test", "profile_registry"], transport, &[transport])?;
         check(
             &python,
             &[

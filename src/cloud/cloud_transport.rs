@@ -1,16 +1,13 @@
 //! Transport selection and public-origin metadata. This module never probes an origin.
+use p_999k::old_names::{variable_suffix, variables};
 use serde_json::Value;
 use std::{ffi::OsStr, io::Read, path::Path};
 #[path = "cloud_tunnel_providers.rs"]
 mod providers;
 pub(crate) use providers::Provider;
 
-const TUNNEL_ENV: &str = "RADIO999K_TUNNEL";
-const LEGACY_TUNNEL_ENV: &str = "PIGEONMQ_TUNNEL";
-const PUBLIC_URL_ENV: &str = "RADIO999K_PUBLIC_URL";
-const LEGACY_PUBLIC_URL_ENV: &str = "PIGEONMQ_PUBLIC_URL";
 const MAX_ENV_FILE_BYTES: usize = 4096;
-pub(crate) const TUNNEL_MODE_REQUIRED: &str = "tunnel_mode_required. Set RADIO999K_TUNNEL=external and RADIO999K_PUBLIC_URL for a reverse tunnel on your own domain, for example Cloudflare Tunnel. This is the recommended option. For testing without a domain, set RADIO999K_TUNNEL=tunnl. tunnl.gg can read your traffic. Its free URLs expire. For loopback testing only, pass --local-only.";
+pub(crate) const TUNNEL_MODE_REQUIRED: &str = "tunnel_mode_required. Set P999K_TUNNEL=external and P999K_PUBLIC_URL for a reverse tunnel on your own domain, for example Cloudflare Tunnel. This is the recommended option. For testing without a domain, set P999K_TUNNEL=tunnl. tunnl.gg can read your traffic. Its free URLs expire. For loopback testing only, pass --local-only.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Transport {
@@ -29,18 +26,20 @@ impl Transport {
             return Self::from_env_file(path);
         }
         Self::from_config(
-            std::env::var_os(TUNNEL_ENV)
-                .or_else(|| std::env::var_os(LEGACY_TUNNEL_ENV))
+            variables("TUNNEL")
+                .iter()
+                .find_map(std::env::var_os)
                 .as_deref(),
-            std::env::var_os(PUBLIC_URL_ENV)
-                .or_else(|| std::env::var_os(LEGACY_PUBLIC_URL_ENV))
+            variables("PUBLIC_URL")
+                .iter()
+                .find_map(std::env::var_os)
                 .as_deref(),
         )
     }
 
     fn from_env_file(path: &Path) -> Result<Self, &'static str> {
         let mut contents = String::new();
-        radio999k::private_file::open_private_file(path)
+        p_999k::private_file::open_private_file(path)
             .map_err(|_| "tunnel_env_file_unavailable")?
             .take(MAX_ENV_FILE_BYTES as u64 + 1)
             .read_to_string(&mut contents)
@@ -55,9 +54,10 @@ impl Transport {
                 continue;
             }
             let (key, value) = line.split_once('=').ok_or("invalid_tunnel_env_file")?;
-            let slot = match key.trim() {
-                TUNNEL_ENV | LEGACY_TUNNEL_ENV => &mut mode,
-                PUBLIC_URL_ENV | LEGACY_PUBLIC_URL_ENV => &mut public_url,
+            // Two spellings of one setting are a duplicate, even with equal values.
+            let slot = match variable_suffix(key.trim()) {
+                Some("TUNNEL") => &mut mode,
+                Some("PUBLIC_URL") => &mut public_url,
                 _ => return Err("invalid_tunnel_env_file"),
             };
             let value = value.trim();
@@ -161,7 +161,7 @@ mod tests {
     fn external_origin_requires_an_explicit_mode() {
         let tunnl = Some(OsStr::new("tunnl"));
         let external = Some(OsStr::new("external"));
-        let url = Some(OsStr::new("https://Pigeon.Example:443/"));
+        let url = Some(OsStr::new("https://P999K.Example:443/"));
         assert_eq!(
             Transport::from_config(None, None),
             Err(TUNNEL_MODE_REQUIRED)
@@ -178,14 +178,14 @@ mod tests {
         }
         assert_eq!(
             Transport::from_config(external, url),
-            Ok(Transport::External("https://pigeon.example".into()))
+            Ok(Transport::External("https://p999k.example".into()))
         );
         assert_eq!(
             Transport::from_config(external, None),
             Err("external_tunnel_requires_public_url")
         );
         assert_eq!(
-            Transport::from_config(external, Some(OsStr::new("http://pigeon.example"))),
+            Transport::from_config(external, Some(OsStr::new("http://p999k.example"))),
             Err("invalid_public_origin")
         );
         let invalid = Some(OsStr::new("invalid"));
@@ -205,8 +205,8 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         for (input, expected) in [
             (
-                "# External proxy\r\n\r\nPIGEONMQ_PUBLIC_URL=https://Pigeon.Example/\r\nPIGEONMQ_TUNNEL = external\r\n",
-                Ok(Transport::External("https://pigeon.example".into())),
+                "# External proxy\r\n\r\nPIGEONMQ_PUBLIC_URL=https://P999K.Example/\r\nPIGEONMQ_TUNNEL = external\r\n",
+                Ok(Transport::External("https://p999k.example".into())),
             ),
             (
                 "PIGEONMQ_TUNNEL=tunnl\n",
@@ -221,7 +221,7 @@ mod tests {
                 Err("invalid_tunnel_env_file"),
             ),
             (
-                "PIGEONMQ_PUBLIC_URL=https://pigeon.example\n",
+                "PIGEONMQ_PUBLIC_URL=https://p999k.example\n",
                 Err("tunnel_env_file_requires_mode"),
             ),
             (
@@ -280,20 +280,20 @@ mod tests {
     fn configured_origin_rejects_endpoint_or_credential_components() {
         for value in [
             "",
-            "http://pigeon.example",
-            "https://user@pigeon.example",
-            "https://@pigeon.example",
-            "https://pigeon.example/path",
-            "https://pigeon.example/.",
-            "https://pigeon.example/%2e%2e",
-            "https://pigeon.example//",
-            "https://pigeon.example\\",
-            "https:////pigeon.example",
-            "https://pigeon.example?key=x",
-            "https://pigeon.example#x",
-            "https://pigeon.example:444",
-            " https://pigeon.example",
-            "https://pigeon.example\n",
+            "http://p999k.example",
+            "https://user@p999k.example",
+            "https://@p999k.example",
+            "https://p999k.example/path",
+            "https://p999k.example/.",
+            "https://p999k.example/%2e%2e",
+            "https://p999k.example//",
+            "https://p999k.example\\",
+            "https:////p999k.example",
+            "https://p999k.example?key=x",
+            "https://p999k.example#x",
+            "https://p999k.example:444",
+            " https://p999k.example",
+            "https://p999k.example\n",
         ] {
             assert!(public_origin(value).is_err());
         }

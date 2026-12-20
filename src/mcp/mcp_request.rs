@@ -180,6 +180,25 @@ pub fn registered_mailbox_fields<'a>(
     Ok(object)
 }
 
+/// Parse the wait contract shared by the registered Muse and Grok routes.
+pub fn registered_wait(arguments: &Value) -> std::result::Result<(u64, Option<&str>), HttpFault> {
+    let args = registered_mailbox_fields(arguments, &["timeout_ms"], &["in_reply_to"])?;
+    let timeout = args["timeout_ms"]
+        .as_u64()
+        .filter(|value| *value <= 10000)
+        .ok_or((400, "invalid_timeout"))?;
+    let original = args
+        .get("in_reply_to")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| crate::deferred_mailbox::identifier(id).is_ok())
+                .ok_or((400, "invalid_fields"))
+        })
+        .transpose()?;
+    Ok((timeout, original))
+}
+
 /// Parse the ordinary send contract shared by the registered Muse and Grok routes.
 pub fn registered_send<'a>(
     sender: &str,

@@ -436,13 +436,14 @@ impl Queue {
                 })
             };
             let dot = owner("dot");
-            let cloud = owner("pigeonmq-cloud-dot");
-            const OWNER: &str = "owner IN (?1,?2)";
-            const ACTIVE: &str = "active = 1 AND (expires = 0 OR expires > ?3)";
+            let cloud = owner(crate::old_names::DOT_PRINCIPAL);
+            let old = owner(crate::old_names::OLD_DOT_PRINCIPAL);
+            const OWNER: &str = "owner IN (?1,?2,?3)";
+            const ACTIVE: &str = "active = 1 AND (expires = 0 OR expires > ?4)";
             let mut subs = connection.prepare(&format!(
                 "SELECT id, owner, url, ({ACTIVE}) FROM dot_event_subscriptions WHERE {OWNER}"
             ))?;
-            let mut rows = subs.query(params![dot, cloud, now_s])?;
+            let mut rows = subs.query(params![dot, cloud, old, now_s])?;
             let mut active_subscriptions = 0;
             let mut inactive_subscriptions = 0;
             let mut mismatched_active_subscriptions = 0;
@@ -480,7 +481,7 @@ impl Queue {
             }
             let has_diagnostics: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dot_subscription_diagnostic')", [], |row| row.get(0))?;
             let last_subscribe_rejected_reason = if has_diagnostics {
-                connection.query_row(&format!("SELECT reason FROM dot_subscription_diagnostic WHERE {OWNER} AND outcome='rejected' ORDER BY observed_at DESC LIMIT 1"), params![dot, cloud], |row| row.get(0)).optional()?.flatten()
+                connection.query_row(&format!("SELECT reason FROM dot_subscription_diagnostic WHERE {OWNER} AND outcome='rejected' ORDER BY observed_at DESC LIMIT 1"), params![dot, cloud, old], |row| row.get(0)).optional()?.flatten()
             } else {
                 None
             };
@@ -767,12 +768,12 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dot_event_subscriptions VALUES ('s2','pigeonmq-cloud-dot','https://b','sec',NULL,NULL,?1,1)",
+            "INSERT INTO dot_event_subscriptions VALUES ('s2','999k-cloud-dot','https://b','sec',NULL,NULL,?1,1)",
             params![now_s + 3600.0],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dot_event_subscriptions VALUES ('s3','generation/pigeonmq-cloud-dot','https://c','sec',NULL,NULL,?1,0)",
+            "INSERT INTO dot_event_subscriptions VALUES ('s3','generation/999k-cloud-dot','https://c','sec',NULL,NULL,?1,0)",
             params![now_s + 3600.0],
         )
         .unwrap();

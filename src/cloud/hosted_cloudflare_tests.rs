@@ -20,7 +20,11 @@ fn installation() -> Uuid {
 }
 
 fn tunnel() -> serde_json::Value {
-    json!({"id":ID, "name":format!("pigeonmq-{INSTALLATION}"),
+    tunnel_as(ResourceNames::Current)
+}
+
+fn tunnel_as(names: ResourceNames) -> serde_json::Value {
+    json!({"id":ID, "name":names.tunnel(installation()),
            "account_tag":ACCOUNT,"config_src":"cloudflare"})
 }
 
@@ -30,7 +34,11 @@ fn dns(comment: &str) -> serde_json::Value {
 }
 
 fn marker() -> String {
-    format!("pigeonmq installation {INSTALLATION}")
+    ResourceNames::Current.marker(installation())
+}
+
+fn marker_as(names: ResourceNames) -> String {
+    names.marker(installation())
 }
 
 struct Step {
@@ -115,19 +123,30 @@ fn lookup_dns(result: serde_json::Value) -> Step {
 }
 
 fn lookup_tunnel(result: serde_json::Value) -> Step {
+    lookup_tunnel_as(ResourceNames::Current, result)
+}
+
+/// The second lookup that finds a tunnel made before the rename.
+fn lookup_legacy_tunnel(result: serde_json::Value) -> Step {
+    lookup_tunnel_as(ResourceNames::Legacy, result)
+}
+
+fn lookup_tunnel_as(names: ResourceNames, result: serde_json::Value) -> Step {
     Step::result(
         "GET",
         format!(
-            "{}?name=pigeonmq-{INSTALLATION}&is_deleted=false&page=1&per_page=100",
+            "{}?name={}&is_deleted=false&page=1&per_page=100",
             tunnels_path(),
+            names.tunnel(installation()),
         ),
         result,
     )
 }
 
 fn create_tunnel() -> Step {
-    Step::result("POST", tunnels_path(), tunnel())
-        .body(json!({"name":format!("pigeonmq-{INSTALLATION}"),"config_src":"cloudflare"}))
+    Step::result("POST", tunnels_path(), tunnel()).body(
+        json!({"name":ResourceNames::Current.tunnel(installation()),"config_src":"cloudflare"}),
+    )
 }
 
 fn configure() -> Step {
@@ -149,7 +168,7 @@ fn configure_unix(nonce: &str, paths: &[&str]) -> Step {
         .map(|path| {
             json!({
                 "hostname": HOST, "path": format!("^{path}$"),
-                "service": format!("unix:/private/tmp/pmq-{nonce}/hub.sock"),
+                "service": format!("unix:/private/tmp/p999k-{nonce}/hub.sock"),
                 "originRequest": {"httpHostHeader": "127.0.0.1:54843"}
             })
         })
@@ -171,9 +190,13 @@ fn zone_count(info: serde_json::Value) -> Step {
 }
 
 fn create_dns() -> Step {
-    Step::result("POST", dns_path(), dns(&marker())).body(json!({
+    create_dns_as(ResourceNames::Current)
+}
+
+fn create_dns_as(names: ResourceNames) -> Step {
+    Step::result("POST", dns_path(), dns(&marker_as(names))).body(json!({
         "type":"CNAME","name":HOST,"content":format!("{ID}.cfargotunnel.com"),
-        "proxied":true,"ttl":1,"comment":marker()
+        "proxied":true,"ttl":1,"comment":marker_as(names)
     }))
 }
 
@@ -264,6 +287,7 @@ async fn reconciles_definite_and_uncertain_dns_outcomes_without_duplicate_create
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure(),
@@ -363,9 +387,11 @@ async fn keeps_an_unknown_tunnel_create_pending_when_the_list_is_empty() {
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel().status(503),
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
     ])
     .await;
     let mut state = CloudflareResources::default();
@@ -402,7 +428,12 @@ async fn keeps_an_unknown_tunnel_create_pending_when_the_list_is_empty() {
 
 #[tokio::test]
 async fn never_creates_a_tunnel_without_saving_the_attempt() {
-    let (provider, server) = fixture(vec![lookup_dns(json!([])), lookup_tunnel(json!([]))]).await;
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
+    ])
+    .await;
     let mut state = CloudflareResources::default();
     assert!(matches!(
         provider
@@ -467,6 +498,7 @@ async fn refuses_dns_creation_at_quota_or_with_invalid_count() {
         let (mut provider, server) = fixture(vec![
             lookup_dns(json!([])),
             lookup_tunnel(json!([])),
+            lookup_legacy_tunnel(json!([])),
             create_tunnel(),
             get_token(),
             configure(),
@@ -501,6 +533,7 @@ async fn provisions_with_one_record_left_and_reprovisions_at_quota() {
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure(),
@@ -565,6 +598,7 @@ async fn reserves_a_hostname_without_publishing_a_peer_route() {
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure().body(json!({"config":{"ingress":[{"service":"http_status:404"}]}})),
@@ -596,6 +630,7 @@ async fn publishes_explicit_paths_on_one_tunnel_and_keeps_default_denial() {
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure().body(json!({"config":{"ingress":[
@@ -636,22 +671,23 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
     )
     .body(json!({"config":{"ingress":[
         {"hostname":HOST,"path":"^/dot/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":r"^/\.well-known/oauth-protected-resource/dot/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":"^/muse/mcp$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"hostname":HOST,"path":"^/muse/pair$",
-         "service":"unix:/private/tmp/pmq-0123456789abcdef0123456789abcdef/hub.sock",
+         "service":"unix:/private/tmp/p999k-0123456789abcdef0123456789abcdef/hub.sock",
          "originRequest":{"httpHostHeader":"127.0.0.1:54843"}},
         {"service":"http_status:404"}
     ]}}));
     let (provider, server) = fixture(vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure,
@@ -674,6 +710,61 @@ async fn unix_ingress_uses_only_opaque_socket_and_deny_default() {
         .await
         .unwrap();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn ingress_names_the_directory_of_the_requested_layout_and_verifies_a_live_legacy_rule() {
+    use crate::hosted_origin::UnixOrigin;
+    let nonce = "0123456789abcdef0123456789abcdef";
+    for (kind, prefix) in [("unix_v1", "pmq-"), ("unix_v2", "p999k-")] {
+        let origin = UnixOrigin::parse_kind(kind, nonce).unwrap();
+        assert_eq!(
+            origin.socket_path(),
+            format!("/private/tmp/{prefix}{nonce}/hub.sock")
+        );
+        let rules = ingress_rules(HOST, 54843, Some(&origin), &["/muse/mcp"]);
+        assert!(rules.iter().take(2).all(|rule| {
+            rule["service"] == json!(format!("unix:/private/tmp/{prefix}{nonce}/hub.sock"))
+        }));
+        // Published rules are verified in the layout that was requested. The other layout
+        // never matches, so an installation cannot silently move its directory.
+        let live = Step::result(
+            "GET",
+            format!("{}/{ID}/configurations", tunnels_path()),
+            json!({"config":{"ingress":rules}}),
+        );
+        let resources = CloudflareResources {
+            tunnel: ResourceState::Known(ID.to_owned()),
+            dns_record: ResourceState::Known(DNS_ID.to_owned()),
+            selected_routes: Some(vec!["/muse/mcp".into()]),
+            ..Default::default()
+        };
+        let other = if kind == "unix_v1" {
+            UnixOrigin::parse_kind("unix_v2", nonce).unwrap()
+        } else {
+            origin.legacy()
+        };
+        let (provider, server) = fixture(vec![live]).await;
+        let (_, published) = provider
+            .published_routes(&resources, HOST, 54843, Some(&origin), &[])
+            .await
+            .unwrap();
+        assert_eq!(published, ["/muse/mcp"]);
+        server.await.unwrap();
+        let (provider, server) = fixture(vec![Step::result(
+            "GET",
+            format!("{}/{ID}/configurations", tunnels_path()),
+            json!({"config":{"ingress":ingress_rules(HOST, 54843, Some(&origin), &["/muse/mcp"])}}),
+        )])
+        .await;
+        assert!(matches!(
+            provider
+                .published_routes(&resources, HOST, 54843, Some(&other), &[])
+                .await,
+            Err(ProvisionError::Conflict)
+        ));
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -704,6 +795,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
         vec![
             lookup_dns(json!([])),
             lookup_tunnel(json!([])),
+            lookup_legacy_tunnel(json!([])),
             lost_tunnel,
             lookup_dns(json!([])),
             lookup_tunnel(json!([tunnel()])),
@@ -723,7 +815,7 @@ async fn operator_reopens_sqlite_and_reconciles_a_lost_tunnel_create_response() 
     .await;
     let api = provider.api;
     // Use the same synthetic management token that the provider fixture expects.
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let mut operator = crate::Operator::from_home(home.path()).unwrap();
     operator.cloudflare.api = api.clone();
@@ -815,6 +907,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     let mut steps = vec![
         lookup_dns(json!([])),
         lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
         create_tunnel(),
         get_token(),
         configure(&dot),
@@ -924,7 +1017,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
             .collect(),
     )
     .await;
-    radio999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
+    p_999k::private_file::replace_private(&home.path().join("cloudflare.key"), API.as_bytes())
         .unwrap();
     let settings = home.path().join("settings.json");
     let mut config: serde_json::Value =
@@ -934,7 +1027,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     let rotated =
         json!({"issuer":"https://replacement.cloudflareaccess.com","audience":"b".repeat(64)});
     config["dot_oauth"] = binding.clone();
-    radio999k::private_file::replace_private(&settings, &serde_json::to_vec(&config).unwrap())
+    p_999k::private_file::replace_private(&settings, &serde_json::to_vec(&config).unwrap())
         .unwrap();
     let open = || {
         let mut instance = crate::Operator::from_home(home.path()).unwrap();
@@ -947,7 +1040,7 @@ async fn approved_reservation_attaches_peers_to_the_same_owned_tunnel() {
     };
     operator = open();
     let endpoint = format!("/v1/enrollments/{id}/finish-unix");
-    let payload = |routes: &[&str]| Some(json!({"kind":"unix_v1", "nonce":nonce, "routes":routes}));
+    let payload = |routes: &[&str]| Some(json!({"kind":"unix_v2", "nonce":nonce, "routes":routes}));
     let finish = async |operator: &crate::Operator, routes: &[&str]| {
         call(operator, Method::POST, &endpoint, &proof, payload(routes)).await
     };
@@ -1278,7 +1371,7 @@ async fn fixed_unix_registration_requires_its_implicit_tracked_dot_app() {
     operator.cloudflare.api = provider.api;
     operator.cloudflare.authorization = provider.authorization;
     let path = format!("/v1/enrollments/{id}/finish-unix");
-    let payload = Some(json!({"kind":"unix_v1","nonce":nonce}));
+    let payload = Some(json!({"kind":"unix_v2","nonce":nonce}));
     assert_eq!(
         crate::tests::call(&operator, Method::POST, &path, &proof, payload.clone())
             .await
@@ -1471,7 +1564,7 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             Method::POST,
             &format!("/v1/enrollments/{id}/finish-unix"),
             &proof,
-            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":requested})),
+            Some(json!({"kind":"unix_v2","nonce":nonce,"routes":requested})),
         )
         .await;
         assert_eq!(actual, status, "request {requested:?}");
@@ -1518,7 +1611,7 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
             Method::POST,
             &format!("/v1/enrollments/{id}/finish-unix"),
             &proof,
-            Some(json!({"kind":"unix_v1","nonce":nonce,"routes":routes})),
+            Some(json!({"kind":"unix_v2","nonce":nonce,"routes":routes})),
         )
         .await
     };
@@ -1534,4 +1627,221 @@ async fn failed_dot_request_can_retry_after_other_cumulative_requests_succeed() 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(response["dot_oauth"], current);
     server.await.unwrap();
+}
+
+async fn provision_once(
+    provider: &CloudflareProvisioner,
+    state: &mut CloudflareResources,
+) -> Result<ProvisionedTunnel, ProvisionError> {
+    provider
+        .provision(installation(), HOST, 54843, &["/muse/mcp"], state, |_| {
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_new_installation_creates_only_the_current_names() {
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
+        create_tunnel(),
+        get_token(),
+        configure(),
+        zone_count(json!({"total_count":10})),
+        create_dns_as(ResourceNames::Current),
+    ])
+    .await;
+    let mut state = CloudflareResources::default();
+    provision_once(&provider, &mut state).await.unwrap();
+    assert_eq!(state.tunnel, ResourceState::Known(ID.to_owned()));
+    assert_eq!(state.dns_record, ResourceState::Known(DNS_ID.to_owned()));
+    assert_eq!(
+        ResourceNames::Current.tunnel(installation()),
+        format!("p-999k-{INSTALLATION}")
+    );
+    assert_eq!(marker(), format!("p-999k installation {INSTALLATION}"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_installation_is_reused_and_retried_without_a_second_resource() {
+    let legacy = ResourceNames::Legacy;
+    let saved = || CloudflareResources {
+        tunnel: ResourceState::Known(ID.to_owned()),
+        dns_record: ResourceState::Known(DNS_ID.to_owned()),
+        ..Default::default()
+    };
+    // Reuse and a retry. Neither writes anything but the idempotent ingress.
+    let pass = || {
+        vec![
+            lookup_dns(json!([dns(&marker_as(legacy))])),
+            lookup_tunnel(json!([])),
+            lookup_legacy_tunnel(json!([tunnel_as(legacy)])),
+            get_token(),
+            configure(),
+        ]
+    };
+    let mut steps = pass();
+    steps.extend(pass());
+    let (provider, server) = fixture(steps).await;
+    let mut state = saved();
+    for _ in 0..2 {
+        provision_once(&provider, &mut state).await.unwrap();
+        assert_eq!(state, saved());
+    }
+    server.await.unwrap();
+
+    // The DNS record still to be created follows the tunnel's form.
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([tunnel_as(legacy)])),
+        get_token(),
+        configure(),
+        zone_count(json!({"total_count":10})),
+        create_dns_as(legacy),
+    ])
+    .await;
+    let mut state = CloudflareResources {
+        tunnel: ResourceState::Known(ID.to_owned()),
+        ..Default::default()
+    };
+    provision_once(&provider, &mut state).await.unwrap();
+    assert_eq!(state.dns_record, ResourceState::Known(DNS_ID.to_owned()));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tunnel_attempt_from_before_the_rename_is_adopted_not_duplicated() {
+    let legacy = ResourceNames::Legacy;
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([tunnel_as(legacy)])),
+        get_token(),
+        configure(),
+        zone_count(json!({"total_count":10})),
+        create_dns_as(legacy),
+    ])
+    .await;
+    let mut state = CloudflareResources {
+        tunnel: ResourceState::Attempted,
+        ..Default::default()
+    };
+    provision_once(&provider, &mut state).await.unwrap();
+    assert_eq!(state.tunnel, ResourceState::Known(ID.to_owned()));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_tunnel_without_saved_state_is_a_conflict_not_a_second_tunnel() {
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([tunnel_as(ResourceNames::Legacy)])),
+    ])
+    .await;
+    let mut state = CloudflareResources::default();
+    assert!(matches!(
+        provision_once(&provider, &mut state).await,
+        Err(ProvisionError::Conflict)
+    ));
+    assert_eq!(state, CloudflareResources::default());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_saved_tunnel_that_is_missing_in_both_forms_fails_closed() {
+    let (provider, server) = fixture(vec![
+        lookup_dns(json!([])),
+        lookup_tunnel(json!([])),
+        lookup_legacy_tunnel(json!([])),
+    ])
+    .await;
+    let mut state = CloudflareResources {
+        tunnel: ResourceState::Known(ID.to_owned()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        provision_once(&provider, &mut state).await,
+        Err(ProvisionError::Conflict)
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_look_alike_tunnel_or_marker_is_refused_and_a_mixed_pair_is_a_conflict() {
+    let other = Uuid::new_v4();
+    let known = || CloudflareResources {
+        tunnel: ResourceState::Known(ID.to_owned()),
+        dns_record: ResourceState::Known(DNS_ID.to_owned()),
+        ..Default::default()
+    };
+    // The DNS comment must be exactly one of the two forms for this installation.
+    for comment in [
+        format!("pigeonmq installation {other}"),
+        format!("p-999k installation {other}"),
+        format!("pigeonmq installation {INSTALLATION} "),
+        format!("pigeonmq installation {INSTALLATION}x"),
+        format!("pigeonmq-installation {INSTALLATION}"),
+        format!("P-999K installation {INSTALLATION}"),
+        format!("p-999k  installation {INSTALLATION}"),
+        format!("p999k installation {INSTALLATION}"),
+        INSTALLATION.to_owned(),
+        String::new(),
+    ] {
+        let (provider, server) = fixture(vec![lookup_dns(json!([dns(&comment)]))]).await;
+        let mut state = known();
+        assert!(
+            matches!(
+                provision_once(&provider, &mut state).await,
+                Err(ProvisionError::Conflict)
+            ),
+            "{comment:?}"
+        );
+        assert_eq!(state, known());
+        server.await.unwrap();
+    }
+    // A mixed pair never passes. The tunnel and the record must use one form.
+    for (tunnel_form, marker_form) in [
+        (ResourceNames::Current, ResourceNames::Legacy),
+        (ResourceNames::Legacy, ResourceNames::Current),
+    ] {
+        let mut steps = vec![lookup_dns(json!([dns(&marker_as(marker_form))]))];
+        steps.push(lookup_tunnel(json!(match tunnel_form {
+            ResourceNames::Current => vec![tunnel()],
+            ResourceNames::Legacy => vec![],
+        })));
+        if tunnel_form == ResourceNames::Legacy {
+            steps.push(lookup_legacy_tunnel(json!([tunnel_as(tunnel_form)])));
+        }
+        let (provider, server) = fixture(steps).await;
+        let mut state = known();
+        assert!(matches!(
+            provision_once(&provider, &mut state).await,
+            Err(ProvisionError::Conflict)
+        ));
+        server.await.unwrap();
+    }
+    // A tunnel with another installation's name, or another tenant, is not owned.
+    for foreign in [
+        json!({"id":ID,"name":format!("pigeonmq-{other}"),"account_tag":ACCOUNT,"config_src":"cloudflare"}),
+        json!({"id":ID,"name":format!("p-999k-{INSTALLATION}"),"account_tag":"4".repeat(32),"config_src":"cloudflare"}),
+        json!({"id":ID,"name":format!("p-999k-{INSTALLATION}"),"account_tag":ACCOUNT,"config_src":"local"}),
+    ] {
+        // Another name is not even listed under this one, so the legacy name is tried next.
+        let listed = foreign["name"] == json!(ResourceNames::Current.tunnel(installation()));
+        let mut steps = vec![lookup_dns(json!([])), lookup_tunnel(json!([foreign]))];
+        if !listed {
+            steps.push(lookup_legacy_tunnel(json!([])));
+        }
+        let (provider, server) = fixture(steps).await;
+        let mut state = known();
+        state.dns_record = ResourceState::New;
+        let result = provision_once(&provider, &mut state).await;
+        assert!(matches!(result, Err(ProvisionError::Conflict)));
+        server.await.unwrap();
+    }
 }

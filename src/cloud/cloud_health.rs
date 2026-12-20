@@ -2,7 +2,8 @@
 use super::{QUEUE, RUN_LOCK, STATE_FILE};
 use crate::{cloud_transport, mailbox_startup};
 use futures_util::future::join_all;
-use radio999k::{
+use p_999k::old_names::file;
+use p_999k::{
     Queue,
     events::callback_transport::validate_public_addresses,
     grok_wake, mailbox_catalog as catalog,
@@ -45,7 +46,7 @@ fn state_file(path: &Path, limit: u64) -> Option<Value> {
 }
 
 fn runner_active(home: &Path) -> bool {
-    let Ok(lock) = open_private_file(&home.join(RUN_LOCK)) else {
+    let Ok(lock) = open_private_file(&file(home, RUN_LOCK)) else {
         return false;
     };
     // The runner owns an exclusive lock. Checking it never creates the file.
@@ -527,7 +528,7 @@ async fn tunnel_health(
 
 pub(super) async fn report(home: &Path, probe_public: bool) -> (Value, bool) {
     let active = runner_active(home);
-    let state = state_file(&home.join(STATE_FILE), RUNTIME_STATE_LIMIT).unwrap_or(Value::Null);
+    let state = state_file(&file(home, STATE_FILE), RUNTIME_STATE_LIMIT).unwrap_or(Value::Null);
     let hub = if !active {
         Err("runner_inactive")
     } else if state.is_null() {
@@ -554,7 +555,7 @@ pub(super) async fn report(home: &Path, probe_public: bool) -> (Value, bool) {
     let queue_home = home.to_owned();
     let backlog = tokio::task::spawn_blocking(move || {
         super::private_home(&queue_home).ok()?;
-        Queue::inspect_never_claimed_backlog(&queue_home.join(QUEUE)).ok()
+        Queue::inspect_never_claimed_backlog(&file(&queue_home, QUEUE)).ok()
     })
     .await
     .ok()

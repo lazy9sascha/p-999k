@@ -1,6 +1,6 @@
 //! Private, explicitly mounted local mailbox registration. The normal runner never loads it.
 use crate::codex_mcp::{Identity, Profile};
-use radio999k::{
+use p_999k::{
     Queue, mailbox_catalog as catalog, mailbox_generation as generation,
     private_file::open_private_file, registration,
 };
@@ -92,7 +92,7 @@ impl LocalIdentity {
     pub(crate) fn tool_enabled(&self, name: &str) -> bool {
         self.capability.tools().any(|(tool, operation)| {
             tool == name
-                || (matches!(name, radio999k::mailbox_tools::READ_THREAD | "p-999k_inbox")
+                || (matches!(name, p_999k::mailbox_tools::READ_THREAD | "p-999k_inbox")
                     && operation == "read")
         })
     }
@@ -176,6 +176,8 @@ fn root(home: &Path, create_home: bool) -> io::Result<PathBuf> {
         return Err(err);
     }
     let home = owner_directory(home)?;
+    // Check before any lock, directory, or queue is created below this home.
+    p_999k::old_names::unfinished(&home)?;
     let root = home.join(ROOT);
     if create_home
         && matches!(root.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
@@ -403,7 +405,7 @@ pub(crate) fn init(home: &Path, name: &str, apply: bool) -> io::Result<Value> {
             // Publish the binding last. An interrupted partial setup never enables a route.
             let mut manifest = json!({"mailbox":name,"capability":capability});
             if before.is_none() {
-                manifest["generation"] = json!(generation::new_storage());
+                manifest["generation"] = json!(generation::new_storage(&root));
             }
             create(&dir.join(MANIFEST), &serde_json::to_vec(&manifest)?)?;
             true

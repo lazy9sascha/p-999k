@@ -1149,6 +1149,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "p-999k"
+version = "0.3.18"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "disposable-emails",
+ "futures-util",
+ "hmac",
+ "http",
+ "http-body-util",
+ "httparse",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "lettre",
+ "libc",
+ "plist",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "rustls",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1377,45 +1416,6 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "radio999k"
-version = "0.3.18"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "disposable-emails",
- "futures-util",
- "hmac",
- "http",
- "http-body-util",
- "httparse",
- "hyper",
- "hyper-util",
- "jsonwebtoken",
- "lettre",
- "libc",
- "plist",
- "reqwest",
- "rmcp",
- "rusqlite",
- "rustls",
- "security-framework",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
 
 [[package]]
 name = "rand"

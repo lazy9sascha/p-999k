@@ -36,7 +36,7 @@
     ]
   },
   "email_relay": {
-    "registration": "/absolute/path/to/private/hub-home/pigeonmq-cloud-registration.json",
+    "registration": "/absolute/path/to/private/hub-home/999k-cloud-registration.json",
     "state": "/absolute/path/to/private/arrival-cursor.json",
     "command": "/absolute/path/to/installed/private-email-command",
     "mailboxes": ["cue", "instinct"],

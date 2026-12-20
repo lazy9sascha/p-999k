@@ -1,8 +1,8 @@
 //! Source: PigeonMQ e399161, src/codex_events.rs (MIT).
 //! Codex binding of the shared Events runtime. No alternate listener or queue.
 use crate::{auth, codex_mcp::Profile};
-use radio999k::mailbox_catalog as catalog;
-use radio999k::{
+use p_999k::mailbox_catalog as catalog;
+use p_999k::{
     events::callback_transport::{
         CallbackError, CallbackResponse, CallbackTransport, SignedCallback,
     },
@@ -57,18 +57,19 @@ impl Runtime {
         let mailbox = catalog::codex().mailbox;
         let generation = generation.unwrap_or(mailbox).to_owned();
         let policy: PolicySource = Arc::new(move || {
-            let current = radio999k::mailbox_generation::active_storage(&queue, mailbox).map_err(
-                |error| match error {
-                    radio999k::Error::Schema(_) | radio999k::Error::Invalid(_) => PreflightError {
-                        code: -32602,
-                        reason: "requires_current_schema_queue",
-                    },
-                    _ => PreflightError {
-                        code: -32003,
-                        reason: "mailbox_generation_unavailable",
-                    },
-                },
-            )?;
+            let current =
+                p_999k::mailbox_generation::active_storage(&queue, mailbox).map_err(|error| {
+                    match error {
+                        p_999k::Error::Schema(_) | p_999k::Error::Invalid(_) => PreflightError {
+                            code: -32602,
+                            reason: "requires_current_schema_queue",
+                        },
+                        _ => PreflightError {
+                            code: -32003,
+                            reason: "mailbox_generation_unavailable",
+                        },
+                    }
+                })?;
             if current.as_deref() != Some(generation.as_str()) {
                 return Err(PreflightError {
                     code: -32003,

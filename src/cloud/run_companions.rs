@@ -1,6 +1,7 @@
 //! The optional private launchd companions.
 use super::{Args, QUEUE};
-use radio999k::{mailbox_catalog as catalog, private_file::MAX_PRIVATE_CONFIG_BYTES};
+use p_999k::old_names::file;
+use p_999k::{mailbox_catalog as catalog, private_file::MAX_PRIVATE_CONFIG_BYTES};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -22,7 +23,7 @@ use tokio::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
+pub(crate) struct Manifest {
     version: u32,
     queue_identity: QueueIdentity,
     dot_tunnel: Option<Tunnel>,
@@ -111,7 +112,7 @@ impl Manifest {
                 || !absolute(&relay.state)
                 || !absolute(&relay.command)
                 || !(1..=3600).contains(&relay.interval_secs)
-                || radio999k::arrival_notify::validate_static_mailboxes(&relay.mailboxes).is_err())
+                || p_999k::arrival_notify::validate_static_mailboxes(&relay.mailboxes).is_err())
         {
             return Err(invalid());
         }
@@ -159,7 +160,7 @@ impl Manifest {
             let mut args = vec![
                 "notify-arrivals".into(),
                 "--queue".into(),
-                a.home.join(QUEUE).into(),
+                file(&a.home, QUEUE).into(),
                 "--registration".into(),
                 relay.registration.clone().into(),
                 "--state".into(),

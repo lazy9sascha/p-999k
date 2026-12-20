@@ -5,8 +5,8 @@ The hub always listens on loopback. `run` has no default tunnel mode. You must c
 | Setting | Behavior |
 | --- | --- |
 | No env file and no tunnel variables | Refuse to start. Print `tunnel_mode_required` and exit. |
-| `RADIO999K_TUNNEL=external` with `RADIO999K_PUBLIC_URL` | Skip SSH. Record the specified HTTPS origin as unverified. |
-| `RADIO999K_TUNNEL=tunnl` without `RADIO999K_PUBLIC_URL` | Start a tunnl.gg SSH reverse tunnel. |
+| `P999K_TUNNEL=external` with `P999K_PUBLIC_URL` | Skip SSH. Record the specified HTTPS origin as unverified. |
+| `P999K_TUNNEL=tunnl` without `P999K_PUBLIC_URL` | Start a tunnl.gg SSH reverse tunnel. |
 | `--local-only` | Loopback testing only. Ignore the tunnel variables and any env file. |
 
 Set the variables in the runner's process environment or pass `--env-file PATH`. The runner does not combine the two sources or search for a `.env` file. A missing mode, an unknown mode, `external` without a URL, or a URL without `external` stops startup.
@@ -25,11 +25,11 @@ From the repository root, copy the [template](../.env.example) into your owner-o
 Set your own HTTPS origin in that mode-600 file:
 
 ```
-RADIO999K_TUNNEL=external
-RADIO999K_PUBLIC_URL=https://radio.example.com
+P999K_TUNNEL=external
+P999K_PUBLIC_URL=https://radio.example.com
 ```
 
-Use one unquoted `KEY=value` per line. The file accepts only the two named keys and requires `RADIO999K_TUNNEL`. Blank lines and whole-line `#` comments are allowed. The limit is 4 KiB of UTF-8 text. Do not include credentials, `export`, or shell expressions.
+Use one unquoted `KEY=value` per line. The file accepts only the two named keys and requires `P999K_TUNNEL`. Blank lines and whole-line `#` comments are allowed. The limit is 4 KiB of UTF-8 text. Do not include credentials, `export`, or shell expressions.
 
 ```sh
 999k run --home "$CLOUD_HOME" --env-file "$CLOUD_HOME/.env"
@@ -66,13 +66,13 @@ For Cloudflare, see the [named tunnel example](../examples/cloudflare/README.md)
 Use the [private env file](#use-a-private-env-file) above, or set the same process variables directly:
 
 ```sh
-RADIO999K_TUNNEL=external RADIO999K_PUBLIC_URL=https://radio.example.com \
+P999K_TUNNEL=external P999K_PUBLIC_URL=https://radio.example.com \
   999k run --home "$CLOUD_HOME"
 ```
 
 Use the default HTTPS port. Do not include a path beyond an optional trailing slash, credentials, a query, or a fragment. When replacing a running instance, keep its home, port, and profile or policy settings. Stop the old runner before starting the new one. If a supervisor starts the hub, update that service's existing command rather than starting a second runner against the same home.
 
-This setting starts the hub without SSH. It does not start the proxy, configure DNS, or test the route. The runner records the origin and connector endpoints only in the private `pigeonmq-cloud-state.json`. It reports `local_ready` and `remote_verified: false`, not `connected`.
+This setting starts the hub without SSH. It does not start the proxy, configure DNS, or test the route. The runner records the origin and connector endpoints only in the private `999k-cloud-state.json`. It reports `local_ready` and `remote_verified: false`, not `connected`.
 
 ### Verify and update the clients
 
@@ -182,7 +182,7 @@ python3 tests/pairing_https.py target/debug/999k
 ## Use tunnl.gg for testing
 
 Use this only when you do not have a domain.
-Set `RADIO999K_TUNNEL=tunnl` and do not set `RADIO999K_PUBLIC_URL`.
+Set `P999K_TUNNEL=tunnl` and do not set `P999K_PUBLIC_URL`.
 The runner then starts an SSH reverse tunnel to tunnl.gg.
 You must place an SSH identity and a pinned host key in the runtime folder.
 See [Open a tunnel](quickstart.md#3-open-a-tunnel).
@@ -198,7 +198,7 @@ Read these limits before you start:
 - The [terms of service](https://tunnl.gg/terms) apply to that connection.
 
 ```sh
-RADIO999K_TUNNEL=tunnl 999k run --home "$CLOUD_HOME"
+P999K_TUNNEL=tunnl 999k run --home "$CLOUD_HOME"
 ```
 
 ## When the public URL changes
@@ -227,10 +227,10 @@ Updated hub binaries use one owner-private `.hub.lock` file next to the canonica
 
 ### Prepare the files
 
-1. Copy the [manifest example](../examples/launchd/companions.example.json) to the existing private hub home. Set mode 600 for the file and 700 for its parent. Keep it out of Git. Set `version` to 1. Run `stat -f '%d %i' <hub-home>/pigeonmq-cloud-queue.sqlite3`. Copy the two decimal numbers to `queue_identity.device` and `queue_identity.inode`, in that order. Omit unused roles. Select at least one role.
+1. Copy the [manifest example](../examples/launchd/companions.example.json) to the existing private hub home. Set mode 600 for the file and 700 for its parent. Keep it out of Git. Set `version` to 1. Run `stat -f '%d %i' <hub-home>/999k-cloud-queue.sqlite3`. Copy the two decimal numbers to `queue_identity.device` and `queue_identity.inode`, in that order. Omit unused roles. Select at least one role.
 2. For each tunnel, use the approved installed client or its existing exec wrapper. Copy the existing arguments, starting with `run`. Use one JSON string for each argument. There is no shell expansion. Set `working_directory` and `home` to the existing private absolute paths. Set `path` to the existing `PATH` entries, in order, as separate absolute paths. The runner supplies only `HOME` and `PATH` to the tunnel. Keep the same tunnel ID, runtime config, header sources, and authentication settings. Use absolute `file:` references for runtime keys and header values, not inline values. Set `--mcp.server-url` to the exact hub loopback port and selected route. For health, use `127.0.0.1:0` and a different private URL file for each tunnel.
 3. For the email relay, copy the existing absolute registration, cursor state, and provider command paths. Keep the same mailbox names and interval. The runner supplies the queue path from `--home`. This mode preserves the static `--mailbox` relay. It does not convert a managed `--config` relay or cursor.
-4. Copy the [LaunchAgent example](../examples/launchd/pigeonmq.private-supervisor.plist). Replace the binary, home, port, and manifest paths. Use a durable installed binary outside the build directory. If the old runner uses bundled profiles, remove both `--profiles-file` and its path. Keep all programs in the foreground. A companion and its descendants must not leave their process group. Run `plutil -lint` on the copy.
+4. Copy the [LaunchAgent example](../examples/launchd/p-999k.private-supervisor.plist). Replace the binary, home, port, and manifest paths. Use a durable installed binary outside the build directory. If the old runner uses bundled profiles, remove both `--profiles-file` and its path. Keep all programs in the foreground. A companion and its descendants must not leave their process group. Run `plutil -lint` on the copy.
 
 `--companions-file` selects private companion mode. Do not pass `--env-file` or `--local-only` with it. This mode does not use the public tunnel environment variables. Do not point a trial at an active hub, its queue, or its tunnels.
 
@@ -240,7 +240,7 @@ Updated hub binaries use one owner-private `.hub.lock` file next to the canonica
 2. Stop the old reconnect job first. Stop the old tunnel clients and relay, then stop the old hub. Disable old restart paths. Move the old plist files to an owner-private archive outside `~/Library/LaunchAgents`. Unloading alone does not prevent their return at login. Verify those jobs and their children are gone. Verify no other listener uses this queue, including on a different port.
 3. Place the new plist in `~/Library/LaunchAgents`. Use `launchctl bootstrap "gui/$(id -u)" <new-plist>` once. Keep the same home, port, queue, and route bindings. Do not run setup or reissue credentials.
 4. Run `999k health --home <hub-home>`. Check that the hub is ready and the queue device and inode still match. For each tunnel, check the current client's local listener and then its `/readyz`. Match the listener PID to that role's current PID before using its health URL file. An old file or a running PID does not prove readiness. Use a read-only call from each intended app to check its mailbox access. Check relay delivery and Events separately. A healthy hub does not prove either.
-5. To roll back, run `launchctl bootout "gui/$(id -u)/pigeonmq.private-supervisor"`. Archive the new plist outside `~/Library/LaunchAgents`. Verify its processes are gone and cannot restart before you restore the old plists and their saved disabled states. Restore the old installed binary and settings only if needed. Use the same current queue and relay cursor. Do not overwrite either with an older copy.
+5. To roll back, run `launchctl bootout "gui/$(id -u)/p-999k.private-supervisor"`. Archive the new plist outside `~/Library/LaunchAgents`. Verify its processes are gone and cannot restart before you restore the old plists and their saved disabled states. Restore the old installed binary and settings only if needed. Use the same current queue and relay cursor. Do not overwrite either with an older copy.
 
 A queue identity mismatch prevents startup after a crash or login. If you intentionally move or restore the queue, first stop this LaunchAgent. Verify the intended queue and its current identity before you update the private manifest and restart. Do not update the identity to clear an unexplained mismatch.
 

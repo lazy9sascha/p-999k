@@ -41,7 +41,7 @@ fn credential(home: &Path, peer: &str, path: Option<&Path>) -> Option<String> {
     if let Ok(path) = super::resolve_bearer_file(home, peer) {
         return stdio_mcp::bearer(&path).ok();
     }
-    let profile = radio999k::mailbox_catalog::http_by_id(peer)?;
+    let profile = p_999k::mailbox_catalog::http_by_id(peer)?;
     let app = cloud_credentials::App::for_profile(profile)?;
     let bytes = cloud_credentials::read_keychain_bearer(home, app).ok()?;
     String::from_utf8(bytes).ok()
@@ -105,7 +105,7 @@ fn probe(endpoint: &Url, peer: &str, bearer: &str) -> bool {
                         tools
                             .iter()
                             .filter_map(|tool| tool["name"].as_str())
-                            .map(radio999k::mailbox_tools::canonical_tool_name)
+                            .map(p_999k::mailbox_tools::canonical_tool_name)
                             .any(|name| name == *expected)
                     })
                 })
@@ -123,7 +123,7 @@ fn mcp_response(response: reqwest::blocking::Response) -> Option<Value> {
     if body.len() as u64 > MAX_BYTES {
         return None;
     }
-    let reply = radio999k::mcp_request::strict_json(&body).ok()?;
+    let reply = p_999k::mcp_request::strict_json(&body).ok()?;
     (reply["jsonrpc"] == "2.0" && reply.get("error").is_none()).then_some(reply)
 }
 
@@ -147,6 +147,10 @@ fn configured_endpoint(home: &Path, peer: &str, route: &str) -> Result<Option<Ur
 const ATTACH_PEER: &str = "Select this peer in Orca setup to attach it to the reserved address.";
 
 const CONFIGURE_ROUTE: &str = "For operator-hosted setup, repeat the selected-peer command with --orca-reserve-address. For your own HTTPS ingress, add the peer’s exact MCP endpoint to your private orca-ingress.json.";
+
+// The one guidance for a missing or invalid hosted Dot login email. Both the
+// terminal prompt and the hosted configuration path must print it unchanged.
+pub(super) const DOT_LOGIN_EMAIL_ERROR: &str = "No valid Dot login email. Run your 999k init command again with --orca-dot-email <EMAIL>. Replace <EMAIL> with an address where you can receive a code.";
 
 fn peer_endpoint(
     home: &Path,
@@ -239,7 +243,7 @@ fn pairing_route_available(origin: &str, pair: &str) -> bool {
     const MAX_BYTES: u64 = 4096;
     response.take(MAX_BYTES + 1).read_to_end(&mut body).is_ok()
         && body.len() as u64 <= MAX_BYTES
-        && radio999k::mcp_request::strict_json(&body)
+        && p_999k::mcp_request::strict_json(&body)
             .is_ok_and(|value| value["error"]["code"] == "pairing_denied")
 }
 
@@ -279,7 +283,7 @@ pub(super) fn prepare_hosted_dot(home: &Path, options: &Options<'_>) -> Result<(
 }
 
 pub(crate) fn hosted_dot_resolver(db: &Path, policy: &Path) -> Option<PathBuf> {
-    use radio999k::events::runtime::{Config, validate_startup};
+    use p_999k::events::runtime::{Config, validate_startup};
 
     std::env::current_exe()
         .ok()
@@ -324,7 +328,7 @@ pub(crate) fn configure_hosted_dot(
     email: Option<&str>,
     prepare_events: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<(), String> {
-    use radio999k::private_file::replace_private;
+    use p_999k::private_file::replace_private;
 
     let url = endpoint(
         &format!("{}/dot/mcp", origin.trim_end_matches('/')),
@@ -339,7 +343,7 @@ pub(crate) fn configure_hosted_dot(
     let email = email
         .or(saved_email)
         .filter(|s| valid_dot_email(s))
-        .ok_or("Repeat hosted Dot setup with --orca-dot-email <EMAIL> for the Mac owner.")?
+        .ok_or(DOT_LOGIN_EMAIL_ERROR)?
         .to_owned();
     if let Some(codex) = settings.get("codex").filter(|v| !v.is_null())
         && (settings.get("issuer") != Some(&json!(oauth.issuer))
@@ -355,7 +359,7 @@ pub(crate) fn configure_hosted_dot(
     settings.insert("email".into(), json!(email));
     settings.insert(
         "dot".into(),
-        json!({"audience":oauth.audience,"bearer_file":crate::lifecycle::HOSTED_DOT_BEARER}),
+        json!({"audience":oauth.audience,"bearer_file":crate::lifecycle::hosted_dot_bearer_name(home)}),
     );
     let inventory = home.join(INVENTORY);
     let mut entries = ingress_entries(home)?;
@@ -427,7 +431,7 @@ fn dot_oauth_discovery(endpoint: &Url, issuer: &str) -> bool {
         if body.len() as u64 > LIMIT {
             return Some(false);
         }
-        let document = radio999k::mcp_request::strict_json(&body).ok()?;
+        let document = p_999k::mcp_request::strict_json(&body).ok()?;
         Some(
             document["resource"].as_str() == Some(endpoint.as_str())
                 && document["authorization_servers"] == json!([issuer]),
@@ -460,13 +464,16 @@ fn prepare_dot(
         "999K checks your email and account identifier in the signed assertion during each request.\n",
         "Approval gives ChatGPT access to its 999K mailbox. The message queue stays on your Mac.\n",
         "Read the OAuth data notice at https://github.com/lazy9sascha/p-999k/blob/main/docs/configuration.md#oauth-sign-in-and-message-data\n",
-        "Add the configured Dot URL in ChatGPT and approve the connection. ",
+        "In ChatGPT, add the dot value from your private orca-ingress.json as the private app URL. ",
+        "When prompted for email, use the exact email saved in cloudflare-access.json. ",
+        "For hosted Dot, this is the email you chose during setup. ",
+        "Sign in, then approve the connection. ",
         "Verify authenticated tools and a linked reply in the original project."
     )))
 }
 
 pub(super) fn prepare(home: &Path, peer: &str, options: Options<'_>) -> Result<(), String> {
-    let Some(profile) = radio999k::mailbox_catalog::http_by_id(peer) else {
+    let Some(profile) = p_999k::mailbox_catalog::http_by_id(peer) else {
         return Ok(());
     };
     let route = profile.route;
@@ -554,7 +561,7 @@ mod tests {
         let enrollment = home.join("hosted-enrollment.json");
         let before = std::fs::read(&enrollment).unwrap();
         let inventory = home.join(INVENTORY);
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &inventory,
             br#"{"muse":"https://radio.example.test/muse/mcp"}"#,
         )
@@ -570,7 +577,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(&enrollment).unwrap(), before);
         assert!(peer_endpoint(&home, "cue", "/cue/mcp", None).is_err());
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &inventory,
             br#"{"muse":"https://radio.example.test/cue/mcp"}"#,
         )
@@ -585,7 +592,7 @@ mod tests {
         let home = tmp.path();
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let file = home.join(INVENTORY);
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &file,
             br#"{"dot":false,"cue":"https://cue.example.test/cue/mcp","muse":"https://muse.example.test/muse/mcp"}"#,
         )
@@ -598,7 +605,7 @@ mod tests {
             );
         }
         assert!(dot_oauth_endpoint(home, "/dot/mcp").is_err());
-        radio999k::private_file::replace_private(&file, b"[]").unwrap();
+        p_999k::private_file::replace_private(&file, b"[]").unwrap();
         assert!(peer_endpoint(home, "cue", "/cue/mcp", None).is_err());
     }
 
@@ -646,7 +653,7 @@ mod tests {
                     assert_eq!(auth.as_deref(), (index > 0).then_some("Bearer fixture"));
                     let mut body = vec![0; bytes];
                     reader.read_exact(&mut body).unwrap();
-                    let request = radio999k::mcp_request::strict_json(&body).unwrap();
+                    let request = p_999k::mcp_request::strict_json(&body).unwrap();
                     let (status, body) = match index {
                         0 => {
                             assert_eq!(request["method"], "initialize");
@@ -696,7 +703,7 @@ mod tests {
                 .is_none()
         );
         let inventory = home.join(INVENTORY);
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &inventory,
             br#"{"dot":"https://fixture.example/dot/mcp"}"#,
         )
@@ -713,7 +720,7 @@ mod tests {
                 .unwrap_err()
                 .contains("Access OAuth binding")
         );
-        radio999k::private_file::replace_private(
+        p_999k::private_file::replace_private(
             &home.join("cloudflare-access.json"),
             br#"{"issuer":"https://fixture.cloudflareaccess.com","dot":{}}"#,
         )
@@ -732,12 +739,38 @@ mod tests {
         assert!(notice.contains("email and account identifier"));
         assert!(notice.contains("The message queue stays on your Mac"));
         assert!(notice.contains("#oauth-sign-in-and-message-data"));
-        radio999k::private_file::replace_private(
+        // Shared guidance for hosted and own-domain Dot: name the two private
+        // files, put sign-in before approval, and print neither saved value.
+        assert!(notice.contains("dot value"));
+        assert!(notice.contains("orca-ingress.json"));
+        assert!(notice.contains("cloudflare-access.json"));
+        assert!(notice.contains("For hosted Dot, this is the email you chose during setup."));
+        assert!(notice.contains("Sign in"));
+        assert!(!instructions.contains("fixture.example"));
+        assert!(!instructions.contains("fixture.cloudflareaccess.com"));
+        assert!(!instructions.contains('@'));
+        assert!(!instructions.to_lowercase().contains("code"));
+        p_999k::private_file::replace_private(
             &inventory,
             br#"{"dot":"https://fixture.example/codex/mcp"}"#,
         )
         .unwrap();
         assert!(dot_oauth_endpoint(&home, "/dot/mcp").is_err());
+    }
+
+    #[test]
+    fn dot_login_email_error_is_actionable_and_carries_no_personal_data() {
+        assert!(DOT_LOGIN_EMAIL_ERROR.starts_with("No valid Dot login email."));
+        assert!(
+            DOT_LOGIN_EMAIL_ERROR
+                .contains("Run your 999k init command again with --orca-dot-email <EMAIL>.")
+        );
+        assert!(
+            DOT_LOGIN_EMAIL_ERROR
+                .contains("Replace <EMAIL> with an address where you can receive a code.")
+        );
+        assert!(!DOT_LOGIN_EMAIL_ERROR.contains("owner"));
+        assert!(!DOT_LOGIN_EMAIL_ERROR.contains('@'));
     }
 
     #[cfg(target_os = "macos")]
@@ -764,25 +797,22 @@ mod tests {
             } else {
                 json!({"issuer":false})
             };
-            radio999k::private_file::replace_private(
-                &journal,
-                &serde_json::to_vec(&state).unwrap(),
-            )
-            .unwrap();
+            p_999k::private_file::replace_private(&journal, &serde_json::to_vec(&state).unwrap())
+                .unwrap();
             let inventory = home.join(INVENTORY);
             let options = |provider| Options {
                 provider,
                 dot_email: None,
                 bearer_file: None,
             };
-            radio999k::private_file::replace_private(
+            p_999k::private_file::replace_private(
                 &inventory,
                 br#"{"dot":"https://custom.example.test/dot/mcp"}"#,
             )
             .unwrap();
             prepare_hosted_dot(&home, &options(Some(provider.clone()))).unwrap();
 
-            radio999k::private_file::replace_private(
+            p_999k::private_file::replace_private(
                 &inventory,
                 br#"{"dot":"https://u-fixture.example.test/dot/mcp"}"#,
             )

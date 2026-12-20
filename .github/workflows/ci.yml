@@ -69,3 +69,6 @@ jobs:
 
       - name: Verify single-use pairing and linked reply
         run: python3 tests/pairing_https.py ./target/release/999k
+
+      - name: Check the Hermes relay guard
+        run: python3 -B tests/hermes_relay_guard.py PolicyTest

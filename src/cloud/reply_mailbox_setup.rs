@@ -1,5 +1,6 @@
 //! Stage a dedicated ordinary mailbox bearer without changing the active mailbox registration.
-use radio999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
+use p_999k::old_names::file;
+use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -50,17 +51,24 @@ pub(crate) fn stage(home: &Path, mailbox: &str) -> io::Result<Value> {
     stage_local(
         home,
         mailbox,
-        &home.join(crate::mailbox_startup::REGISTRATION),
+        &file(home, crate::mailbox_startup::REGISTRATION),
     )
 }
 
 /// Stage a local mailbox using the registration owned by the managed hub.
 pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io::Result<Value> {
-    let profile = radio999k::mailbox_catalog::http_by_id(mailbox)
+    let profile = p_999k::mailbox_catalog::http_by_id(mailbox)
         .filter(|_| {
             matches!(
                 mailbox,
-                "instinct" | "cue" | "dot" | "codex-cloud" | "muse" | "grok-bot"
+                "instinct"
+                    | "cue"
+                    | "dot"
+                    | "codex-cloud"
+                    | "muse"
+                    | "grok-bot"
+                    | "project-cli"
+                    | "orca-relay"
             )
         })
         .ok_or_else(|| io::Error::other("unsupported local mailbox"))?;
@@ -75,8 +83,8 @@ pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io
         ));
     }
     let home = home.canonicalize()?;
-    let policy_path = home.join(profile.policy_file);
-    let token_path = home.join(format!("pigeonmq-cloud-{mailbox}-token"));
+    let policy_path = file(&home, profile.policy_file);
+    let token_path = file(&home, &format!("999k-cloud-{mailbox}-token"));
     let policy = read_private(&policy_path, MAX_PRIVATE_CONFIG_BYTES)?;
     let created = policy.is_none();
     let token = match read_private(&token_path, TOKEN_LEN)? {
@@ -128,8 +136,7 @@ pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io
             io::Error::other("existing reply mailbox policy is invalid; file preserved")
         })?;
         if actual != expected
-            || (matches!(mailbox, "cue" | "instinct" | "codex-cloud")
-                && crate::auth::validate_private(&policy_path).is_err())
+            || (profile.mailbox.is_some() && crate::auth::validate_private(&policy_path).is_err())
         {
             return Err(io::Error::other(
                 "existing reply mailbox policy differs from the ordinary mailbox grant or saved token; file preserved",
@@ -146,8 +153,8 @@ mod tests {
     use super::*;
 
     const MAILBOX: &str = "instinct";
-    const POLICY: &str = "pigeonmq-cloud-instinct-policy.json";
-    const TOKEN: &str = "pigeonmq-cloud-instinct-token";
+    const POLICY: &str = "999k-cloud-instinct-policy.json";
+    const TOKEN: &str = "999k-cloud-instinct-token";
 
     fn home() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();

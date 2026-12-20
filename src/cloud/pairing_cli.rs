@@ -1,6 +1,6 @@
 //! Explicit owner offer and remote credential import.
 use crate::{cloud_setup, cloud_transport, orca_onboard, pairing};
-use radio999k::private_file;
+use p_999k::private_file;
 use std::{
     ffi::CString,
     fs::{File, OpenOptions},

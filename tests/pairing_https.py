@@ -48,14 +48,14 @@ def run(binary, *args):
 def fixture(binary, root):
     home = root / "hub"
     run(binary, "quickstart", "--home", home)
-    registry = home / "pigeonmq-cloud-registration.json"
+    registry = home / "999k-cloud-registration.json"
     private_file(registry, {peer: {"mailbox": peer, "revoked": False} for peer in ROUTES})
     entries = []
     tokens = {}
     for peer, route in ROUTES.items():
         token = tokens[peer] = secrets.token_hex(32)
         digest = hashlib.sha256(token.encode()).hexdigest()
-        path = home / ("pigeonmq-cloud-muse-policy.json" if peer == "muse" else f"fixture-{peer}.json")
+        path = home / ("999k-cloud-muse-policy.json" if peer == "muse" else f"fixture-{peer}.json")
         ops = ["read", "reply", "wait", "send"]
         if peer == "muse":
             policy = {"principal": peer, "mailbox": peer, "token_sha256": digest,
@@ -70,8 +70,8 @@ def fixture(binary, root):
         entries.append({"adapter": peer, "route": route, "policy": str(path)})
     private_file(home / "fixture-muse.bearer", tokens["muse"])
     private_file(home / "profiles.json", {"profiles": entries})
-    queue = home / "pigeonmq-cloud-queue.sqlite3"
-    run(binary, "muse-prepare", "--queue", queue, "--auth-policy", home / "pigeonmq-cloud-muse-policy.json")
+    queue = home / "999k-cloud-queue.sqlite3"
+    run(binary, "muse-prepare", "--queue", queue, "--auth-policy", home / "999k-cloud-muse-policy.json")
     return home, queue, tokens
 
 
@@ -281,7 +281,7 @@ def verify(binary):
                                   (original,)).fetchone() == (1,)
             check_proof(original, "verified in the hub", success=True)
             revoked_code = offer(binary, home)
-            registration = home / "pigeonmq-cloud-registration.json"
+            registration = home / "999k-cloud-registration.json"
             bindings = json.loads(registration.read_text())
             bindings["muse"]["revoked"] = True
             private_file(registration, bindings)

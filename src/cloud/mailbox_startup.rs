@@ -1,7 +1,7 @@
 //! Resolve configured shared mailbox profiles without granting authority.
 use crate::codex_mcp::Profile;
-use radio999k::mailbox_catalog as catalog;
-use radio999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
+use p_999k::mailbox_catalog as catalog;
+use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
 use std::{
     fs,
     io::{self, Read},
@@ -9,8 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const QUEUE: &str = "pigeonmq-cloud-queue.sqlite3";
-pub(crate) const REGISTRATION: &str = "pigeonmq-cloud-registration.json";
+use p_999k::old_names::current_name;
+pub(crate) use p_999k::old_names::{QUEUE, file};
+pub(crate) const REGISTRATION: &str = "999k-cloud-registration.json";
 
 pub fn explicit(
     definition: &catalog::Profile,
@@ -39,7 +40,7 @@ pub(crate) fn selected_policy(
         return None;
     }
     // Only absence disables a conventional profile. Other errors reach validation.
-    let path = home.join(profile.policy_file);
+    let path = file(home, profile.policy_file);
     (!matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
         .then_some(path)
 }
@@ -67,7 +68,7 @@ impl Binding {
             registration: descriptor
                 .adapter
                 .requires_registration()
-                .then(|| home.join(REGISTRATION)),
+                .then(|| file(home, REGISTRATION)),
             wake_files_dir: None,
             generation: None,
         }
@@ -103,7 +104,7 @@ pub(crate) fn bindings(home: &Path, manifest: Option<&Manifest>) -> Vec<Binding>
 /// identities, peers, or grants can be expressed in this file.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestFile {
+pub(crate) struct ManifestFile {
     #[serde(default)]
     registration: Option<String>,
     profiles: Vec<ManifestEntry>,
@@ -150,7 +151,7 @@ impl Manifest {
         }
         let registration = match input.registration {
             Some(path) => resolve_json(home, &path).ok_or_else(invalid)?,
-            None => home.join(REGISTRATION),
+            None => file(home, REGISTRATION),
         };
         let mut profiles: Vec<Binding> = Vec::with_capacity(input.profiles.len());
         let mut policies = std::collections::HashSet::new();
@@ -178,7 +179,7 @@ impl Manifest {
                         return Err(invalid());
                     }
                     let dir = Path::new(dir);
-                    radio999k::grok_wake::validate_files_dir(home, dir)?;
+                    p_999k::grok_wake::validate_files_dir(home, dir)?;
                     Ok(dir.to_path_buf())
                 })
                 .transpose()?;
@@ -265,7 +266,7 @@ fn parse_manifest(bytes: &[u8]) -> io::Result<serde_json::Value> {
     if bytes.len() as u64 > MAX_PRIVATE_CONFIG_BYTES {
         return Err(invalid_manifest());
     }
-    radio999k::mcp_request::strict_json(bytes).map_err(|_| invalid_manifest())
+    p_999k::mcp_request::strict_json(bytes).map_err(|_| invalid_manifest())
 }
 
 pub(crate) fn prepare_dot_binding(queue: &Path, policy: &Path, path: &Path) -> io::Result<bool> {
@@ -302,7 +303,7 @@ pub(crate) fn prepare_dot_binding(queue: &Path, policy: &Path, path: &Path) -> i
                 "existing Dot binding uses a different policy or route",
             ));
         }
-        radio999k::dot_profile::check(queue, &resolved, true)?;
+        p_999k::dot_profile::check(queue, &resolved, true)?;
         return Ok(false);
     }
     if metadata.mode() & 0o200 == 0 {
@@ -331,7 +332,7 @@ pub(crate) fn prepare_dot_binding(queue: &Path, policy: &Path, path: &Path) -> i
             }
         }
     }
-    radio999k::dot_profile::check(queue, &resolved, true)?;
+    p_999k::dot_profile::check(queue, &resolved, true)?;
 
     let latest = open_manifest(path)?;
     let latest_metadata = latest.metadata()?;
@@ -347,7 +348,7 @@ pub(crate) fn prepare_dot_binding(queue: &Path, policy: &Path, path: &Path) -> i
             "Hub profile manifest changed during Dot preparation",
         ));
     }
-    radio999k::private_file::replace_private(path, &after)?;
+    p_999k::private_file::replace_private(path, &after)?;
     Ok(true)
 }
 
@@ -363,7 +364,8 @@ pub(crate) fn valid_route(profile: &catalog::HttpProfile, route: &str) -> bool {
 
 fn resolve_policy(home: &Path, configured: &str) -> Option<std::path::PathBuf> {
     let path = resolve_json(home, configured)?;
-    (path.file_name()?.to_str()? != REGISTRATION).then_some(path)
+    let name = path.file_name()?.to_str()?;
+    (name != REGISTRATION && current_name(name).as_deref() != Some(REGISTRATION)).then_some(path)
 }
 
 fn resolve_json(home: &Path, configured: &str) -> Option<PathBuf> {
@@ -401,7 +403,7 @@ fn valid_policy_filename(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use radio999k::{grok_wake, private_file::replace_private};
+    use p_999k::{grok_wake, private_file::replace_private};
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 

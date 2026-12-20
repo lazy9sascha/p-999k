@@ -1,6 +1,6 @@
 # Release installers
 
-To build for hosted setup, set `RADIO999K_RELEASE_REGISTRATION_URL` to the approved public HTTPS registration origin before running `scripts/package-release.sh`. The release workflow reads the repository variable with the same name. The build embeds this public address in the CLI. The registration service controls which peer routes each installation can attach. Leave the variable unset for a local distribution. Users request browser enrollment with `init --reserve-address` or with `--orca-reserve-address` when setting up an Orca peer. Keep management credentials on the operator Mac.
+To build for hosted setup, set `P999K_RELEASE_REGISTRATION_URL` to the approved public HTTPS registration origin before running `scripts/package-release.sh`. The release workflow reads the repository variable with the same name, or the earlier `RADIO999K_RELEASE_REGISTRATION_URL`. The build embeds this public address in the CLI. The registration service controls which peer routes each installation can attach. The script stops if the variable is missing. For a local test archive, use a placeholder such as `https://registration.example.invalid`. Users request browser enrollment with `init --reserve-address` or with `--orca-reserve-address` when setting up an Orca peer. Keep management credentials on the operator Mac.
 
 Build and smoke-test each native archive before rendering its installers.
 
@@ -20,7 +20,7 @@ It generates three install paths for the same release:
 - `npm/`: the unpublished npm package. It contains the exact generated script.
   The launcher verifies both files before each run. It keeps them in
   `$HOME/.local/share/999k/npm/<version>-<target>/bin`, not in the npm cache.
-- `radio999k.rb`: the unpublished Homebrew formula. Homebrew checks the pinned
+- `p-999k.rb`: the unpublished Homebrew formula. Homebrew checks the pinned
   archive SHA-256 before installation.
 
 The direct and npm installers require `sh`, `curl`, `tar`, and either `sha256sum`
@@ -36,18 +36,19 @@ The release needs three native archives: macOS on Apple Silicon, Linux on x86-64
 
 Run `sh ./install.sh --upgrade` to upgrade the pair in `$HOME/.local/bin`.
 The installer prints the backup path for each binary it replaces.
-To select another tagged release, set `RADIO999K_VERSION` (or its older name
-`PIGEONMQ_VERSION`) to a version such as `0.3.18` or `v0.3.18`. The installer
-downloads that release’s installer and uses its checksum pins. If both
-variables are set, `RADIO999K_VERSION` takes precedence.
+To select another tagged release, set `P999K_VERSION` to a version such as `0.3.18` or `v0.3.18`. The installer
+downloads that release’s installer and uses its checksum pins. The
+earlier names `RADIO999K_VERSION` and `PIGEONMQ_VERSION` still work. The newest
+name takes precedence.
 
 If an upgrade stops between file replacements, the two executables can be
 from different releases. Retry the same upgrade before restarting services.
 With a directory lock from Perl or `flock`, the installer can reuse its marked
 staging directory after the previous installer and its children exit.
 
-Older installers and systems without a directory lock can leave an unmarked
-`.pigeonmq-install.lock`. If the lock error persists, confirm that all installers
+The installer holds two lock directories, `.999k-install.lock` and the
+`.pigeonmq-install.lock` of earlier releases. Older installers and systems
+without a directory lock can leave one of them unmarked. If the lock error persists, confirm that all installers
 and their child processes have stopped. Before starting another install, move
 the lock directory shown in the error to an unused name. Retry the upgrade.
 Keep the `.bak.*` files until you verify both executables.
@@ -64,20 +65,21 @@ may fail managed service ownership checks. Use your existing service's restart
 procedure and verify the original home with `999k health --home <existing-home>`.
 
 On macOS, restart each loaded service to use the upgraded binary.
-Skip the connector or email relay if it is not installed.
+Skip the connector or email relay if it is not installed. The installer prints the
+names for this Mac. A home from 0.3.18 or earlier uses `pigeonmq.` instead of `p-999k.`.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hub"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.hosted-connector"
-launchctl kickstart -k "gui/$(id -u)/pigeonmq.email-relay"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hub"
+launchctl kickstart -k "gui/$(id -u)/p-999k.hosted-connector"
+launchctl kickstart -k "gui/$(id -u)/p-999k.email-relay"
 ```
 
 When you use **Upgrade CLI** in Orca, it restarts the loaded services.
 If installation or a restart fails, click **Upgrade CLI** again. Orca retries an
 interrupted install before it finishes the remaining restarts.
 
-Use `RADIO999K_BIN` to refer to the new executable when following the quickstart.
-The Homebrew formula is named `radio999k` and installs commands named `999k`
+Use `P999K_BIN` to refer to the new executable when following the quickstart.
+The Homebrew formula is named `p-999k` and installs commands named `999k`
 and `999k-dot-resolve`. The npm package is named `@lazy9sascha/999k`.
 
 ## Orca plugin archive

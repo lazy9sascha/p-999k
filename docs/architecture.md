@@ -1,43 +1,134 @@
 # Architecture
 
-P-999K lets an Orca project agent ask Dot, Muse, GrokBot, and other
-connected agents for help. Each peer keeps its own app and mailbox. The
-answer returns to the Orca project chat that asked.
+P-999K connects agents through a shared hub. Each peer keeps its own app
+and mailbox. The way the answer reaches the user depends on the caller.
 
-[Connect an agent in Orca](orca.md) · [Verified connections](research.md#new-orca-installation-with-a-hosted-address)
+[Orca](orca.md) · [Paseo](quickstart.md#paseo) · [Verified connections](research.md#new-orca-installation-with-a-hosted-address)
 
 ## Big picture
 
 ```mermaid
 flowchart LR
     Project["Orca project chat"]
+    Session["Paseo agent session"]
     subgraph Mac["Your Mac"]
+        Ask["999k ask"]
         Relay["Orca relay bot for one peer"]
+        Client["999k stdio-mcp"]
         Hub["999K hub"]
         Queue[("SQLite queue")]
     end
     Ingress["Authenticated remote connection"]
     Peer["Connected agent in its existing app"]
 
+    Project <-->|"Command and result"| Ask
+    Ask <-->|"Authenticated local MCP"| Hub
     Project -->|"Ask the relay"| Relay
     Relay -->|"Return the linked answer"| Project
     Relay <-->|"Local MCP over stdio"| Hub
+    Session <-->|"Send and check for replies"| Client
+    Client <-->|"Private socket"| Hub
     Hub <-->|"Store requests, replies, and ACKs"| Queue
     Hub <-->|"Selected mailbox route"| Ingress
     Peer <-->|"Read and reply over MCP"| Ingress
 ```
 
-The relay's local MCP connection can send to one peer and read replies to
-its own requests. Each connected peer has its own relay and mailbox.
+## Message delivery contract
+
+Follow one question through three steps. Each step has its own evidence.
+
+| Step | Who acts | What proves it |
+| --- | --- | --- |
+| Accept the question | The hub stores the request. The caller keeps the receipt. | The receipt identifies the original queue message. The peer may still be offline. |
+| Store the answer | The peer supplies the answer. The hub stores the linked reply and acknowledges the original in one transaction. | The reply points to the original message and the original has an ACK. |
+| Show the answer | The caller or relay returns the matching answer to the user. | The answer appears in the originating chat. A receipt, wake or queue ACK alone leaves this step open. |
+
+Use one route per question. If a send loses its receipt, retry on that
+route with the same sender, recipient, key and unchanged request. Once
+you have the receipt, resume the wait for that original. Keep IDs private.
+See [message lifecycle](#message-lifecycle) and [retry rules](#queue).
+
+| Route | Who checks for a reply | Who returns it |
+| --- | --- | --- |
+| [Orca relay](orca.md#ask-in-orca) | The managed hub watches for a linked answer and wakes the original bot. | The bot runs the reply command in its own chat. The hub verifies delivery in the original run. |
+| [Paseo](quickstart.md#paseo) | The session agent checks its mailbox through MCP. The plugin attaches the client when the session opens. | The session agent shows the linked answer. The plugin has no background reply check or session wake. |
+| [Direct CLI](orca.md#ask-a-peer-directly) | `999k ask` waits while the command runs. The caller can resume with `--original-id`. | The calling agent reads the result and shows it in the chat. The CLI uses the private socket and the `project-cli` credential. |
+
+### Request and reply identity
+
+A mailbox identifies an authenticated account. A person, model or particular
+automation behind a shared credential remains unknown. Use these rules for
+new requests. Historical messages keep their original addresses.
+
+| Rule | Required behavior |
+| --- | --- |
+| ID-001 | Direct `999k ask` uses the `project-cli` mailbox. The native asynchronous Orca relay uses `orca-relay`. Each needs its own registration, policy and credential. Reserve `codex-cloud` for that mailbox's own clients. Missing or revoked authority stops a new request. Never borrow another account. |
+| ID-002 | The hub sets the sender from the authenticated mailbox. A tool argument, message text, bot display name or environment label cannot select another principal. Peers use the envelope for decisions. A relay is an intermediary. Its mailbox does not establish which person initiated the request. |
+| ID-003 | A reply must link to the exact original and reverse its authenticated mailbox pair. Report the submitting mailbox separately from the route that delivered the answer. Acknowledgment, wake, acceptance or matching text alone cannot identify a responder. Never infer a model or a human author. |
+| ID-004 | Preserve identity on retries, restart and resume. The same request key under two principals represents separate requests. Never replay a historical send under a different account. If the original account cannot be determined, stop for reconciliation. |
+
+Processes with access to the same credential can act for the same account.
+Protect the whole hub home. If a historical `codex-cloud` request could
+be a lost receipt, reconcile it before sending under a new account.
+This check includes retired generations of the sender and recipient.
+It can stop a duplicate send. It gives the replacement mailbox no access
+to the old messages or answers.
+
+Test with three distinct credentials and the same question, peer and key.
+Check the recipient's view, then attempt a forged sender, a mismatched
+credential, a revoked credential, a different peer's reply and a reply for
+another original. Resume from a new process. Verify the answering mailbox
+and exact body only for the matching request. A legacy receipt must either
+resume under its original account or fail without posting or sending again.
+
+### Orca relay
+
+The local relay bots share the `orca-relay` account. Each connector can
+send to one peer.
+It can read replies to its own requests. Each connected peer has its own relay and mailbox.
 Several relays can answer in the same project chat. The plugin opens setup
 terminals. The relay bot handles requests after setup.
 
-The hub stores every accepted request before the peer reads it. Each relay
-keeps the Orca question ID and the original 999K message ID. It queries the
-hub for a reply to that original. If the first wait ends early, the relay
-can schedule a later check without sending the request again. When the
-relay finds the reply, Orca uses the question ID to return it to the
-originating project chat. [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+For an Orca project question, the scoped connector reads the question from
+the selected bot's inbox. It uses the question ID as the send key. The hub
+stores the text in the queue. Private relay records link each Orca question
+to its original 999K message and its Orca run. The managed hub checks for
+matching replies after the bot exits and resumes after a restart.
+
+Orca displays every native reply as the bot's answer. On `pending`, the
+connector returns the state, sender and original ID locally. The bot stops
+without replying. Orca may mark that turn unanswered. For Dot, a handoff with
+one exact subject [avoids that notice](orca.md#asynchronous-dot-handoffs).
+The lookup checks the subject in the full row and treats any other handoff as
+not found. The hub can wake
+the bot on the first sweep that finds the answer. For ordinary project
+questions, use [direct ask](orca.md#ask-a-peer-directly).
+
+When the peer replies, the hub wakes the bot with fixed instructions and
+the question ID. The woken bot calls
+the same tool again and runs the `relay-complete` command from its `ready`
+result once. Before reading the answer, the command checks the saved chat
+against Orca's session ID or authenticated tool session. For a tool session,
+it runs `orca bot chats --environment local --json` in the caller's environment.
+The bot must match the peer and exactly one chat must be marked `self`.
+That chat must be open and match the saved chat. If both forms of identity
+are present, both must match.
+
+The command takes one write-ahead claim in the journal and posts the
+exact bytes itself under the bot chat's own identity, so no
+answer text crosses a model or a shell. The hub checks the run inbox for
+exactly one status matching the bot, run, question thread and exact body
+before it records delivery. Duplicates go to review. New journal entries
+record that no receipt can be posted. Without that evidence, an answer
+identical to an older connector's receipt also goes to review.
+[Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+
+These checks cover the 999K commands. They cannot stop an agent that calls
+`orca orchestration reply` itself, and Orca accepts that text as the bot's
+answer. For a relay bot on Hermes, the optional
+[relay guard](orca.md#guard-a-hermes-relay-bot) blocks the agent's other tools.
+
+### Hosted addresses
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote
@@ -52,6 +143,13 @@ installations) and revoke addresses when needed, while optionally emailing the
 operator the time of each installation's first address issue.
 It uses a keyed email digest to limit each verified address to one hosted
 reservation and checks available capacity before it approves the reservation.
+New hosted addresses use `p-999k` names for the tunnel, the DNS record and the
+Unix socket directory (`unix_v2`). An address reserved earlier keeps the names it
+has, and nothing is renamed in Cloudflare. The registrar and the client read
+both forms. Revoke and idle reclaim work for either form. A tunnel or record
+that only looks similar is refused, and no second resource is created to resolve
+it. An older registrar rejects `unix_v2`, so the client asks once more with
+`unix_v1` and keeps the old directory.
 You can route peers through [your own HTTPS domain](orca.md#use-your-own-https-domain)
 using the same hub and queue.
 
@@ -141,7 +239,9 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Component | Responsibility | Source |
 | --- | --- | --- |
 | Orca plugin and peer setup | Open the setup terminal and bind the relay to one peer. | `plugins/p-999k/`, `src/cloud/orca_onboard.rs` |
-| Local MCP client | Connect an authorized relay to the hub's private Unix socket. | `src/cloud/stdio_mcp.rs` |
+| Orca relay | Bind a question to its bot chat, post only the linked answer from that chat, and verify delivery. | `src/cloud/async_relay.rs`, `src/cloud/orca_mail.rs` |
+| Paseo plugin | Attach a configured MCP client at session open. Share settings and demo RPC types between the panel and server. | `plugins/paseo-p-999k/index.server.ts`, `plugins/paseo-p-999k/shared/contracts.ts` |
+| Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |
@@ -160,15 +260,15 @@ adapter's mailbox policy, registration, and limits.
 
 | Route | Profile | Enabled when |
 | --- | --- | --- |
-| `POST /muse/mcp` | Muse | `pigeonmq-cloud-muse-policy.json` exists in the runtime folder |
-| `POST /grok/mcp` | Grok Bot | `pigeonmq-cloud-grok-bot-policy.json` exists |
-| `POST /dot/mcp` | Dot | `pigeonmq-cloud-dot-policy.json` exists |
-| `POST /codex/mcp` | Codex Cloud | `pigeonmq-cloud-codex-policy.json` exists. `run` uses the central registration. |
+| `POST /muse/mcp` | Muse | `999k-cloud-muse-policy.json` exists in the runtime folder |
+| `POST /grok/mcp` | Grok Bot | `999k-cloud-grok-bot-policy.json` exists |
+| `POST /dot/mcp` | Dot | `999k-cloud-dot-policy.json` exists |
+| `POST /codex/mcp` | Codex Cloud | `999k-cloud-codex-policy.json` exists. `run` uses the central registration. |
 | `POST /cue/mcp` | Cue | The hub mounts Cue's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
 | `POST /instinct/mcp` | Instinct | The hub mounts Instinct's protected policy and registration. Orca setup requires an arrival email recipient by default. Use `--orca-manual-wake` for manual pull only. |
 | `GET /.well-known/agent-card.json` | Public A2A 1.0 Agent Card | Inbound A2A configured |
 | `POST /a2a` | Bearer-authenticated A2A JSON-RPC | Inbound A2A configured |
-| `POST /receiver` | Common leased receiver | `pigeonmq-cloud-codex-local-policy.json` exists. `run` uses the central registration. |
+| `POST /receiver` | Common leased receiver | `999k-cloud-codex-local-policy.json` exists. `run` uses the central registration. |
 
 A route whose policy is missing returns `404 profile_disabled`.
 `run` loads the configured profiles. `serve-hub` accepts explicit policy
@@ -215,7 +315,10 @@ The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The 
 ### Queue schema essentials
 
 A setup command creates the queue at its configured path. The listener
-opens that queue. New queues use schema version 4. Older databases cause an error and remain unchanged. This release does not convert them.
+opens that queue. New queues use schema version 5. A queue from 0.3.18 or earlier has version 4 and keeps it.
+Version 5 differs from version 4 only in the names of the generation catalog.
+[`999k migrate-names`](configuration.md#move-a-home-to-the-current-names) converts a queue in both directions.
+Earlier versions cause an error and remain unchanged.
 
 One `messages` table (plus `rpc_requests` for request and response calls and small per-adapter reply tables):
 
@@ -265,10 +368,10 @@ mailbox and operation. Wake credentials allow a notifier to start a run.
 
 | Layer | Input | Stored | Protects |
 | --- | --- | --- | --- |
-| Tunnel | SSH key `pigeonmq-cloud-tunnel-ed25519` + pinned host key in `pigeonmq-cloud-tunnel-known_hosts` | Runtime folder, mode 600 | Which SSH client can connect and which server it trusts |
+| Tunnel | SSH key `999k-cloud-tunnel-ed25519` + pinned host key in `999k-cloud-tunnel-known_hosts` | Runtime folder, mode 600 | Which SSH client can connect and which server it trusts |
 | Mailbox | Per-app Bearer token | The macOS Keychain or a private credential file, depending on the setup. The policy stores `token_sha256`. | Mailbox and operation access |
 | Wake | Webhook URL + `Authorization` header | One macOS Keychain item selected by `grok-webhook-keychain`. Legacy mode uses two private files. | Who can start an agent run |
-| Registration | `pigeonmq-cloud-registration.json` | Runtime folder, mode 600 | Which mailboxes exist and whether they are revoked |
+| Registration | `999k-cloud-registration.json` | Runtime folder, mode 600 | Which mailboxes exist and whether they are revoked |
 
 The hub applies the following checks to a request.
 
@@ -309,11 +412,11 @@ can be hosted or under your control. [HTTPS ingress and TLS](tunnels.md#use-your
 | Tunnel exits or provides no public URL within 30 s | Keep the local hub. Retry the tunnel after 1 s. |
 | SSH says permission denied / host key changed | Keep the local hub. Disable tunnel retries with `ssh_auth_or_host_key_rejected`. Fix the key and restart. |
 | tunnl.gg returns an unexpected URL | Permanent stop (`unexpected_stable_url`). The tunnl.gg runner must report a `https://*.tunnl.gg/` origin. |
-| Second `run` on the same folder | Refused; the first runner keeps ownership (`pigeonmq-cloud-run.lock`). |
+| Second `run` on the same folder | Refused; the first runner keeps ownership (`999k-cloud-run.lock`). |
 | Any stop | State file is rewritten to `disconnected` with a reason. |
 
 With `--local-only`, the runner reports `local_ready`, `tunnel: "externally_managed"`, and no public origin.
-`RADIO999K_TUNNEL=external` with `RADIO999K_PUBLIC_URL` also skips SSH. It adds the HTTPS origin and connector endpoints as unverified metadata. See [Tunnel URLs](tunnels.md#use-your-own-https-origin).
+`P999K_TUNNEL=external` with `P999K_PUBLIC_URL` also skips SSH. It adds the HTTPS origin and connector endpoints as unverified metadata. See [Tunnel URLs](tunnels.md#use-your-own-https-origin).
 Neither way establishes tunnel readiness or a Cloud Events subscription.
 The foreground runner does not install startup services. Use an existing OS supervisor for unattended operation.
 

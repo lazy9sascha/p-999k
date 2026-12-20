@@ -1,5 +1,5 @@
 [package]
-name = "radio999k"
+name = "p-999k"
 default-run = "999k"
 autobins = false
 version = "0.3.18"
@@ -74,5 +74,5 @@ required-features = ["registration"]
 path = "src/bin/999k-registration.rs"
 
 [lib]
-name = "radio999k"
+name = "p_999k"
 path = "src/lib.rs"

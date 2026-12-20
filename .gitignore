@@ -1,11 +1,21 @@
 /target/
 /.local/
+.999k-lifecycle/
+.999k-migration/
 .pigeonmq-lifecycle/
 /.env
 *.db
 *.db-*
 *.sqlite3
 *.sqlite3-*
+999k-cloud-state.json
+999k-cloud-delivery-trace*
+999k-cloud-*-policy.json
+999k-cloud-registration.json
+999k-cloud-tunnel-*
+999k-cloud-*-token*
+999k-cloud-dot-secure-tunnel/
+# Homes from 0.3.18 and earlier.
 pigeonmq-cloud-state.json
 pigeonmq-cloud-delivery-trace*
 pigeonmq-cloud-*-policy.json

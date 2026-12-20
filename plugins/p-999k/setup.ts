@@ -21,7 +21,7 @@ const installerSha256 = 'e4f4fcc023d678f3161c402ecced2b67bc1c4fd8c6c657ae947fe4e
 const upgradeCommand = `sh -euc '
 cli="$HOME/.local/bin/999k"
 pending="$HOME/.local/share/999k/orca-restart-pending"
-labels="pigeonmq.hub pigeonmq.hosted-connector pigeonmq.email-relay"
+labels="p-999k.hub pigeonmq.hub p-999k.hosted-connector pigeonmq.hosted-connector p-999k.email-relay pigeonmq.email-relay"
 current=
 if [ -x "$cli" ]; then
   current=$("$cli" --version)
@@ -53,7 +53,7 @@ else
   umask 077
   mkdir -p "$pending/installing"
   for label in $labels; do mkdir -p "$pending/$label"; done
-  RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
+  P999K_VERSION="${upgradeVersion}" RADIO999K_VERSION="${upgradeVersion}" sh "$tmp/install.sh" --upgrade
   rmdir "$pending/installing"
 fi
 if [ "$("$cli" --version)" != "999k ${upgradeVersion}" ]; then

@@ -107,8 +107,8 @@ def render(version, source, output):
         .replace("# @PIN_CASES@", shell_pins(pins))
     )
     installer.chmod(0o755)
-    (output / "radio999k.rb").write_text(
-        (TEMPLATES / "radio999k.rb.in").read_text()
+    (output / "p-999k.rb").write_text(
+        (TEMPLATES / "p-999k.rb.in").read_text()
         .replace("@VERSION@", version)
         .replace("# @BREW_SOURCES@", brew_sources(version, pins))
     )

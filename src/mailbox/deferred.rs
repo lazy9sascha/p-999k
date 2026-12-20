@@ -338,6 +338,28 @@ impl Mailbox {
         after_seq: i64,
         terminal: bool,
     ) -> Result<ScanPage> {
+        self.page(p, s, after_seq, terminal, None)
+    }
+    /// The same bounded terminal page, limited to answers to one original that
+    /// this mailbox sent. Rows before the original cannot answer it.
+    pub fn scan_replies_page(
+        &self,
+        p: impl AsRef<Path>,
+        s: &[String],
+        after_seq: i64,
+        original: &str,
+    ) -> Result<ScanPage> {
+        identifier(original)?;
+        self.page(p, s, after_seq, true, Some(original))
+    }
+    fn page(
+        &self,
+        p: impl AsRef<Path>,
+        s: &[String],
+        mut after_seq: i64,
+        terminal: bool,
+        original: Option<&str>,
+    ) -> Result<ScanPage> {
         self.scope_valid(s)?;
         if after_seq < 0 {
             return Err(MailboxError::new("invalid_scan_position"));
@@ -345,9 +367,29 @@ impl Mailbox {
         let mut c = connect(p, true)?;
         let tx = c.transaction()?;
         self.require_prepared(&tx)?;
+        if let Some(original) = original {
+            let sent = tx
+                .query_row(
+                    &format!(
+                        "SELECT seq FROM messages WHERE id=? AND sender='{mailbox}'",
+                        mailbox = self.name()
+                    ),
+                    [original],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(sent) = sent else {
+                return Ok(ScanPage {
+                    message: None,
+                    next_seq: after_seq,
+                    scanned: 0,
+                });
+            };
+            after_seq = after_seq.max(sent);
+        }
         // Do not put sender, mailbox, claim, or RPC predicates before this LIMIT.
-        let mut stmt = tx.prepare("SELECT seq,id,recipient,in_reply_to IS NOT NULL FROM messages WHERE seq>? ORDER BY seq LIMIT 100")?;
-        let mut rows = stmt.query([after_seq])?;
+        let mut stmt = tx.prepare("SELECT seq,id,recipient,in_reply_to IS NOT NULL,in_reply_to IS ?2 FROM messages WHERE seq>?1 ORDER BY seq LIMIT 100")?;
+        let mut rows = stmt.query(params![after_seq, original])?;
         let mut page = ScanPage {
             message: None,
             next_seq: after_seq,
@@ -360,7 +402,12 @@ impl Mailbox {
             let id: String = row.get(1)?;
             let recipient: String = row.get(2)?;
             let is_terminal: bool = row.get(3)?;
-            if recipient != self.name() || is_terminal != terminal || identifier(&id).is_err() {
+            let answers_original: bool = row.get(4)?;
+            if recipient != self.name()
+                || is_terminal != terminal
+                || original.is_some() && !answers_original
+                || identifier(&id).is_err()
+            {
                 continue;
             }
             let r = match self.original(&tx, &id, s) {

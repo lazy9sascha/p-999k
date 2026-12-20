@@ -1,6 +1,10 @@
-use radio999k::{mailbox_catalog as catalog, mcp_sdk};
+use p_999k::{mailbox_catalog as catalog, mcp_sdk};
 #[path = "cloud/a2a_receiver.rs"]
 mod a2a_receiver;
+#[path = "cloud/ask.rs"]
+mod ask;
+#[path = "cloud/async_relay.rs"]
+mod async_relay;
 mod auth;
 #[path = "cloud/cloud_credentials.rs"]
 mod cloud_credentials;
@@ -43,8 +47,12 @@ mod lifecycle_service;
 mod local_http;
 #[path = "cloud/mailbox_startup.rs"]
 mod mailbox_startup;
+#[path = "cloud/migrate_names.rs"]
+mod migrate_names;
 #[path = "cloud/orca_handoff.rs"]
 mod orca_handoff;
+#[path = "cloud/orca_mail.rs"]
+mod orca_mail;
 #[path = "cloud/orca_onboard.rs"]
 mod orca_onboard;
 #[path = "cloud/orca_relay_wait.rs"]
@@ -63,11 +71,9 @@ mod runtime_profiles;
 mod stdio_mcp;
 
 use clap::{Parser, Subcommand};
-use radio999k::Queue;
+use p_999k::{Queue, old_names};
 use std::path::PathBuf;
 use std::time::Duration;
-
-const CODEX_MAILBOX: &str = "pigeonmq-cloud-codex";
 
 #[derive(Subcommand)]
 enum CodexQueueCommand {
@@ -141,9 +147,9 @@ enum Command {
     /// Supervise the hub until stopped.
     ///
     /// A tunnel mode is required. There is no default.
-    /// Set RADIO999K_TUNNEL=external and RADIO999K_PUBLIC_URL to record an
+    /// Set P999K_TUNNEL=external and P999K_PUBLIC_URL to record an
     /// externally managed HTTPS origin. This is the recommended option.
-    /// Set RADIO999K_TUNNEL=tunnl to start the built-in SSH reverse tunnel for testing.
+    /// Set P999K_TUNNEL=tunnl to start the built-in SSH reverse tunnel for testing.
     /// Pass --env-file to read these settings from a private file instead.
     /// Use --local-only for loopback testing only. It ignores both sources.
     Run(cloud_service::RunOptions),
@@ -186,8 +192,34 @@ enum Command {
         #[arg(long)]
         id: String,
     },
+    /// Send a request to one peer and wait for its linked reply, or resume a wait.
+    Ask(ask::Options),
     /// Wait for a linked reply and optionally deliver it to an Orca question.
     RelayWait(orca_relay_wait::Options),
+    /// Wake bots for linked answers and check for confirmed replies.
+    RelayDrain {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Rearm one uncertain answer for the next sweep after checking Orca.
+        #[arg(long)]
+        confirm_undelivered: Option<String>,
+    },
+    /// Check a queued Orca question from its bot chat without posting (legacy).
+    RelayAccept {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// The Orca question ID reported by p-999k_ask.
+        #[arg(long)]
+        question_id: String,
+    },
+    /// Complete one queued Orca question from its bot chat with the linked answer.
+    RelayComplete {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// The Orca question ID reported by p-999k_ask.
+        #[arg(long)]
+        question_id: String,
+    },
     /// Trace one message ID and its linked replies in an owner-private queue without reading bodies.
     Trace {
         #[arg(long, conflicts_with = "queue")]
@@ -254,7 +286,7 @@ enum Command {
         /// Discover authorized Orca peers on the local hub.
         #[arg(long, conflicts_with_all = ["agent", "operational", "apply", "profiles_file", "email_recipient", "relay_command", "port", "reserve_address"])]
         orca: bool,
-        /// Authorized sender mailbox for Orca onboarding.
+        /// Authorized sender mailbox for Orca onboarding. Defaults to orca-relay.
         #[arg(long, requires = "orca")]
         orca_sender: Option<String>,
         /// Private bearer file for the Orca sender.
@@ -263,7 +295,7 @@ enum Command {
         /// Set up one peer in Orca.
         #[arg(long, requires = "orca", value_parser = clap::builder::PossibleValuesParser::new(orca_onboard::PEERS.map(|(id, _)| id)))]
         orca_peer: Option<String>,
-        /// Cloudflare Access sign-in email for hosted Dot. Defaults to the saved email.
+        /// Hosted Dot login email. Use an inbox you can open. Defaults to the saved email. A separately configured Dot address ignores this flag.
         #[arg(long, requires = "orca_peer", value_name = "EMAIL")]
         orca_dot_email: Option<String>,
         /// Request owner-approved hosted setup for exactly this peer.
@@ -303,6 +335,10 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Move a stopped hub home from the 0.3.18 names to the current names, or back.
+    ///
+    /// Lists the changes by default. Add --apply to make them.
+    MigrateNames(migrate_names::Options),
     #[command(hide = true)]
     ServeManaged {
         #[arg(long)]
@@ -432,8 +468,9 @@ enum Command {
     },
     /// Local queue handoff for a bound Codex app bridge.
     CodexQueue {
-        #[arg(long, default_value = "pigeonmq-cloud-queue.sqlite3")]
-        db: PathBuf,
+        /// Queue database. The default is the hub queue in the current directory.
+        #[arg(long)]
+        db: Option<PathBuf>,
         #[arg(long)]
         id: String,
         #[arg(long)]
@@ -540,7 +577,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     None
                 };
-                let sender = orca_sender.as_deref().unwrap_or("codex-cloud");
+                let sender = orca_sender.as_deref().unwrap_or(orca_onboard::RELAY_SENDER);
                 let default_managed_sender = cfg!(target_os = "macos")
                     && orca_sender.is_none()
                     && orca_bearer_file.is_none();
@@ -615,6 +652,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{result}");
             Ok(())
         }
+        Command::MigrateNames(options) => migrate_names::run(options).map_err(Into::into),
         Command::ServeManaged { home } => {
             #[cfg(target_os = "macos")]
             disable_daemon_keychain_ui()?;
@@ -680,7 +718,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             interval_secs,
         } => {
             if config.is_none() {
-                radio999k::arrival_notify::validate_static_mailboxes(mailboxes)?;
+                p_999k::arrival_notify::validate_static_mailboxes(mailboxes)?;
             }
             let sweep = || {
                 let provider = match hosted_enrollment {
@@ -689,20 +727,16 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     None => command.as_deref().ok_or("relay command required")?.into(),
                 };
                 match config {
-                    Some(path) => radio999k::arrival_notify::run_config(
+                    Some(path) => p_999k::arrival_notify::run_config(
                         queue,
                         registration,
                         state,
                         provider,
                         path,
                     ),
-                    None => radio999k::arrival_notify::run(
-                        queue,
-                        registration,
-                        state,
-                        provider,
-                        mailboxes,
-                    ),
+                    None => {
+                        p_999k::arrival_notify::run(queue, registration, state, provider, mailboxes)
+                    }
                 }
             };
             let Some(interval) = interval_secs else {
@@ -719,10 +753,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Ok(_) => {}
                     Err(error) if config.is_some() => {
-                        eprintln!(
-                            "{}",
-                            radio999k::arrival_notify::safe_failure(error.as_ref())
-                        );
+                        eprintln!("{}", p_999k::arrival_notify::safe_failure(error.as_ref()));
                     }
                     Err(_) => eprintln!("arrival notification sweep incomplete"),
                 }
@@ -731,26 +762,39 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::DlqInspect { queue, id } => {
             let result = Queue::inspect_dead_letter(queue, id).map_err(|error| match error {
-                radio999k::Error::Database(_) => {
-                    radio999k::Error::Invalid("queue_read_unavailable")
-                }
+                p_999k::Error::Database(_) => p_999k::Error::Invalid("queue_read_unavailable"),
                 other => other,
             })?;
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }
+        Command::Ask(options) => std::process::exit(ask::run(options)),
         Command::RelayWait(options) => std::process::exit(orca_relay_wait::run(options)?),
+        Command::RelayDrain {
+            home,
+            confirm_undelivered,
+        } => {
+            let summary = async_relay::drain(home.clone(), confirm_undelivered.as_deref())?;
+            println!("{summary}");
+            Ok(())
+        }
+        Command::RelayAccept { home, question_id } => {
+            let summary = async_relay::accept(home.clone(), question_id.as_str())?;
+            println!("{summary}");
+            Ok(())
+        }
+        Command::RelayComplete { home, question_id } => {
+            let summary = async_relay::complete(home.clone(), question_id.as_str())?;
+            println!("{summary}");
+            Ok(())
+        }
         Command::Trace { home, queue, id } => {
             let queue_path = match queue {
                 Some(path) => path.clone(),
-                None => {
-                    cloud_setup::resolve_home(home.clone()).join("pigeonmq-cloud-queue.sqlite3")
-                }
+                None => old_names::file(cloud_setup::resolve_home(home.clone()), old_names::QUEUE),
             };
             let result = Queue::trace_message(&queue_path, id).map_err(|error| match error {
-                radio999k::Error::Database(_) => {
-                    radio999k::Error::Invalid("queue_read_unavailable")
-                }
+                p_999k::Error::Database(_) => p_999k::Error::Invalid("queue_read_unavailable"),
                 other => other,
             })?;
             match result {
@@ -758,7 +802,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("{}", serde_json::to_string(&trace)?);
                     Ok(())
                 }
-                None => Err(radio999k::Error::NotFound.into()),
+                None => Err(p_999k::Error::NotFound.into()),
             }
         }
         Command::CodexPrepare {
@@ -815,7 +859,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             cloud_credentials::provision(auth_policy, cloud_credentials::App::Dot)?;
-            radio999k::dot_profile::check(queue, auth_policy, true).map_err(Into::into)
+            p_999k::dot_profile::check(queue, auth_policy, true).map_err(Into::into)
         }
         Command::GrokPrepare { queue, auth_policy } => {
             cloud_credentials::provision(auth_policy, cloud_credentials::App::GrokBot)?;
@@ -912,28 +956,36 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             sender,
             action,
         } => {
+            let db = db
+                .clone()
+                .unwrap_or_else(|| old_names::file(".", old_names::QUEUE));
             let mut queue = Queue::open(std::fs::canonicalize(db)?)?;
+            // A request names its own recipient. Read that name, then write once with it.
+            let mailbox = [old_names::CODEX_MAILBOX, old_names::OLD_CODEX_MAILBOX]
+                .into_iter()
+                .find(|mailbox| queue.observe_ordinary(id, mailbox).is_ok())
+                .unwrap_or(old_names::CODEX_MAILBOX);
             let result = match action {
                 CodexQueueCommand::Claim => serde_json::to_value(queue.receive_first_exact(
-                    CODEX_MAILBOX,
+                    mailbox,
                     id,
                     sender,
                     Duration::from_secs(600),
                 )?)?,
                 CodexQueueCommand::Complete => {
                     let input: CodexFinal = serde_json::from_reader(std::io::stdin().lock())?;
-                    let message = queue.observe_ordinary(id, CODEX_MAILBOX)?;
+                    let message = queue.observe_ordinary(id, mailbox)?;
                     if message.envelope.sender != *sender || message.envelope.in_reply_to.is_some()
                     {
                         return Err("Codex queue binding mismatch".into());
                     }
                     serde_json::to_value(
                         queue.reply_and_ack(
-                            CODEX_MAILBOX,
+                            mailbox,
                             id,
                             &input.receipt,
-                            radio999k::Envelope {
-                                sender: CODEX_MAILBOX.into(),
+                            p_999k::Envelope {
+                                sender: mailbox.into(),
                                 recipient: sender.clone(),
                                 body: input.body,
                                 correlation_id: Some(
@@ -957,7 +1009,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     // #FEEDBACK resolved: Restore the entry point diagnostics to stderr.
-    radio999k::logging::init();
+    p_999k::logging::init();
     if let Err(error) = run() {
         eprintln!("{}", error);
         std::process::exit(1);
@@ -968,7 +1020,7 @@ fn main() {
 #[test]
 fn daemon_keychain_ui_is_process_local() {
     use security_framework::os::macos::keychain::SecKeychain;
-    const CHILD: &str = "PIGEONMQ_TEST_DAEMON_KEYCHAIN_UI";
+    const CHILD: &str = "P999K_TEST_DAEMON_KEYCHAIN_UI";
     if std::env::var_os(CHILD).is_some() {
         disable_daemon_keychain_ui().unwrap();
         assert!(!SecKeychain::user_interaction_allowed().unwrap());
@@ -1007,5 +1059,22 @@ mod orca_cli_tests {
             assert!(Cli::try_parse_from(["999k", "init", flag, "dot"]).is_err());
         }
         assert!(Cli::try_parse_from(["999k", "init", "--orca"]).is_ok());
+    }
+
+    #[test]
+    fn orca_dot_email_help_keeps_the_hosted_scope() {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("init")
+            .unwrap()
+            .render_help()
+            .to_string();
+        // Wrapping can split sentences, so compare whitespace-normalized text.
+        // clap_derive strips one trailing period from an arg's help text.
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("Hosted Dot login email. Use an inbox you can open."));
+        assert!(help.contains("Defaults to the saved email."));
+        assert!(help.contains("A separately configured Dot address ignores this flag"));
     }
 }

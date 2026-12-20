@@ -43,6 +43,10 @@ skills/                   One setup skill per agent: skills/999k-<agent>/SKILL.m
 schemas/                  Triage record schema and examples
 ```
 
+## Direct peer requests
+
+When the owner requests a direct, model-free relay, use [`999k ask`](docs/orca.md#ask-a-peer-directly) from the project. Use one request key per question and send the approved text unchanged. Resume a pending wait with the same peer and original ID. Keep IDs private. Return the linked answer to the caller. Do not send the question through a relay bot as well. If the installed CLI lacks `ask`, use the binary from this checkout.
+
 ## Build and test
 
 ```sh
@@ -74,7 +78,7 @@ Use the CLI or app UI as appropriate. Verify a form targets the intended test pe
 - **Cloudflare Access sessions.** Cloudflare caps session and Managed OAuth grant duration at 1 month, and a policy's session duration overrides the application setting (both default to 24 hours). Set both the application and its policy to `1 month`. When a session expires, ChatGPT pauses Watch and calls `events/unsubscribe` (`active = 0`).
 - **Paseo registry lag.** `plugins.paseo.sh` pins an explicit Git commit and `pluginPath`. Tagging a GitHub release does not update Paseo. Submit the release commit to `getpaseo/plugins` and verify `plugins.paseo.sh/index.json` resolves to the expected `package.json` version before claiming Paseo publication.
 - **Live peer decay.** `doctor.healthy: true` checks only the local hub, socket, queue, and tunnel. Always inspect `doctor`'s `peers.by_peer` and `warnings` to catch inactive Dot Watch subscriptions, rejected GrokBot webhooks, stalled Cue/Instinct email triggers, or stopped Muse pollers.
-- **External resource hygiene.** Update existing connectors, Orca bots, and Cloudflare Access apps in place instead of creating new named copies (such as `Dot-previous`, `PigeonMQ`, or `isolated candidate`). Reuse the shared `P-999K Dot Shared` wildcard app for Dot testing; if a temporary external resource is unavoidable, delete it in the same script (`trap`) before reporting done. Never create one-off ChatGPT scheduled tasks for release or status checks (use local `999k doctor` and `999k trace`, keeping only the persistent Dot Watch active). Treat a cutover as incomplete until retired connectors, bots, and legacy home files flagged by `999k doctor` are removed.
+- **External resource hygiene.** Update existing connectors, Orca bots, and Cloudflare Access apps in place instead of creating new named copies (such as `Dot-previous`, `999K-previous`, or `isolated candidate`). Reuse the shared `P-999K Dot Shared` wildcard app for Dot testing; if a temporary external resource is unavoidable, delete it in the same script (`trap`) before reporting done. Never create one-off ChatGPT scheduled tasks for release or status checks (use local `999k doctor` and `999k trace`, keeping only the persistent Dot Watch active). Treat a cutover as incomplete until retired connectors, bots, and legacy home files flagged by `999k doctor` are removed.
 
 ## Docs
 

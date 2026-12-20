@@ -1,4 +1,4 @@
-use radio999k::{Envelope, Queue};
+use p_999k::{Envelope, Queue};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -130,7 +130,7 @@ fn inspect_rejects_unsafe_paths_and_incompatible_queues_without_writes() {
     assert_eq!(fs::read(&path).unwrap(), before);
 
     let sql = Connection::open(&path).unwrap();
-    sql.pragma_update(None, "user_version", radio999k::SCHEMA_VERSION)
+    sql.pragma_update(None, "user_version", p_999k::SCHEMA_VERSION)
         .unwrap();
     sql.pragma_update(None, "application_id", 0).unwrap();
     drop(sql);

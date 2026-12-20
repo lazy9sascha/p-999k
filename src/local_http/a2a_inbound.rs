@@ -2,7 +2,7 @@
 //! Host/Origin policy and wire-size limit while receiving the request.
 
 use crate::auth::{self, Operation};
-use radio999k::{Envelope, Error, Queue};
+use p_999k::{Envelope, Error, Queue};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use url::Url;
@@ -26,7 +26,7 @@ impl InboundConfig {
         mailbox: String,
         public_url: &str,
     ) -> Result<Self, &'static str> {
-        if !radio999k::grok_wake::valid_id(&mailbox) {
+        if !p_999k::grok_wake::valid_id(&mailbox) {
             return Err("invalid_mailbox");
         }
         let url = Url::parse(public_url).map_err(|_| "invalid_public_url")?;

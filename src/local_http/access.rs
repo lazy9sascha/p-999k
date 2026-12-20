@@ -3,7 +3,7 @@ use super::{
     cloudflare_access::{CloudflareAccessVerifier, KEYS_UNAVAILABLE},
     transport::Fault,
 };
-use radio999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
+use p_999k::private_file::{MAX_PRIVATE_CONFIG_BYTES, open_private_file};
 use serde::Deserialize;
 use std::{
     fs,
@@ -40,7 +40,7 @@ fn read_settings(home: &Path) -> io::Result<Option<Settings>> {
         Ok(_) => {}
     }
     let bytes = private_bytes(&path, MAX_PRIVATE_CONFIG_BYTES).map_err(|_| invalid())?;
-    let value = radio999k::mcp_request::strict_json(&bytes).map_err(|_| invalid())?;
+    let value = p_999k::mcp_request::strict_json(&bytes).map_err(|_| invalid())?;
     let settings: Settings = serde_json::from_value(value).map_err(|_| invalid())?;
     fn audience(binding: &serde_json::Value) -> Option<&str> {
         binding.get("audience")?.as_str()
@@ -92,7 +92,7 @@ pub(super) fn mount(
                     .map_err(|_| invalid())?;
             let bearer_file = if hosted_dot
                 && path == "/dot/mcp"
-                && binding.bearer_file == Path::new(crate::lifecycle::HOSTED_DOT_BEARER)
+                && binding.bearer_file == Path::new(&crate::lifecycle::hosted_dot_bearer_name(home))
             {
                 crate::lifecycle::hosted_dot_bearer_file(home)?
             } else {

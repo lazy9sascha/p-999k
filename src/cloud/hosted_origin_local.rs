@@ -1,12 +1,11 @@
 //! Local custody for a new hosted Unix origin. It never forwards to TCP.
 #![allow(dead_code)] // The connector activation path is not exposed yet.
 use crate::hosted_origin::UnixOrigin;
-use radio999k::{arrival_notify, private_file};
+use p_999k::{arrival_notify, private_file};
 use std::{
     fs::{self, DirBuilder, File},
     io::{self, Read},
     os::unix::{
-        ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
@@ -140,40 +139,14 @@ fn verify_custody(dir: &Path, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: Paths are NUL-terminated and remain valid for the call.
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    #[cfg(target_os = "linux")]
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let result = -1;
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 fn publish_custody(root: &Path, target: &Path, expected: &str) -> io::Result<()> {
     // Prepare below an independent name. A crash cannot leave an unmarked
     // directory at the reserved socket path, and an existing entry is never replaced.
     let random = new_origin()?;
-    let stage = root.join(format!(".pigeonmq-origin-{}", random.nonce()));
+    let stage = root.join(format!(".p999k-origin-{}", random.nonce()));
     DirBuilder::new().mode(0o700).create(&stage)?;
     let outcome = private_file::replace_private(&stage.join(CUSTODY), expected.as_bytes())
-        .and_then(|()| publish_new(&stage, target));
+        .and_then(|()| private_file::publish_new(&stage, target));
     match outcome {
         // After rename, the old staging pathname is no longer ours.
         Ok(()) => File::open(root)?.sync_all(),
@@ -422,7 +395,7 @@ mod tests {
         let root = fixture();
         let origin = new_origin().unwrap();
         let id = uuid::Uuid::new_v4();
-        let stage = root.path().join(".pigeonmq-origin-mock-crash");
+        let stage = root.path().join(".p999k-origin-mock-crash");
         fs::create_dir(&stage).unwrap(); // Process died before writing the marker.
         let target = root.path().join(origin.directory_name());
         assert!(!target.exists());
@@ -442,9 +415,68 @@ mod tests {
     fn nonce_path_fits_darwin_without_username_or_hub_home() {
         let origin = new_origin().unwrap();
         let path = origin.socket_path();
-        assert!(path.starts_with("/private/tmp/pmq-"));
+        assert!(path.starts_with("/private/tmp/p999k-"));
         assert!(path.ends_with("/hub.sock"));
         assert!(path.len() <= MAC_SOCKET_MAX);
+        let legacy = origin.legacy().socket_path();
+        assert!(legacy.starts_with("/private/tmp/pmq-"));
+        assert!(legacy.len() <= MAC_SOCKET_MAX);
         let _api_checked_without_touching_system_path = bind_system;
+    }
+
+    #[tokio::test]
+    async fn a_saved_unix_v1_descriptor_keeps_the_pmq_directory_and_unix_v2_uses_the_new_one() {
+        use crate::hosted_registration::OriginDescriptor;
+        let root = fixture();
+        let id = uuid::Uuid::new_v4();
+        let nonce = new_origin().unwrap().nonce().to_owned();
+        let descriptor = |kind: &str| -> OriginDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "kind": kind, "nonce": nonce, "hub_port": 54843, "mcp_paths": ["/dot/mcp"]
+            }))
+            .unwrap()
+        };
+        for (kind, prefix) in [("unix_v1", "pmq-"), ("unix_v2", "p999k-")] {
+            let origin = descriptor(kind).origin().unwrap();
+            // Remote ingress and local custody name the same path.
+            assert_eq!(
+                origin.socket_path(),
+                format!("/private/tmp/{prefix}{nonce}/hub.sock")
+            );
+            let holder = bind_in(root.path(), &origin, id).unwrap();
+            let socket = root
+                .path()
+                .join(format!("{prefix}{nonce}"))
+                .join("hub.sock");
+            assert_eq!(
+                holder.listener.local_addr().unwrap().as_pathname(),
+                Some(socket.as_path())
+            );
+            assert_eq!(diagnose_in(root.path(), &origin, id).await, "ready");
+            drop(holder);
+            fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+        }
+        // An unknown kind never selects a directory.
+        assert!(descriptor("unix_v3").origin().is_err());
+    }
+
+    #[test]
+    fn a_pmq_directory_is_not_taken_over_by_the_new_layout() {
+        let root = fixture();
+        let id = uuid::Uuid::new_v4();
+        let origin = new_origin().unwrap();
+        let legacy = origin.legacy();
+        let holder = bind_in(root.path(), &legacy, id).unwrap();
+        // The same nonce in the new layout is a different, empty location.
+        let other = uuid::Uuid::new_v4();
+        let current = bind_in(root.path(), &origin, other).unwrap();
+        assert_ne!(
+            holder.listener.local_addr().unwrap().as_pathname(),
+            current.listener.local_addr().unwrap().as_pathname()
+        );
+        drop(current);
+        drop(holder);
+        // Another installation still cannot claim the saved pmq- directory.
+        assert!(bind_in(root.path(), &legacy, uuid::Uuid::new_v4()).is_err());
     }
 }
