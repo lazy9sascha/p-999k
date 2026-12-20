@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.19 - 2026-12-20
+
+- Use `999k ask` to send a question and resume it by its original ID. Direct questions use `project-cli`. Native Orca relays use `orca-relay`. Replies identify the authenticated mailbox that answered.
+- On an existing managed hub, finish outstanding work, back up the home and [set up both senders](docs/orca.md#local-sender-accounts). Reconnect saved Orca tools and review each peer's intake rules. Keep the old mailbox for earlier requests.
+- Paseo can follow replies to a specific request from Muse and GrokBot mailboxes. Upgrade the hub and client together.
+- New homes use 999K names. Existing homes keep working. Preview an optional move with `999k migrate-names` before applying it. Older versions cannot open the new queue format.
+
 ## 0.3.18 - 2026-12-13
 
 999K can restart a local mailbox hub after shutdown and resume an interrupted CLI upgrade. Receiver claims stay with their original owner while other eligible requests can proceed. Managed setup preserves email opt-outs and reloads changed connector credentials. Doctor distinguishes a reserved address from a broken hosted connection. Orca verifies CLI 0.3.18. The Paseo directory updates after registry review.
