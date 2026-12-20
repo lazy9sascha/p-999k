@@ -133,6 +133,33 @@ pub fn scope_connection(connection: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Check for a possible replay across all generations, including retired ones.
+/// Each mailbox originally stored messages under its public name. Only return
+/// whether the request exists, without exposing retired messages to callers.
+pub fn historical_send_exists(
+    connection: &Connection,
+    sender: &str,
+    recipient: &str,
+    key: &str,
+    body: &str,
+) -> rusqlite::Result<bool> {
+    let pair = match prepared(connection)? {
+        Some(table) => format!(
+            "sender IN (SELECT ?1 UNION ALL SELECT storage FROM main.{table} WHERE mailbox=?1)
+             AND recipient IN (SELECT ?2 UNION ALL SELECT storage FROM main.{table} WHERE mailbox=?2)"
+        ),
+        None => "sender=?1 AND recipient=?2".into(),
+    };
+    connection.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM main.messages
+             WHERE {pair} AND idempotency_key=?3 AND body=?4)"
+        ),
+        [sender, recipient, key, body],
+        |row| row.get(0),
+    )
+}
+
 /// Return None for a deliberately retired name or a raw storage identity.
 pub fn current_storage(connection: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
     let Some(table) = prepared(connection)? else {

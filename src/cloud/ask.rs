@@ -2,7 +2,7 @@
 use crate::orca_onboard::{CLI_SENDER as SENDER, LEGACY_SENDER};
 use crate::{cloud_setup, orca_onboard, stdio_mcp};
 use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, Queue,
+    MAX_ORDINARY_REQUEST_BYTES, Queue, mailbox_generation,
     mailbox_tools::common_ordinary_body_is_valid,
     old_names::{self, file},
 };
@@ -87,8 +87,8 @@ pub(crate) fn legacy_may_have_sent(
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        p_999k::mailbox_generation::scope_connection(&connection)?;
-        // The stored names also cover a mailbox that was retired since.
+        mailbox_generation::scope_connection(&connection)?;
+        // Only an active mailbox pair can retry its own key.
         let own: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages
                  WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)",
@@ -98,16 +98,7 @@ pub(crate) fn legacy_may_have_sent(
         if own {
             return Ok(false);
         }
-        connection.query_row(
-            "SELECT EXISTS(
-                 SELECT 1 FROM main.messages
-                 WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3 AND body=?4
-                 UNION ALL
-                 SELECT 1 FROM messages
-                 WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3 AND body=?4)",
-            [LEGACY_SENDER, peer, key, body],
-            |row| row.get(0),
-        )
+        mailbox_generation::historical_send_exists(&connection, LEGACY_SENDER, peer, key, body)
     };
     read().map_err(|_| "queue_read_unavailable")
 }
@@ -298,4 +289,76 @@ pub fn run(options: &Options) -> i32 {
     }
     println!("{output}");
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p_999k::{Envelope, mailbox_generation as generation};
+
+    fn send(path: &Path, sender: &str) {
+        Queue::open(path)
+            .unwrap()
+            .send(Envelope {
+                sender: sender.into(),
+                recipient: "dot".into(),
+                body: "question".into(),
+                idempotency_key: Some("key".into()),
+                correlation_id: None,
+                in_reply_to: None,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn legacy_send_survives_mailbox_replacement() {
+        for version in [p_999k::SCHEMA_VERSION, old_names::OLD_SCHEMA_VERSION] {
+            for replaced in [&[LEGACY_SENDER][..], &["dot"], &[LEGACY_SENDER, "dot"]] {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path().canonicalize().unwrap();
+                let path = file(&home, old_names::QUEUE);
+                Queue::open(&path).unwrap();
+                generation::convert(&path, version).unwrap();
+                let check =
+                    |peer, key, body| legacy_may_have_sent(&home, SENDER, peer, key, body).unwrap();
+                for name in replaced {
+                    generation::retire(&path, name).unwrap();
+                    generation::reactivate(&path, name).unwrap();
+                }
+                send(&path, "other");
+                assert!(!check("dot", "key", "question"));
+                send(&path, LEGACY_SENDER);
+                for name in replaced {
+                    generation::retire(&path, name).unwrap();
+                }
+                assert!(check("dot", "key", "question"), "{version} {replaced:?}");
+                assert!(!check("dot", "key", "question "));
+                assert!(!check("dot", "other", "question"));
+                assert!(!check("muse", "key", "question"));
+
+                for name in replaced {
+                    generation::reactivate(&path, name).unwrap();
+                }
+                assert!(check("dot", "key", "question"));
+                send(&path, SENDER);
+                assert!(!check("dot", "key", "question"));
+                generation::retire(&path, SENDER).unwrap();
+                assert!(check("dot", "key", "question"));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_send_without_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let path = file(&home, old_names::QUEUE);
+        send(&path, LEGACY_SENDER);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE p999k_mailbox_generations")
+            .unwrap();
+        assert!(legacy_may_have_sent(&home, SENDER, "dot", "key", "question").unwrap());
+        assert!(!legacy_may_have_sent(&home, SENDER, "dot", "key", "other").unwrap());
+    }
 }
