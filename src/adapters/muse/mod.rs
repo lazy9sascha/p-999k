@@ -122,6 +122,17 @@ pub fn scan_page(
         .map(Into::into)
         .map_err(Into::into)
 }
+pub fn scan_replies_page(
+    p: impl AsRef<Path>,
+    s: &MuseScope,
+    after_seq: i64,
+    original: &str,
+) -> Result<ScanPage> {
+    Mailbox::Muse
+        .scan_replies_page(p, &s.allowed_senders, after_seq, original)
+        .map(Into::into)
+        .map_err(Into::into)
+}
 pub fn reply(
     p: impl AsRef<Path>,
     id: &str,

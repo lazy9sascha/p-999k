@@ -34,6 +34,7 @@ const RECOVERY: &[&str] = &[
     "migrate_names::tests::recovery_loop_a_migration_rewrites_only_the_json_files_of_999k",
     "migrate_names::tests::recovery_loop_unfinished_migration_closes_the_added_mailbox_queue",
     "cloud_service::tests::recovery_loop_service_refuses_unsafe_tunnel_files_before_ssh",
+    "recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders",
 ];
 
 // Unit and integration cases share the `async_relay::` filter.
@@ -183,6 +184,8 @@ fn recovery(rounds: usize) -> io::Result<()> {
                 "receiver_api",
                 "--test",
                 "runtime_mailboxes",
+                "--test",
+                "profile_registry",
             ],
             "recovery_loop_",
             RECOVERY,

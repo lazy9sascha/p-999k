@@ -1522,3 +1522,286 @@ fn stdio_uses_the_existing_hub_and_is_not_its_owner() {
         }
     }
 }
+
+/// One new stdio session per call, so each wait also proves that a reopened
+/// session resumes from the original ID alone.
+fn scoped_stdio(
+    fixture: &Fixture,
+    mailbox: &str,
+    token: &str,
+    peer: &str,
+    method: &str,
+    params: Value,
+) -> Value {
+    let token_file = fixture.home.path().join(format!("{mailbox}.key"));
+    fs::write(&token_file, token).unwrap();
+    fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut child = Command::new(BIN)
+        .env_clear()
+        .args(["stdio-mcp", "--peer", peer, "--mailbox", mailbox, "--home"])
+        .arg(fixture.home.path())
+        .arg("--bearer-file")
+        .arg(&token_file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for frame in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-03-26","capabilities":{},
+            "clientInfo":{"name":"fixture","version":"1"}
+        }}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
+    ] {
+        serde_json::to_writer(&mut input, &frame).unwrap();
+        input.write_all(b"\n").unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains(token));
+    serde_json::from_str(text.lines().nth(1).unwrap()).unwrap()
+}
+
+fn tool_text(reply: &Value) -> Value {
+    serde_json::from_str(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no tool text: {reply}")),
+    )
+    .unwrap()
+}
+
+fn wait_schema(listing: &Value) -> Value {
+    listing["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "p-999k_wait")
+        .unwrap()["inputSchema"]
+        .clone()
+}
+
+#[test]
+fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
+    let fixture = Fixture::new();
+    let port = Hub::available_port();
+    let mut command = fixture.command(port);
+    command.args(["--bundled-profiles", "--stdio-socket"]);
+    let (hub, _) = Hub::launch(port, &mut command);
+    let muse = catalog::by_adapter(catalog::Adapter::Muse);
+    let grok = catalog::by_adapter(catalog::Adapter::Grok);
+    let codex = catalog::codex_http();
+    let call = |route: &str, token: &str, name: &str, args: Value| {
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}});
+        let (status, reply) = hub.request(route, token, &body);
+        assert_eq!(status, 200, "{reply}");
+        match reply["error"]["message"].as_str() {
+            Some(reason) => (true, json!({"error":reason})),
+            None => (reply["result"]["isError"] == true, tool_text(&reply)),
+        }
+    };
+    let peer_reply = |route: &str, token: &str, original: &str, body: &str| {
+        let (failed, reply) = call(
+            route,
+            token,
+            "p-999k_reply",
+            json!({"message_id":original,"body":body}),
+        );
+        assert!(!failed, "{route} {body}: {reply}");
+        reply["reply_id"].as_str().unwrap().to_owned()
+    };
+    let mut queue = Queue::open(&fixture.db).unwrap();
+    let mut queued = |sender: &str, recipient: &str, parent: Option<&str>, corr: Option<&str>| {
+        queue
+            .send(Envelope {
+                sender: sender.into(),
+                recipient: recipient.into(),
+                body: "forged or unrelated body".into(),
+                correlation_id: corr.map(str::to_owned),
+                in_reply_to: parent.map(str::to_owned),
+                idempotency_key: None,
+            })
+            .unwrap()
+            .message
+            .id
+    };
+    let mut earlier_targets: Vec<String> = Vec::new();
+    for (sender, token, other, other_token) in [
+        (muse, "test-muse", grok, "test-grok"),
+        (grok, "test-grok", muse, "test-muse"),
+    ] {
+        let peer = codex.id;
+        let scoped = |selected: &str, method: &str, params: Value| {
+            scoped_stdio(&fixture, sender.id, token, selected, method, params)
+        };
+        let tool = |selected: &str, name: &str, args: Value| {
+            scoped(
+                selected,
+                "tools/call",
+                json!({"name":name,"arguments":args}),
+            )
+        };
+        let wait = |selected: &str, original: &str, timeout: u64| {
+            tool(
+                selected,
+                "p-999k_wait",
+                json!({"in_reply_to":original,"timeout_ms":timeout}),
+            )
+        };
+        let pending = |reply: Value| {
+            assert_ne!(reply["result"]["isError"], true, "{reply}");
+            let value = tool_text(&reply);
+            assert_eq!(value["state"], "pending", "{value}");
+            assert!(value["message"].is_null(), "{value}");
+        };
+        let send = |key: &str| {
+            tool_text(&tool(
+                peer,
+                "p-999k_send",
+                json!({"recipient":peer,"body":"fixture question","idempotency_key":key}),
+            ))
+        };
+
+        // The advertised schemas match what each side accepts.
+        let listed = wait_schema(&scoped(peer, "tools/list", json!({})));
+        assert_eq!(listed["required"], json!(["timeout_ms", "in_reply_to"]));
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        let direct = wait_schema(&hub.request(sender.route, token, &list).1);
+        assert_eq!(direct["required"], json!(["timeout_ms"]));
+        assert_eq!(direct["properties"]["in_reply_to"]["maxLength"], 128);
+        assert_eq!(listed["properties"], direct["properties"]);
+
+        // Send once, retry, and keep the same original.
+        let receipt = send("target");
+        let target = receipt["message"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            receipt["next_wait"]["direct_chat"]["arguments"],
+            json!({"in_reply_to":target,"timeout_ms":10000})
+        );
+        let retried = send("target");
+        assert_eq!(retried["duplicate"], true);
+        assert_eq!(retried["message"]["id"], target.as_str());
+        pending(wait(peer, &target, 0));
+
+        // Unrelated traffic: another answer, forged answers and many requests.
+        let earlier = send("earlier")["message"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        peer_reply(codex.route, "test-codex-cloud", &earlier, "earlier answer");
+        let (failed, elsewhere) = call(
+            sender.route,
+            token,
+            "p-999k_send",
+            json!({"recipient":other.id,"body":"fixture","idempotency_key":"elsewhere"}),
+        );
+        assert!(!failed, "{elsewhere}");
+        let elsewhere = elsewhere["message"]["id"].as_str().unwrap().to_owned();
+        peer_reply(other.route, other_token, &elsewhere, "other peer answer");
+        let decoy = send("decoy")["message"]["id"].as_str().unwrap().to_owned();
+        queued(peer, sender.id, Some(&decoy), Some("wrong-correlation"));
+        queued(other.id, sender.id, Some(&decoy), Some(&decoy));
+        for _ in 0..105 {
+            queued(peer, sender.id, None, None);
+        }
+        // An incomplete zero-time scan is an error, never an empty result.
+        let short = wait(peer, &target, 0);
+        assert_eq!(short["result"]["isError"], true, "{short}");
+        assert_eq!(tool_text(&short)["error"], "observation_budget_exhausted");
+        pending(wait(peer, &target, 300));
+
+        let answer = peer_reply(codex.route, "test-codex-cloud", &target, "target answer");
+        for _ in 0..2 {
+            let observed = tool_text(&wait(peer, &target, 3000));
+            assert_eq!(observed["message"]["id"], answer.as_str(), "{observed}");
+            assert_eq!(observed["message"]["body"], "target answer");
+            assert_eq!(observed["message"]["sender"], peer);
+            assert_eq!(observed["message"]["recipient"], sender.id);
+            assert_eq!(observed["message"]["in_reply_to"], target.as_str());
+        }
+        let claims: (i64, Option<String>, Option<i64>) = rusqlite::Connection::open(&fixture.db)
+            .unwrap()
+            .query_row(
+                "SELECT attempts,receipt,acknowledged_at_ms FROM messages WHERE id=?1",
+                [&answer],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(claims, (0, None, None));
+
+        // Another original returns only its own answer.
+        let observed = tool_text(&wait(peer, &earlier, 3000));
+        assert_eq!(observed["message"]["body"], "earlier answer");
+        // Wrong peer, another peer's original, unknown and other-sender originals.
+        pending(wait(peer, &decoy, 300));
+        pending(wait(other.id, &target, 300));
+        pending(wait(peer, &elsewhere, 300));
+        pending(wait(peer, "unknown-original", 0));
+        for foreign in &earlier_targets {
+            pending(wait(peer, foreign, 0));
+        }
+        earlier_targets.push(target.clone());
+
+        // Invalid arguments fail on both sides.
+        for invalid in [
+            json!(""),
+            json!("a".repeat(129)),
+            json!("has space"),
+            json!(5),
+            Value::Null,
+        ] {
+            let (failed, reply) = call(
+                sender.route,
+                token,
+                "p-999k_wait",
+                json!({"timeout_ms":0,"in_reply_to":invalid}),
+            );
+            assert!(failed, "{reply}");
+            assert_eq!(reply["error"], "invalid_fields");
+        }
+        let (failed, reply) = call(
+            sender.route,
+            token,
+            "p-999k_wait",
+            json!({"timeout_ms":0,"in_reply_to":target,"peer":peer}),
+        );
+        assert!(failed && reply["error"] == "invalid_fields", "{reply}");
+        let unfiltered = tool(peer, "p-999k_wait", json!({"timeout_ms":0}));
+        assert_eq!(unfiltered["error"]["code"], -32602);
+
+        // The unfiltered wait still offers the pending request first.
+        let (failed, legacy) = call(
+            sender.route,
+            token,
+            "p-999k_wait",
+            json!({"timeout_ms":2000}),
+        );
+        assert!(!failed, "{legacy}");
+        assert_eq!(legacy["state"], "message");
+        assert!(legacy["message"]["in_reply_to"].is_null(), "{legacy}");
+
+        // Current permissions apply to an answer that was visible before.
+        let registry = fixture.home.path().join(REG);
+        let original_registry = fs::read(&registry).unwrap();
+        let mut entries: Value = serde_json::from_slice(&original_registry).unwrap();
+        entries[peer]["revoked"] = json!(true);
+        private(&registry, &entries);
+        pending(wait(peer, &target, 300));
+        fs::write(&registry, &original_registry).unwrap();
+        let policy_path = fixture.home.path().join(sender.policy_file);
+        let original_policy = fs::read(&policy_path).unwrap();
+        let mut policy: Value = serde_json::from_slice(&original_policy).unwrap();
+        policy["operations"] = json!(["read", "reply", "send"]);
+        private(&policy_path, &policy);
+        let denied = wait(peer, &target, 0);
+        assert_eq!(tool_text(&denied)["error"], "forbidden", "{denied}");
+        assert!(!denied.to_string().contains("target answer"));
+        fs::write(&policy_path, &original_policy).unwrap();
+    }
+}

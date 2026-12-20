@@ -167,13 +167,9 @@ the Paseo agent checks for the answer and shows it in the session.
 The plugin does not wake a closed session.
 
 Check the **sending mailbox** before you send. The steps below cover
-`codex-cloud`, `cue` and `instinct` when the mailbox permits send and wait.
-The optional peer filter selects the recipient. It grants no new permissions.
-
-**Sender limitation.** With a peer filter, the client requires `in_reply_to`.
-The `muse` and `grok-bot` mailboxes accept only `timeout_ms` for waits and
-reject the required field. Avoid this combination. This limit concerns the
-sender. You can still ask Muse or GrokBot from an authorized sender.
+`codex-cloud`, `muse`, `grok-bot`, `cue` and `instinct` when the mailbox
+permits send and wait. The optional peer filter selects the recipient. It
+grants no new permissions.
 
 1. Call `p-999k_send` once with the recipient, body and a stable
    `idempotency_key`. Keep the original message ID from the receipt.
@@ -184,6 +180,19 @@ sender. You can still ask Muse or GrokBot from an authorized sender.
    the same ID, including after you reopen a session with the same mailbox.
    If the tool returns an error, keep the receipt and report the error.
    Do not send another copy.
+
+The answer's `body`, `sender` and `in_reply_to` are under `message` for
+`muse` and `grok-bot`. They are under `message.envelope` for `codex-cloud`,
+`cue` and `instinct`.
+
+For `muse` and `grok-bot`, update and restart both the hub and the client.
+An older hub rejects `in_reply_to`, and an older client with a peer filter
+shows these answers as pending.
+
+A wait with `in_reply_to` reads the queue from your question onward, 100
+messages at a time. When the queue is deep, a zero-time check returns
+`observation_budget_exhausted` if the first 100 newer messages hold no
+answer and more remain. Set a positive `timeout_ms` and check again.
 
 The shared client can also list `p-999k_ask` for some mailbox and peer
 pairs. It requires an incoming Orca question. Do not use it or the

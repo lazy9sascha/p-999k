@@ -15,7 +15,7 @@ use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
         accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
-        registered_send,
+        registered_send, registered_wait,
     },
 };
 use rmcp::{
@@ -292,11 +292,7 @@ fn call_muse_tool(
             serde_json::to_value(observed).map_err(|_| (500, "serialization_failed"))?
         }
         "p-999k_wait" => {
-            let args = registered_mailbox_fields(arguments, &["timeout_ms"], &[])?;
-            let timeout = args["timeout_ms"]
-                .as_u64()
-                .filter(|value| *value <= 10000)
-                .ok_or((400, "invalid_timeout"))?;
+            let (timeout, original) = registered_wait(arguments)?;
             state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
             if state
                 .waiting
@@ -311,16 +307,22 @@ fn call_muse_tool(
             // clients, persisted, returned as a cursor, or treated as ACK.
             // Requests take priority so a repeated terminal answer cannot
             // hide a pending request. Terminal observation still does not ACK.
+            // A wait for one original reads only terminal pages.
             let mut after_seq = 0;
-            let mut terminal = false;
+            let mut terminal = original.is_some();
             loop {
                 let scope =
                     state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
                 if timeout != 0 && Instant::now() >= until {
                     break json!({"state":"timeout","message":null});
                 }
-                let page = muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal)
-                    .map_err(muse_fault)?;
+                let page = match original {
+                    Some(original) => {
+                        muse_mailbox::scan_replies_page(&state.db, &scope, after_seq, original)
+                    }
+                    None => muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal),
+                }
+                .map_err(muse_fault)?;
                 let current =
                     state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
                 if timeout != 0 && Instant::now() >= until {
@@ -351,7 +353,7 @@ fn call_muse_tool(
                     break json!({"state":"timeout","message":null});
                 }
                 after_seq = 0;
-                terminal = false;
+                terminal = original.is_some();
                 thread::sleep((until - now).min(Duration::from_millis(100)));
             }
         }

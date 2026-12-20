@@ -115,8 +115,13 @@ impl<'a> Scope<'a> {
                             required.push(json!("in_reply_to"));
                         }
                         schema["required"] = json!(required);
-                        schema["properties"]["in_reply_to"] =
-                            json!({"type":"string","minLength":1,"maxLength":128});
+                        // Add the peer bounds without dropping a hub's pattern.
+                        let field = &mut schema["properties"]["in_reply_to"];
+                        if !field.is_object() {
+                            *field = json!({"type":"string"});
+                        }
+                        field["minLength"] = json!(1);
+                        field["maxLength"] = json!(128);
                     }
                     _ => {}
                 }
@@ -256,7 +261,8 @@ impl<'a> Scope<'a> {
             }
             Some(WAIT) => {
                 let message = &value["message"];
-                let envelope = &message["envelope"];
+                // Muse and Grok Bot return the message fields without an envelope.
+                let envelope = message.get("envelope").unwrap_or(message);
                 if envelope["sender"] == self.peer
                     && envelope["recipient"] == self.sender
                     && envelope["in_reply_to"] == args["in_reply_to"]
@@ -355,7 +361,7 @@ mod tests {
         let tools = json!([
             {"name":RECIPIENTS},
             {"name":SEND,"inputSchema":{"properties":{"recipient":{},(CONTINUE):{}}}},
-            {"name":WAIT,"description":"Wait for a message.","inputSchema":{"properties":{},"required":["timeout_ms"]}},
+            {"name":WAIT,"description":"Wait for a message.","inputSchema":{"properties":{"in_reply_to":{"type":"string","pattern":"^a$"}},"required":["timeout_ms"]}},
             {"name":"p-999k_read_thread"},
         ]);
         let list = scope
@@ -389,6 +395,10 @@ mod tests {
         assert_eq!(
             tools[2]["inputSchema"]["required"],
             json!(["timeout_ms", "in_reply_to"])
+        );
+        assert_eq!(
+            tools[2]["inputSchema"]["properties"]["in_reply_to"],
+            json!({"type":"string","pattern":"^a$","minLength":1,"maxLength":128})
         );
         let ask = &tools[3];
         assert_eq!(ask["name"], ASK);
