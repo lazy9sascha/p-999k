@@ -26,11 +26,11 @@ To hear about new releases, choose **Watch → Custom → Releases** on GitHub a
 
 ## Ask a connected peer
 
-[Ask from your Orca project chat](docs/orca.md#ask-in-orca)
-to get the peer's answer in the same chat.
-
-Run [`999k ask`](docs/orca.md#ask-a-peer-directly) to send a question from
-your terminal and receive the linked answer without a relay bot.
+For ordinary Orca project questions, have the project agent use
+[`999k ask`](docs/orca.md#ask-a-peer-directly) with `--timeout-secs 0`.
+If pending, check again with the same peer and `--original-id`. The agent
+returns the linked answer to your chat. For an explicit native bot reply,
+use the [Orca relay](docs/orca.md#ask-in-orca) instead.
 
 ## Try A2A with an agent you run
 

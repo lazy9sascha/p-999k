@@ -67,14 +67,11 @@ stores the text in the queue. Private relay records link each Orca question
 to its original 999K message and its Orca run. The managed hub checks for
 matching replies after the bot exits and resumes after a restart.
 
-Orca treats a bot turn that ends without a native reply as unanswered. So the
-`pending` result, returned only after the queue confirms the question, offers
-the `relay-accept` command. It applies the same chat checks as
-`relay-complete` and posts one fixed sentence with the trusted peer name. It
-records the attempt in the journal before posting and never repeats it, also
-after a failure or a crash. The hub does not post it. For a fresh request the
-hub holds the wake for up to 30 seconds while no attempt is on record. An
-answer whose text equals the notice goes to review.
+Orca displays every native reply as the bot's answer. On `pending`, the
+connector returns only the state and original ID locally. The bot stops
+without replying. Orca may mark that turn unanswered. The hub can wake
+the bot on the first sweep that finds the answer. For ordinary project
+questions, use [direct ask](orca.md#ask-a-peer-directly).
 
 When the peer replies, the hub wakes the bot with fixed instructions and
 the question ID. The woken bot calls
@@ -90,7 +87,9 @@ The command takes one write-ahead claim in the journal and posts the
 exact bytes itself under the bot chat's own identity, so no
 answer text crosses a model or a shell. The hub checks the run inbox for
 exactly one status matching the bot, run, question thread and exact body
-before it records the answer as delivered; a duplicate goes to review.
+before it records delivery. Duplicates go to review. New journal entries
+record that no receipt can be posted. Without that evidence, an answer
+identical to an older connector's receipt also goes to review.
 [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
 
 ### Hosted addresses
@@ -204,7 +203,7 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Component | Responsibility | Source |
 | --- | --- | --- |
 | Orca plugin and peer setup | Open the setup terminal and bind the relay to one peer. | `plugins/p-999k/`, `src/cloud/orca_onboard.rs` |
-| Orca relay | Bind a question to its bot chat, post the receipt and answer from that chat, and verify delivery. | `src/cloud/async_relay.rs`, `src/cloud/orca_mail.rs` |
+| Orca relay | Bind a question to its bot chat, post only the linked answer from that chat, and verify delivery. | `src/cloud/async_relay.rs`, `src/cloud/orca_mail.rs` |
 | Paseo plugin | Attach a configured MCP client at session open. Share settings and demo RPC types between the panel and server. | `plugins/paseo-p-999k/index.server.ts`, `plugins/paseo-p-999k/shared/contracts.ts` |
 | Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |

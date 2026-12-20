@@ -206,16 +206,7 @@ impl Harness {
         self.journal()["requests"][QUESTION_ID]["phase"].clone()
     }
 
-    /// The peer answers after the acceptance grace of a queued entry ended.
-    /// Ageing happens first, while the sweep has nothing to transition.
     fn answer(&mut self) -> String {
-        let path = self.home.path().join("orca-ask-journal.json");
-        let mut journal = self.journal();
-        let entry = &mut journal["requests"][QUESTION_ID];
-        if entry["phase"] == "queued" {
-            entry["updated_at"] = json!(0);
-            replace_private(&path, journal.to_string().as_bytes()).unwrap();
-        }
         self.answer_now(ANSWER)
     }
 
@@ -271,7 +262,7 @@ impl Harness {
         .unwrap()
     }
 
-    /// Rewrites the entry as a cdfc488-era record: no persisted run id.
+    /// Simulate an older journal. Some versions also lacked the run ID.
     /// Call before the peer answer exists, while the sweep cannot transition.
     fn set_journal_phase(&self, phase: &str) {
         let path = self.home.path().join("orca-ask-journal.json");
@@ -285,7 +276,10 @@ impl Harness {
                 .as_secs()
         );
         entry["attempts"] = json!(0);
-        entry.as_object_mut().unwrap().remove("run_id");
+        entry.as_object_mut().unwrap().remove("answer_only");
+        if phase == "claimed" {
+            entry.as_object_mut().unwrap().remove("run_id");
+        }
         entry.as_object_mut().unwrap().remove("error");
         fs::write(&path, journal.to_string()).unwrap();
     }
@@ -609,6 +603,9 @@ fn ask_queues_the_exact_question_without_posting() {
         .iter()
         .find(|tool| tool["name"] == "p-999k_ask")
         .unwrap_or_else(|| panic!("p-999k_ask missing from {listed}"));
+    let description = ask["description"].as_str().unwrap();
+    assert!(description.contains("On pending, stop without replying or waiting"));
+    assert!(!description.contains("accept.argv"));
     let properties = ask["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(
         properties.keys().cloned().collect::<Vec<_>>(),
@@ -625,6 +622,7 @@ fn ask_queues_the_exact_question_without_posting() {
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap_or_else(|_| panic!("invalid receipt: {response}"));
     assert_eq!(receipt["state"], "pending");
+    assert!(receipt.get("accept").is_none());
     let original = receipt["original_id"].as_str().unwrap().to_string();
     assert!(!original.is_empty());
 
@@ -1198,39 +1196,33 @@ fn refused_wake_stops_after_three_attempts_and_rearm_recovers() {
 }
 
 #[test]
-fn pending_ask_accepts_once_before_a_fast_answer_wakes_the_bot() {
+fn pending_and_legacy_accept_never_post_before_the_linked_answer() {
     let mut h = Harness::new();
     let mut bot = h.start_mcp();
     bot.initialize();
     let pending = ask(&mut bot);
     assert_eq!(pending["state"], "pending");
-    let argv = pending["accept"]["argv"].as_array().expect("accept.argv");
-    assert_eq!(argv[0], env!("CARGO_BIN_EXE_999k"));
-    assert_eq!(argv[1], "relay-accept");
-    assert_eq!(argv[5], QUESTION_ID);
-
-    // A fast answer must not wake the bot while its first turn still runs.
-    h.answer_now(ANSWER);
-    assert_eq!(drain_json(&h)["pending"], 1);
-    assert!(!h.calls().contains("CALL\tagent\tsend"));
-
     for session in [Some("otherchat"), None] {
         assert!(!h.accept(session).status.success());
     }
-    assert_eq!(h.reply_posts(), 0);
-    let accepted = h.accept(Some("fakechat"));
-    assert!(
-        accepted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    assert_eq!(h.reply_bytes(), ACCEPTANCE.as_bytes());
-    assert_eq!(h.phase(), "receipt_posted");
-    assert!(h.accept(Some("fakechat")).status.success());
-    assert_eq!(h.reply_posts(), 1);
-    assert!(!h.calls().contains("--from"));
+    let journal = h.journal();
+    for _ in 0..2 {
+        let result = h.accept(Some("fakechat"));
+        assert!(result.status.success());
+        assert_eq!(h.reply_posts(), 0);
+        assert!(!h.calls().contains("CALL\torchestration\treply"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+            json!({"state":"pending"})
+        );
+        assert_eq!(h.journal(), journal);
+    }
+    assert_eq!(pending.as_object().unwrap().len(), 2);
+    assert!(pending["original_id"].is_string());
+    assert_eq!(ask(&mut bot), pending);
 
-    // The recorded acceptance releases the wake at once.
+    // A fast answer is eligible on the first sweep, without ageing the entry.
+    h.answer();
     assert!(h.drain().status.success());
     assert_eq!(h.calls().matches("CALL\tagent\tsend").count(), 1);
     assert!(!h.accept(Some("fakechat")).status.success());
@@ -1239,18 +1231,14 @@ fn pending_ask_accepts_once_before_a_fast_answer_wakes_the_bot() {
     assert!(ready.get("accept").is_none());
     assert!(h.complete(Some("fakechat")).status.success());
     assert_eq!(h.reply_bytes(), ANSWER.as_bytes());
-
-    // The acceptance row alone never proves delivery of the answer.
-    h.set_run_rows(&[ACCEPTANCE]);
-    assert_eq!(drain_until_delivered(&h, 2), 0);
-    h.set_run_rows(&[ANSWER, ACCEPTANCE]);
+    h.set_run_rows(&[ANSWER]);
     assert_eq!(drain_until_delivered(&h, 3), 1);
-    assert_eq!(h.reply_posts(), 2);
+    assert_eq!(h.reply_posts(), 1);
     assert_eq!(h.sent_questions(), 1);
 }
 
 #[test]
-fn tool_session_alone_accepts_once_and_wrong_self_is_denied() {
+fn legacy_accept_checks_tool_session_without_posting() {
     let h = Harness::new();
     let mut bot = h.start_mcp();
     bot.initialize();
@@ -1289,62 +1277,82 @@ fn tool_session_alone_accepts_once_and_wrong_self_is_denied() {
             String::from_utf8_lossy(&accepted.stderr)
         );
     }
-    assert_eq!(h.reply_bytes(), ACCEPTANCE.as_bytes());
-    assert_eq!(h.reply_posts(), 1);
+    assert_eq!(h.reply_posts(), 0);
+    assert_eq!(h.phase(), "queued");
     let calls = h.calls();
     assert!(!calls.contains("--from"));
     assert!(!calls.contains("synthetic-tool-fixture"));
 }
 
 #[test]
-fn a_peer_answer_equal_to_the_acceptance_is_never_proven_delivered() {
-    let mut h = Harness::new();
-    let mut bot = h.start_mcp();
-    bot.initialize();
-    assert_eq!(ask(&mut bot)["state"], "pending");
-    h.answer_now(ACCEPTANCE);
-    assert!(h.accept(Some("fakechat")).status.success());
-    assert!(h.drain().status.success());
-    assert_eq!(ask(&mut bot)["state"], "ready");
-    // The final post is lost: the only matching row is the acceptance.
-    h.set_run_rows(&[ACCEPTANCE]);
-    assert!(h.complete(Some("fakechat")).status.success());
-    assert_eq!(drain_until_delivered(&h, 3), 0);
-    let entry = &h.journal()["requests"][QUESTION_ID];
-    assert_eq!(entry["phase"], "answer_uncertain");
-    assert_eq!(entry["error"], "orca_ambiguous_reply");
-}
-
-#[test]
-fn a_failed_acceptance_is_never_retried_and_the_answer_still_arrives() {
-    for (knob, code) in [
-        ("orca-complete-refused", "orca_reply_refused"),
-        ("orca-complete-slow", "orca_unknown_outcome"),
+fn historical_receipt_cannot_prove_an_identical_answer() {
+    for phase in [
+        "receipt_posting",
+        "receipt_posted",
+        "receipt_uncertain",
+        "claimed",
     ] {
         let mut h = Harness::new();
         let mut bot = h.start_mcp();
         bot.initialize();
         assert_eq!(ask(&mut bot)["state"], "pending");
-        fs::write(h.home.path().join(knob), b"").unwrap();
-        let failed = h.run_cli(
-            &["relay-accept", "--question-id", QUESTION_ID],
-            Some("fakechat"),
-            Some("300"),
-            None,
-        );
-        assert!(!failed.status.success());
-        assert_eq!(h.phase(), "receipt_uncertain");
-        assert_eq!(h.journal()["requests"][QUESTION_ID]["error"], code);
-        fs::remove_file(h.home.path().join(knob)).unwrap();
-        assert!(ask(&mut bot).get("accept").is_none());
-        assert!(!h.accept(Some("fakechat")).status.success());
-        assert_eq!(h.calls().matches("CALL\torchestration\treply").count(), 1);
+        h.set_journal_phase(phase);
+        h.set_run_rows(&[ACCEPTANCE]);
+        h.answer_now(ACCEPTANCE);
+        if phase != "claimed" {
+            assert!(h.drain().status.success());
+            assert_eq!(ask(&mut bot)["state"], "ready");
+            // Simulate a lost final post. The run still has only the old receipt.
+            assert!(h.complete(Some("fakechat")).status.success());
+        }
+        assert_eq!(drain_until_delivered(&h, 2), 0);
+        let entry = &h.journal()["requests"][QUESTION_ID];
+        assert_eq!(entry["phase"], "answer_uncertain");
+        assert_eq!(entry["error"], "orca_ambiguous_reply");
+    }
+}
 
-        h.answer_now(ANSWER);
+#[test]
+fn a_new_linked_answer_can_match_the_old_notice() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.answer_now(ACCEPTANCE);
+    assert!(h.drain().status.success());
+    assert_eq!(ask(&mut bot)["state"], "ready");
+    assert!(h.complete(Some("fakechat")).status.success());
+    assert_eq!(h.reply_posts(), 1);
+    assert_eq!(h.reply_bytes(), ACCEPTANCE.as_bytes());
+    h.set_run_rows(&[ACCEPTANCE]);
+    assert_eq!(drain_until_delivered(&h, 2), 1);
+    assert_eq!(h.phase(), "answered");
+}
+
+#[test]
+fn legacy_receipt_phases_still_deliver_distinct_answers_once() {
+    for phase in ["receipt_posting", "receipt_posted", "receipt_uncertain"] {
+        let mut h = Harness::new();
+        let mut bot = h.start_mcp();
+        bot.initialize();
+        assert_eq!(ask(&mut bot)["state"], "pending");
+        h.set_journal_phase(phase);
+        for _ in 0..2 {
+            let pending = ask(&mut bot);
+            assert_eq!(pending["state"], "pending");
+            assert!(pending.get("accept").is_none());
+            let status = h.accept(Some("fakechat"));
+            assert_eq!(status.status.success(), phase == "receipt_posted");
+            assert_eq!(h.phase(), phase);
+            assert_eq!(h.reply_posts(), 0);
+        }
+        h.answer();
         assert!(h.drain().status.success());
         assert_eq!(ask(&mut bot)["state"], "ready");
         assert!(h.complete(Some("fakechat")).status.success());
-        h.set_run_rows(&[ANSWER]);
-        assert_eq!(drain_until_delivered(&h, 3), 1);
+        h.set_run_rows(&[ANSWER, ACCEPTANCE]);
+        assert_eq!(drain_until_delivered(&h, 2), 1);
+        assert_eq!(h.reply_posts(), 1);
+        assert_eq!(h.sent_questions(), 1);
     }
 }

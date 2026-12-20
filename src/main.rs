@@ -204,7 +204,7 @@ enum Command {
         #[arg(long)]
         confirm_undelivered: Option<String>,
     },
-    /// Post one fixed acceptance for a queued Orca question from its bot chat.
+    /// Check a queued Orca question from its bot chat without posting (legacy).
     RelayAccept {
         #[arg(long)]
         home: Option<PathBuf>,

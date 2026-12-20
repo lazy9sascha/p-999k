@@ -42,7 +42,7 @@ Run `999k <command> --help` for exact flags.
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 | `relay-wait [--home DIR \| --queue PATH] --original-id ID [--timeout-secs N] [--orca-question-id QID] [--orca-bin PATH]` | Check now or wait for a linked reply. Exit 0 when answered, 2 when pending, or 1 on error. With a question ID, deliver the reply to Orca. |
 | `relay-drain [--home DIR] [--confirm-undelivered ID]` | Wake bots for linked answers and verify delivered replies. [Pending replies](troubleshooting.md#check-a-pending-orca-reply). |
-| `relay-accept --home DIR --question-id ID` | Post one fixed acceptance notice for a queued Orca question from its bot chat. |
+| `relay-accept --home DIR --question-id ID` | Legacy status check. Authenticates the bot chat and posts nothing. |
 | `relay-complete --home DIR --question-id ID` | Finish one ready Orca question from its bot chat: post the exact linked answer natively under that chat's identity. |
 
 ### Lower level
@@ -1032,8 +1032,9 @@ controls which operations it allows. Check the [sender requirements for filtered
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
-original body with the question ID as the idempotency key. Follow the
-[Orca relay steps](orca.md#ask-in-orca) for a genuine Orca question.
+original body with the question ID as the idempotency key. A `pending`
+result contains only `state` and `original_id`. Stop without replying.
+Follow the [Orca relay steps](orca.md#native-bot-replies) for a genuine Orca question.
 The connector refuses new relay questions on an Orca CLI older than
 1.4.314. For a [Paseo session](quickstart.md#check-a-reply-in-paseo),
 use the mailbox tools even if the connector also lists the Orca tool.
@@ -1043,10 +1044,10 @@ IDs, Orca run IDs and delivery states, attempt counts and Orca error codes
 in `orca-ask-journal.json` in the private hub home.
 It does not copy message bodies or credentials into the journal. Keep the
 journal with the queue during an upgrade. Removing it can lose pending
-deliveries and let a repeated call post the same answer twice. Entries
-written by this version record the Orca run ID; an older connector cannot
-load a journal that contains it, so keep a private journal backup before
-downgrading.
+deliveries and let a repeated call post the same answer twice. New entries
+record the Orca run ID and an `answer_only` flag. Older connectors may
+refuse journals with these fields. Back up the journal privately before
+upgrading and upgrade the managed hub and connector together.
 
 For a request already sent with the older `p-999k_send` workflow, the relay
 can still wait for the accepted message ID. Use this command only for that

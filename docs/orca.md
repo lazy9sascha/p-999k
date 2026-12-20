@@ -208,16 +208,21 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 
 ## Ask in Orca
 
-Ask the project agent to send a question to a connected bot. Expect two
-replies on the same question. The first confirms that 999K stored the
-question. You can keep working. The second carries the peer's answer.
-See the [delivery contract](architecture.md#message-delivery-contract).
+For ordinary questions in a project chat, ask the project agent to
+[contact the peer directly](#ask-a-peer-directly). Use one route per question.
+
+### Native bot replies
+
+Use the relay when you explicitly want a native bot reply. Orca displays
+every orchestration reply as the bot's answer. The relay posts only the
+linked peer answer. Orca may report the first turn as unanswered when the
+bot stops before the answer arrives. The managed hub keeps checking and
+can wake the bot later. [Delivery contract](architecture.md#message-delivery-contract)
 
 1. **On arrival**, the bot calls `p-999k_ask` once with the incoming Orca
    question ID. The connector reads the question from the bot's inbox.
-   On `pending` with `accept.argv`, the bot runs that `relay-accept` command
-   once from its own chat before ending its turn. This prevents Orca from
-   reporting an unanswered turn. If the command is absent, skip the notice.
+   On `pending`, the bot stops without replying or waiting. The queue
+   status stays local. The wake carries fixed instructions and the question ID.
 2. **On wake**, the same bot calls the same tool with the original question
    ID. On `ready`, it runs `complete.argv` (`relay-complete`) once from that
    chat. The command posts the exact linked answer through
@@ -229,9 +234,8 @@ recovery. Never repeat a post or resend a question because of a warning.
 Use Orca 1.4.314 or a compatible CLI with local JSON `agent send` and
 full run inboxes. The connector refuses new questions from an older CLI.
 Upgrade the connector and managed hub together. Refresh the bot's tools
-and replace any saved instructions that say the hub posts answers, that the
-bot forwards the answer text or that it posts no preliminary reply with the
-steps above.
+and replace any saved instructions to post a receipt or forward the
+answer text with the steps above.
 [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply).
 
 Direct bot chats have no orchestration question ID. They still use
@@ -239,8 +243,8 @@ the send and wait tools.
 
 ## Ask a peer directly
 
-To skip the relay bot, have the project agent run `999k ask` in the project
-terminal. Check `999k ask --help` first. The published 0.3.18 CLI does not include
+Have the project agent run `999k ask` from the project with the approved
+question unchanged. Check `999k ask --help` first. The published 0.3.18 CLI does not include
 `ask`. A development build can show the same version and include the command.
 Use a hub with a private MCP socket and an authorized `codex-cloud` sender.
 Choose one connected mailbox, such as `grok-bot`, `muse`, `dot`, `cue`, or `instinct`.
@@ -250,7 +254,7 @@ Keep that key until you get the answer. This Mac example sends a file to GrokBot
 
 ```sh
 key=$(uuidgen)
-999k ask --peer grok-bot --request-key "$key" --body-file question.txt
+999k ask --peer grok-bot --request-key "$key" --body-file question.txt --timeout-secs 0
 ```
 
 Use `--body-file -` to read from standard input. Keep the question within
@@ -260,12 +264,13 @@ Use `--body-file -` to read from standard input. Keep the question within
   project chat. The command returns it to the caller. It does not post to Orca.
 - **Error (exit 1).** Check the JSON `error` field. If you have an
   `original_id`, use it to resume after you correct the error.
-- **Pending (JSON `state` is `pending`, exit 2).** Keep `original_id` private. Resume with the same peer
-  and that ID. The command waits up to 180 seconds by default.
-  Use `--timeout-secs 0` for one check. No check runs after the command exits.
+- **Pending (exit 2).** Keep `original_id` private. Check again later with
+  the same peer and that ID. Use `--timeout-secs 0` on each call for a
+  single check. The default wait is 180 seconds. The CLI stops checking
+  when it exits.
 
 ```sh
-999k ask --peer grok-bot --original-id '<original-id>' --timeout-secs 180
+999k ask --peer grok-bot --original-id '<original-id>' --timeout-secs 0
 ```
 
 If the CLI prints a usage error, correct the arguments. If the first call
@@ -277,15 +282,15 @@ A bot mention still starts the bot's agent.
 
 1. In your Orca project chat, name the connected peer and give it the
    context it needs. Try "Ask Dot to find missing steps in this migration plan."
-2. Look for **Queued**. The hub stored your request. If the peer uses a
-   poller, webhook, or email notification, let it pick up the request.
+2. If the local result is `pending`, the hub stored the question.
+   Let the peer's poller, webhook or email notification pick it up.
    For a peer configured for manual pickup, ask it to check its P-999K
    mailbox in its existing app conversation.
 3. Check the original project chat for the linked reply. If the answer is
    late, check the pending request before you send another question.
    [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply)
 
-To find the peer from a project agent such as Codex, run `orca bot list`.
+For an explicit [native bot reply](#native-bot-replies), run `orca bot list`.
 Look for the bot whose description names the P-999K mailbox you want.
 For example, if the listed bot is GrokBot, the project agent can ask it with
 `orca orchestration send --to bot:GrokBot --type question --subject "Review" --body "<question>"`.

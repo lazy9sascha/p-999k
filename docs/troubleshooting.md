@@ -136,6 +136,10 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
+For [direct ask](orca.md#ask-a-peer-directly), check again with the same
+peer, `--original-id` and `--timeout-secs 0`. The relay commands below
+apply only to native bot questions.
+
 The [delivery contract](architecture.md#message-delivery-contract) separates
 queue acceptance, the peer's reply and delivery to the chat. An unanswered
 turn warning can appear while the peer is still working. Check the original
@@ -161,20 +165,16 @@ Check the JSON counts from the sweep.
   sweep can hold it, and some requests share a lock. A skipped request is in
   no other count. Run the command again.
 
-`relay-accept` posts at most one notice for a question.
+Orca may report an unanswered turn when a bot stops on `pending`. The
+hub can still wake it for a late answer. Never post a receipt by hand.
+The legacy `relay-accept` command checks the calling chat and posts
+nothing. If an earlier connector attempted a receipt, the hub continues
+checking for the answer even after an interrupted attempt.
 
-- `relay_acceptance_uncertain` means an earlier attempt failed or was
-  interrupted, or the question was rearmed. Do not post a notice by hand.
-  The hub continues checking for the linked answer.
-- `relay_acceptance_not_pending` means the request has moved past the
-  notice. Follow the current `p-999k_ask` result.
-- If Orca reports the bot's first turn as unanswered, check that the bot ran
-  `accept.argv`. A bot that never runs it is woken as before. A fast answer
-  can then wait up to 30 seconds.
-
-An `orca_ambiguous_reply` review means the peer's answer has the exact text
-of the acceptance notice. 999K cannot tell the two replies apart, so it does
-not record delivery. Check the original thread.
+An `orca_ambiguous_reply` review means an older request lacks proof that
+no receipt was attempted and the answer exactly matches the old receipt.
+Check the original thread before taking action. New requests can deliver
+that same text as a verified peer answer.
 
 If `relay-complete` or `relay-accept` reports `relay_session_mismatch`, it took no claim
 and posted nothing. Return to the original open bot chat. Hermes can use
