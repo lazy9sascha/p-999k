@@ -1,4 +1,5 @@
 use p_999k::{Envelope, Queue};
+use rusqlite::Connection;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use tempfile::TempDir;
@@ -74,6 +75,31 @@ exit "${FAKE_EXIT:-0}"
             )
             .unwrap()
             .id
+    }
+
+    /// Edit synthetic rows to break one part of an otherwise valid answer.
+    fn corrupt(&self, sql: &str, id: &str) {
+        let db = Connection::open(self.home.path().join("999k-cloud-queue.sqlite3")).unwrap();
+        assert_eq!(db.execute(sql, [id]).unwrap(), 1, "{sql}");
+    }
+
+    /// Both the metadata-only path and the forwarding path must refuse.
+    fn check_refused(&self, case: &str, code: &str) {
+        for forward in [false, true] {
+            let mut cmd = self.command(&self.id);
+            if forward {
+                cmd.args(["--orca-question-id", "question"]);
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{case}");
+            assert!(out.stdout.is_empty(), "{case}");
+            assert_eq!(
+                String::from_utf8(out.stderr).unwrap(),
+                format!("{code}\n"),
+                "{case}"
+            );
+        }
+        assert!(!self.home.path().join("args").exists(), "{case}");
     }
 
     fn check_call(&self) {
@@ -194,4 +220,124 @@ fn poll_observes_a_later_reply() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
         json!({"state":"answered","original_id":f.id,"linked_reply_id":reply,"orca_replied":false})
     );
+}
+
+#[test]
+fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
+    for (case, sql) in [
+        ("wrong peer", "UPDATE messages SET sender='cue' WHERE id=?1"),
+        (
+            "wrong recipient",
+            "UPDATE messages SET recipient='orca-relay' WHERE id=?1",
+        ),
+        (
+            "wrong correlation",
+            "UPDATE messages SET correlation_id='other' WHERE id=?1",
+        ),
+        (
+            "missing correlation",
+            "UPDATE messages SET correlation_id=NULL WHERE id=?1",
+        ),
+        (
+            "other conversation",
+            "UPDATE messages SET conversation_id='other' WHERE id=?1",
+        ),
+        ("empty body", "UPDATE messages SET body='' WHERE id=?1"),
+        (
+            "binary body",
+            "UPDATE messages SET body=x'00ff' WHERE id=?1",
+        ),
+        (
+            "oversized body",
+            "UPDATE messages SET body=printf('%.*c',16385,'a') WHERE id=?1",
+        ),
+        (
+            "rpc reply",
+            "INSERT INTO rpc_requests(message_id) VALUES (?1)",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let reply = f.answer();
+        f.corrupt(sql, &reply);
+        f.check_refused(case, "invalid_linked_reply");
+    }
+    for (case, sql) in [
+        (
+            "original not acknowledged",
+            "UPDATE messages SET acknowledged_at_ms=NULL WHERE id=?1",
+        ),
+        (
+            "original is a reply",
+            "UPDATE messages SET in_reply_to='earlier' WHERE id=?1",
+        ),
+        (
+            "rpc original",
+            "INSERT INTO rpc_requests(message_id) VALUES (?1)",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.answer();
+        f.corrupt(sql, &f.id);
+        f.check_refused(case, "invalid_linked_reply");
+    }
+}
+
+#[test]
+fn recovery_loop_relay_wait_never_picks_among_several_linked_replies() {
+    // A wrong peer arrives first and the expected peer answers later.
+    let mut f = Fixture::new();
+    for sender in ["cue", "dot"] {
+        f.queue
+            .send(envelope(sender, "codex-cloud", BODY, Some(f.id.clone())))
+            .unwrap();
+    }
+    let lease = f
+        .queue
+        .receive("dot", Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    f.queue.ack("dot", &f.id, &lease.receipt).unwrap();
+    f.check_refused("wrong reply first", "ambiguous_linked_reply");
+
+    // A valid atomic answer does not hide a second linked message.
+    let mut f = Fixture::new();
+    f.answer();
+    f.queue
+        .send(envelope("cue", "codex-cloud", BODY, Some(f.id.clone())))
+        .unwrap();
+    f.check_refused("valid reply first", "ambiguous_linked_reply");
+}
+
+#[test]
+fn accepts_an_atomic_answer_with_the_original_correlation() {
+    let mut f = Fixture::new();
+    let mut question = envelope("codex-cloud", "dot", "Synthetic question", None);
+    question.correlation_id = Some("synthetic-thread".into());
+    // Take the fixture's first request so the correlated one is next.
+    f.answer();
+    f.id = f.queue.send(question).unwrap().message.id;
+    let lease = f
+        .queue
+        .receive("dot", Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    let mut answer = envelope("dot", "codex-cloud", BODY, Some(f.id.clone()));
+    answer.correlation_id = Some("synthetic-thread".into());
+    let reply = f
+        .queue
+        .reply_and_ack("dot", &f.id, &lease.receipt, answer)
+        .unwrap()
+        .id;
+    let out = f
+        .command(&f.id)
+        .args(["--orca-question-id", "question"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        json!({"state":"answered","original_id":f.id,"linked_reply_id":reply,"orca_replied":true})
+    );
+    f.check_call();
 }

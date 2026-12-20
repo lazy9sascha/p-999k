@@ -32,14 +32,22 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
             p_999k::old_names::QUEUE,
         )
     });
+    // The body file and the queue share the canonical parent directory.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let start = Instant::now();
     let timeout = Duration::from_secs(options.timeout_secs);
-    let reply_id = loop {
+    let forward = options.orca_question_id.is_some();
+    let answer = loop {
         let trace = Queue::trace_message(&path, &options.original_id)
             .map_err(|_| "queue_read_unavailable")?
             .ok_or("original_message_missing")?;
-        if let Some(reply) = trace.linked_replies.into_iter().next() {
-            break Some(reply.id);
+        if !trace.linked_replies.is_empty()
+            && let Some(answer) = linked_answer(&path, &options.original_id, forward)?
+        {
+            break Some(answer);
         }
         let remaining = timeout.saturating_sub(start.elapsed());
         if remaining.is_zero() {
@@ -48,33 +56,14 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
         std::thread::sleep(remaining.min(Duration::from_millis(100)));
     };
     let mut orca_replied = false;
-    if let (Some(id), Some(question)) = (&reply_id, &options.orca_question_id) {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
+    if let (Some((_, Some(body))), Some(question)) = (&answer, &options.orca_question_id) {
+        let directory = parent
             .canonicalize()
             .map_err(|_| "queue_read_unavailable")?;
-        let path = parent.join(path.file_name().ok_or("missing_queue_filename")?);
-        let connection = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|_| "queue_read_unavailable")?;
-        p_999k::mailbox_generation::scope_connection(&connection)
-            .map_err(|_| "queue_read_unavailable")?;
-        let body: String = connection
-            .query_row(
-                "SELECT reply.body FROM messages reply
-             JOIN messages original ON original.id=reply.in_reply_to
-             WHERE reply.id=?1 AND original.id=?2",
-                [id, &options.original_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| "linked_reply_unavailable")?;
-        deliver(&options.orca_bin, question, &body, &parent)?;
+        deliver(&options.orca_bin, question, body, &directory)?;
         orca_replied = true;
     }
+    let reply_id = answer.map(|(id, _)| id);
     let answered = reply_id.is_some();
     println!(
         "{}",
@@ -84,6 +73,69 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
         })
     );
     Ok(if answered { 0 } else { 2 })
+}
+
+/// Accept only the sole linked message, and only as a completed answer: the original
+/// is acknowledged and the mailbox pair, conversation and correlation match it.
+/// Never choose between linked messages. One snapshot covers the check and the body.
+fn linked_answer(
+    path: &Path,
+    original_id: &str,
+    with_body: bool,
+) -> Result<Option<(String, Option<String>)>, &'static str> {
+    let unavailable = |_| "queue_read_unavailable";
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|_| "queue_read_unavailable")?;
+    let connection = Connection::open_with_flags(
+        parent.join(path.file_name().ok_or("missing_queue_filename")?),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(unavailable)?;
+    p_999k::mailbox_generation::scope_connection(&connection).map_err(unavailable)?;
+    let snapshot = connection.unchecked_transaction().map_err(unavailable)?;
+    let replies = snapshot
+        .prepare(
+            "SELECT reply.id, COALESCE(
+                 original.in_reply_to IS NULL AND original.acknowledged_at_ms IS NOT NULL
+                 AND reply.sender=original.recipient AND reply.recipient=original.sender
+                 AND reply.conversation_id=original.conversation_id
+                 AND reply.correlation_id=COALESCE(original.correlation_id,original.id)
+                 AND typeof(reply.body)='text'
+                 AND length(CAST(reply.body AS BLOB)) BETWEEN 1 AND 16384
+                 AND NOT EXISTS(SELECT 1 FROM rpc_requests
+                     WHERE message_id IN (original.id,reply.id)), 0)
+             FROM messages reply JOIN messages original ON original.id=reply.in_reply_to
+             WHERE original.id=?1 LIMIT 2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([original_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(unavailable)?;
+    let id = match replies.as_slice() {
+        [] => return Ok(None),
+        [(id, true)] => id.clone(),
+        [_] => return Err("invalid_linked_reply"),
+        _ => return Err("ambiguous_linked_reply"),
+    };
+    let body = if with_body {
+        let body = snapshot
+            .query_row("SELECT body FROM messages WHERE id=?1", [&id], |row| {
+                row.get(0)
+            })
+            .map_err(|_| "linked_reply_unavailable")?;
+        Some(body)
+    } else {
+        None
+    };
+    Ok(Some((id, body)))
 }
 
 fn deliver(bin: &Path, question: &str, body: &str, directory: &Path) -> Result<(), &'static str> {
