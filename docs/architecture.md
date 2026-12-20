@@ -92,6 +92,11 @@ record that no receipt can be posted. Without that evidence, an answer
 identical to an older connector's receipt also goes to review.
 [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
 
+These checks cover the 999K commands. They cannot stop an agent that calls
+`orca orchestration reply` itself, and Orca accepts that text as the bot's
+answer. For a relay bot on Hermes, the optional
+[relay guard](orca.md#guard-a-hermes-relay-bot) blocks the agent's other tools.
+
 ### Hosted addresses
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.

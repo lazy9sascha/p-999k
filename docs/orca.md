@@ -241,6 +241,58 @@ answer text with the steps above.
 Direct bot chats have no orchestration question ID. They still use
 the send and wait tools.
 
+### Guard a Hermes relay bot
+
+Orca cannot refuse a reply that a bot's agent writes itself. If the relay bot
+runs on Hermes, the `p-999k-relay-guard` plugin blocks those tools. The bot can
+only search its tool catalog, call `p-999k_ask`, and run the exact
+`relay-complete` command once after a `ready` result. Its closing message is
+replaced with a fixed notice. Other Hermes chats keep their tools.
+
+The guard matches the folder of one bot. Two bots can have similar folder
+names, so compare IDs instead of names.
+
+1. Find the bot's ID with `orca bot list --environment local --json`. Use the
+   folder under `~/.orca/bots/` whose `bot.json` has the same `id`.
+2. Name the bot's 999K tool server `p-999k`. The guard refuses other names.
+3. Copy `plugins/p-999k-relay-guard` to `~/.hermes/plugins/`. Add a
+   `policy.json` file there and run `chmod 600` on it.
+
+   ```json
+   {
+     "bot_id": "<bot-id>",
+     "bot_folder": "/Users/<you>/.orca/bots/<folder>",
+     "executable": "/absolute/path/to/999k",
+     "hub_home": "/absolute/path/to/hub-home"
+   }
+   ```
+
+   Use the first and fourth values of `complete.argv` from a `ready` result for
+   `executable` and `hub_home`. Paths cannot contain spaces or shell characters.
+4. Run `hermes plugins validate ~/.hermes/plugins/p-999k-relay-guard`.
+5. Wait until the bot has no running turn. Run
+   `hermes plugins enable p-999k-relay-guard`. A running gateway reloads all its
+   plugins, and the guard then covers open chats too.
+6. Check `hermes plugins list`. Ask the bot to run `echo test` in its terminal.
+   It must report that the 999K relay guard refused.
+
+To apply a changed policy, or a new `999k` path after an upgrade, wait for the
+bot to finish. Then disable and enable the plugin. To roll back, run
+`hermes plugins disable p-999k-relay-guard` and remove the folder.
+
+The guard has limits.
+
+- It works only while the plugin is loaded. Safe mode, a disabled plugin or a
+  rejected `policy.json` leaves the bot unguarded. Any plugin reload also opens
+  a short gap.
+- Keep the default `plugins.isolation: in_process`. With `host`, a crash of the
+  plugin process leaves a gap until Hermes restarts it.
+- It covers chats that run in the bot's folder. Check group rooms and project
+  chats separately. It does not cover the bot after a switch to another agent.
+- The bot's own chat can briefly show streamed text before the notice replaces it.
+- The bot no longer uses the send and wait tools in direct chats. Use
+  [direct ask](#ask-a-peer-directly) there.
+
 ## Ask a peer directly
 
 Have the project agent run `999k ask` from the project with the approved
