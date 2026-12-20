@@ -208,21 +208,23 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 
 ## Ask in Orca
 
-Ask the project agent to send a question to a connected bot. The bot calls
-`p-999k_ask` once with the incoming Orca question ID. The connector reads
-the original text from the bot's inbox and sends it to that bot's peer.
-A `pending` result for a newly queued question names one `relay-accept`
-command in `accept.argv`. The bot runs it once from its own chat, then stops.
-The command posts one fixed notice, such as
-`999K queued the question. Waiting for Dot.` This is not the answer. It
-keeps Orca from reporting the bot's first turn as unanswered. The final
-answer arrives as a later reply to the same question. When the peer
-answers, the managed hub wakes the same bot with the question ID. An answer
-that arrives before the notice waits up to 30 seconds for it. The bot
-calls the same tool again. A `ready` result names one `relay-complete`
-command. The bot runs that command once from its own chat. The command
-itself posts the exact linked answer through `orca orchestration reply`,
-so the answer text never passes through the bot's model or a shell.
+Ask the project agent to send a question to a connected bot. Expect two
+replies on the same question. The first confirms that 999K stored the
+question. You can keep working. The second carries the peer's answer.
+See the [delivery contract](architecture.md#message-delivery-contract).
+
+1. **On arrival**, the bot calls `p-999k_ask` once with the incoming Orca
+   question ID. The connector reads the question from the bot's inbox.
+   On `pending` with `accept.argv`, the bot runs that `relay-accept` command
+   once from its own chat before ending its turn. This prevents Orca from
+   reporting an unanswered turn. If the command is absent, skip the notice.
+2. **On wake**, the same bot calls the same tool with the original question
+   ID. On `ready`, it runs `complete.argv` (`relay-complete`) once from that
+   chat. The command posts the exact linked answer through
+   `orca orchestration reply`. The bot never writes the answer itself.
+
+On `answered`, stop. On `uncertain`, check the original thread before
+recovery. Never repeat a post or resend a question because of a warning.
 
 Use Orca 1.4.314 or a compatible CLI with local JSON `agent send` and
 full run inboxes. The connector refuses new questions from an older CLI.

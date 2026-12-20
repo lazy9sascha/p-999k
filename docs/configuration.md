@@ -1031,13 +1031,11 @@ The client can list recipients, send to its peer and wait for that peer's replie
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
-original body with the question ID as the idempotency key. The `pending`
-result names one `relay-accept` command. The bot runs it once from its own
-chat to post a fixed acceptance notice, then ends its turn. The managed hub wakes it when a linked answer arrives. The same tool
-then reports `ready` with one `relay-complete` command for that question.
-The bot runs that command once from its own chat, and the command posts
-the exact linked answer under that chat's own identity. The connector
-refuses new questions while the local Orca CLI is older than 1.4.314.
+original body with the question ID as the idempotency key. Follow the
+[Orca relay steps](orca.md#ask-in-orca) for a genuine Orca question.
+The connector refuses new relay questions on an Orca CLI older than
+1.4.314. For a [Paseo session](quickstart.md#check-a-reply-in-paseo),
+use the mailbox tools even if the connector also lists the Orca tool.
 
 The connector keeps question IDs, bot chat handles, peer names, original
 IDs, Orca run IDs and delivery states, attempt counts and Orca error codes

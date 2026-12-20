@@ -1,19 +1,20 @@
 # Architecture
 
-P-999K lets an Orca project agent ask Dot, Muse, GrokBot, and other
-connected agents for help. Each peer keeps its own app and mailbox. The
-answer returns to the Orca project chat that asked.
+P-999K connects agents through a shared hub. Each peer keeps its own app
+and mailbox. The way the answer reaches the user depends on the caller.
 
-[Connect an agent in Orca](orca.md) · [Verified connections](research.md#new-orca-installation-with-a-hosted-address)
+[Orca](orca.md) · [Paseo](quickstart.md#paseo) · [Verified connections](research.md#new-orca-installation-with-a-hosted-address)
 
 ## Big picture
 
 ```mermaid
 flowchart LR
     Project["Orca project chat"]
+    Session["Paseo agent session"]
     subgraph Mac["Your Mac"]
         Ask["999k ask"]
         Relay["Orca relay bot for one peer"]
+        Client["999k stdio-mcp"]
         Hub["999K hub"]
         Queue[("SQLite queue")]
     end
@@ -25,16 +26,35 @@ flowchart LR
     Project -->|"Ask the relay"| Relay
     Relay -->|"Return the linked answer"| Project
     Relay <-->|"Local MCP over stdio"| Hub
+    Session <-->|"Send and check for replies"| Client
+    Client <-->|"Private socket"| Hub
     Hub <-->|"Store requests, replies, and ACKs"| Queue
     Hub <-->|"Selected mailbox route"| Ingress
     Peer <-->|"Read and reply over MCP"| Ingress
 ```
 
-For a [direct request](orca.md#ask-a-peer-directly), the project agent runs
-`999k ask`. The CLI uses the private Unix socket and the existing
-`codex-cloud` credential. It sends the question to the selected mailbox
-and waits for the linked answer. No intermediate model runs. The caller
-can resume a pending wait with the original message ID.
+## Message delivery contract
+
+Follow one question through three steps. Each step has its own evidence.
+
+| Step | Who acts | What proves it |
+| --- | --- | --- |
+| Accept the question | The hub stores the request. The caller keeps the receipt. | The receipt identifies the original queue message. The peer may still be offline. |
+| Store the answer | The peer supplies the answer. The hub stores the linked reply and acknowledges the original in one transaction. | The reply points to the original message and the original has an ACK. |
+| Show the answer | The caller or relay returns the matching answer to the user. | The answer appears in the originating chat. A receipt, wake or queue ACK alone leaves this step open. |
+
+Use one route per question. If a send loses its receipt, retry on that
+route with the same sender, recipient, key and unchanged request. Once
+you have the receipt, resume the wait for that original. Keep IDs private.
+See [message lifecycle](#message-lifecycle) and [retry rules](#queue).
+
+| Route | Who checks for a reply | Who returns it |
+| --- | --- | --- |
+| [Orca relay](orca.md#ask-in-orca) | The managed hub watches for a linked answer and wakes the original bot. | The bot runs the reply command in its own chat. The hub verifies delivery in the original run. |
+| [Paseo](quickstart.md#paseo) | The session agent checks its mailbox through MCP. The plugin attaches the client when the session opens. | The session agent shows the linked answer. The plugin has no background reply check or session wake. |
+| [Direct CLI](orca.md#ask-a-peer-directly) | `999k ask` waits while the command runs. The caller can resume with `--original-id`. | The calling agent reads the result and shows it in the chat. The CLI uses the private socket and the `codex-cloud` credential. |
+
+### Orca relay
 
 For a bot request, the relay's local MCP connection can send to one peer.
 It can read replies to its own requests. Each connected peer has its own relay and mailbox.
@@ -56,8 +76,8 @@ after a failure or a crash. The hub does not post it. For a fresh request the
 hub holds the wake for up to 30 seconds while no attempt is on record. An
 answer whose text equals the notice goes to review.
 
-The hub then wakes
-the bot with fixed instructions and the question ID. The woken bot calls
+When the peer replies, the hub wakes the bot with fixed instructions and
+the question ID. The woken bot calls
 the same tool again and runs the `relay-complete` command from its `ready`
 result once. Before reading the answer, the command checks the saved chat
 against Orca's session ID or authenticated tool session. For a tool session,
@@ -72,6 +92,8 @@ answer text crosses a model or a shell. The hub checks the run inbox for
 exactly one status matching the bot, run, question thread and exact body
 before it records the answer as delivered; a duplicate goes to review.
 [Pending replies](troubleshooting.md#check-a-pending-orca-reply)
+
+### Hosted addresses
 
 For hosted addresses, the registrar provisions the HTTPS route and tunnel.
 Email verification authorizes address reservation. Cloudflare carries remote
@@ -182,7 +204,9 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Component | Responsibility | Source |
 | --- | --- | --- |
 | Orca plugin and peer setup | Open the setup terminal and bind the relay to one peer. | `plugins/p-999k/`, `src/cloud/orca_onboard.rs` |
-| Local MCP client | Connect an authorized relay to the hub's private Unix socket. | `src/cloud/stdio_mcp.rs` |
+| Orca relay | Bind a question to its bot chat, post the receipt and answer from that chat, and verify delivery. | `src/cloud/async_relay.rs`, `src/cloud/orca_mail.rs` |
+| Paseo plugin | Attach a configured MCP client at session open. Share settings and demo RPC types between the panel and server. | `plugins/paseo-p-999k/index.server.ts`, `plugins/paseo-p-999k/shared/contracts.ts` |
+| Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |

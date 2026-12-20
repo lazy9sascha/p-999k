@@ -136,8 +136,10 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-The bot's first reply is a fixed acceptance notice, not the answer. The peer
-can answer after the bot ends its turn. For a request from `p-999k_ask`, keep
+The [delivery contract](architecture.md#message-delivery-contract) separates
+queue acceptance, the peer's reply and delivery to the chat. An unanswered
+turn warning can appear while the peer is still working. Check the original
+thread before taking action. For a request from `p-999k_ask`, keep
 the managed hub and Orca running. To check for replies once, run the
 following command on the hub Mac. Use the same home as the connector.
 
@@ -155,7 +157,7 @@ Check the JSON counts from the sweep.
   and duplicate replies.
 - `delivered` counts new single exact matches in the original Orca run inbox.
 - `skipped` counts unfinished requests that the sweep did not check because
-  their lock was busy. A running `p-999k_ask`, `relay-complete` or another
+  their lock was busy. A running `p-999k_ask`, `relay-accept`, `relay-complete` or another
   sweep can hold it, and some requests share a lock. A skipped request is in
   no other count. Run the command again.
 
@@ -163,7 +165,7 @@ Check the JSON counts from the sweep.
 
 - `relay_acceptance_uncertain` means an earlier attempt failed or was
   interrupted, or the question was rearmed. Do not post a notice by hand.
-  The answer is still delivered.
+  The hub continues checking for the linked answer.
 - `relay_acceptance_not_pending` means the request has moved past the
   notice. Follow the current `p-999k_ask` result.
 - If Orca reports the bot's first turn as unanswered, check that the bot ran

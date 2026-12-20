@@ -5,7 +5,7 @@
 | Setup | Start here |
 | --- | --- |
 | Orca plugin | [Set up Orca](orca.md) |
-| Paseo plugin | [Configure Paseo](../plugins/paseo-p-999k/OVERVIEW.md) |
+| Paseo plugin | [Connect a mailbox and check a reply](#paseo) |
 | Standalone CLI | [Continue below](#1-install) |
 
 <a id="connect-orca-to-your-existing-peers"></a>
@@ -141,8 +141,14 @@ Registry installs follow the version approved by Paseo. The `--ref` option
 applies only to direct Git installs. Upgrade the [999K CLI](#upgrade-an-existing-installation)
 separately.
 
-Run the Paseo daemon on the hub machine under the hub account. Use the [Paseo plugin](../plugins/paseo-p-999k/OVERVIEW.md) to attach the mailbox through Paseo settings. For manual setup with an agent
-that supports stdio, include this entry in its `mcpServers` settings.
+Run the Paseo daemon on the hub machine under the hub account. Enable the
+[Paseo plugin](../plugins/paseo-p-999k/OVERVIEW.md) and open an agent session.
+The plugin adds the configured mailbox when the session opens. An existing
+`p-999k` entry takes precedence. If the connection is missing, check that
+entry, the paths and the peer filter before opening a new session.
+
+For manual setup with an agent that supports stdio, include this entry in
+its `mcpServers` settings.
 
 ```json
 {
@@ -153,6 +159,27 @@ that supports stdio, include this entry in its `mcpServers` settings.
 	}
 }
 ```
+
+#### Check a reply in Paseo
+
+The [delivery contract](architecture.md#message-delivery-contract) leaves
+the wait and the final answer with the Paseo agent. The plugin does not
+wake a closed session. For a mailbox that offers send and wait tools,
+ask the agent to follow these steps.
+
+1. Call `p-999k_send` once with the recipient, body and a stable
+   `idempotency_key`. Keep the original message ID from the receipt.
+2. Check the tool schema. If `p-999k_wait` accepts `in_reply_to`, set it
+   to that ID and set `timeout_ms` to at most 10000. A peer filter requires
+   the ID. Otherwise use the mailbox's permitted read tools to match the
+   reply to the original.
+3. Show only the answer from the expected peer linked to that question.
+   If the wait returns empty, keep the question pending. Check again with
+   the same ID, including after you reopen a session with the same mailbox.
+
+The shared client can also list `p-999k_ask` for some mailbox and peer
+pairs. It requires an incoming Orca question. Do not use it or the
+`orca_question` wait instructions for a Paseo request.
 
 ### Claude Code
 
@@ -191,8 +218,10 @@ args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-fi
 
 ### Check mailbox access
 
-Ask your client to read a synthetic message from an authorized peer with
-`p-999k_read`. Closing the client leaves the hub running.
+If the client lists `p-999k_read`, ask it to read a synthetic message
+from an authorized peer. A peer filter hides that tool. For a filtered
+client, check a [linked reply](#check-a-reply-in-paseo) with a test peer.
+Closing the client leaves the hub running.
 
 ## 2. Try a local exchange
 
