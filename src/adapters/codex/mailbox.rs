@@ -161,6 +161,22 @@ impl Profile {
         }
         self.registered_sender(&message.envelope.sender)
     }
+    /// The CLI and Orca relay accounts wait only for the answer committed with the
+    /// original's ACK. A linked row alone does not complete their request.
+    fn committed_answer(&self, queue: &Queue, reply: &Message) -> Result<bool, Fault> {
+        if !matches!(self.mailbox(), "project-cli" | "orca-relay") {
+            return Ok(true);
+        }
+        let Some(parent_id) = &reply.envelope.in_reply_to else {
+            return Ok(false);
+        };
+        let sender = &reply.envelope.sender;
+        let parent = queue.observe_ordinary(parent_id, sender).map_err(mapped)?;
+        let stored = queue
+            .acknowledged_reply_id(parent_id, sender)
+            .map_err(mapped)?;
+        Ok(parent.conversation_id == reply.conversation_id && stored.as_ref() == Some(&reply.id))
+    }
     #[cfg(test)]
     fn call(&self, headers: &[Vec<u8>], name: &str, args: Value) -> Result<Value, Fault> {
         self.call_while_open(
@@ -273,6 +289,11 @@ impl Profile {
                                 Ok(()) => {}
                                 Err((403 | 404, _)) => continue,
                                 Err(fault) => return Err(fault),
+                            }
+                            if b.in_reply_to.is_some()
+                                && !self.committed_answer(&queue, &message)?
+                            {
+                                continue;
                             }
                             check_open()?;
                             self.mailbox_authority(headers, Operation::Wait)?;
@@ -1346,6 +1367,80 @@ mod tests {
         let newer = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
         assert_eq!(wait(json!({"timeout_ms":0}))["message"]["id"], newer);
         assert_eq!(count(&p).2, 1);
+    }
+
+    #[test]
+    fn client_accounts_wait_only_for_the_committed_answer() {
+        for account in ["project-cli", "orca-relay"] {
+            let (_d, mut p) = fixture();
+            p.identity = Identity::BuiltIn(catalog::by_mailbox(account).unwrap().mailbox);
+            put(
+                &p.policy,
+                json!({"principals":[{"id":account,"token_sha256":Sha256::digest(TOKEN).iter().map(|b|format!("{b:02x}")).collect::<String>(),"operations":["read","wait","reply","send"],"send_to":["dot"],"mailboxes":[account],"revoked":false}]}),
+            );
+            put(
+                &p.registration,
+                json!({account:{"mailbox":account,"revoked":false},"dot":{"mailbox":"dot","revoked":false}}),
+            );
+            let mut q = Queue::open_existing(&p.db).unwrap();
+            let parent = q.send(envelope(account, "dot")).unwrap().message;
+            let mut answer = envelope("dot", account);
+            answer.in_reply_to = Some(parent.id.clone());
+            answer.correlation_id = Some(parent.id.clone());
+            answer.idempotency_key = Some(format!("gw-reply-{}", parent.id));
+            let linked = q.send(answer.clone()).unwrap().message;
+            let wait = || {
+                p.call(
+                    &headers(),
+                    "p-999k_wait",
+                    json!({"timeout_ms":0,"in_reply_to":parent.id}),
+                )
+                .unwrap()["message"]["id"]
+                    .clone()
+            };
+            assert_eq!(wait(), Value::Null, "{account}: uncommitted linked row");
+
+            let committed = q
+                .reply_unclaimed_checked("dot", &parent.id, answer.clone(), || Ok(()))
+                .unwrap();
+            assert_eq!(committed.id, linked.id);
+            assert_eq!(wait(), json!(committed.id), "{account}");
+
+            let db = rusqlite::Connection::open(&p.db).unwrap();
+            let thread = |id: &str, conversation: &str| {
+                db.execute(
+                    "UPDATE messages SET conversation_id=?1 WHERE id=?2",
+                    [conversation, id],
+                )
+                .unwrap();
+            };
+            thread(&committed.id, &committed.id);
+            assert_eq!(wait(), Value::Null, "{account}: other conversation");
+            thread(&committed.id, &parent.conversation_id);
+            db.execute(
+                "UPDATE messages SET acknowledged_at_ms=NULL WHERE id=?",
+                [&parent.id],
+            )
+            .unwrap();
+            assert_eq!(wait(), Value::Null, "{account}: original not acknowledged");
+            db.execute(
+                "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
+                [&parent.id],
+            )
+            .unwrap();
+
+            // Once the stored answer is confirmed, a later linked row must not replace it.
+            p.call(
+                &headers(),
+                "p-999k_confirm_terminal",
+                json!({"message_id":committed.id}),
+            )
+            .unwrap();
+            answer.idempotency_key = None;
+            let extra = q.send(answer).unwrap().message.id;
+            thread(&extra, &parent.conversation_id);
+            assert_eq!(wait(), Value::Null, "{account}: not the stored answer");
+        }
     }
 
     #[test]
