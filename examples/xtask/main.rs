@@ -57,6 +57,11 @@ const RELAY_RECOVERY: &[&str] = &[
     "async_relay::completion_fails_closed_on_wrong_or_missing_identity",
     "async_relay::tool_session_completes_once_from_the_saved_bot_chat",
     "async_relay::tool_session_rejects_conflicts_and_recovers_before_claim",
+    "async_relay::pending_ask_accepts_once_before_a_fast_answer_wakes_the_bot",
+    "async_relay::tool_session_alone_accepts_once_and_wrong_self_is_denied",
+    "async_relay::a_peer_answer_equal_to_the_acceptance_is_never_proven_delivered",
+    "async_relay::a_failed_acceptance_is_never_retried_and_the_answer_still_arrives",
+    "async_relay::tests::an_interrupted_or_rearmed_acceptance_is_never_posted_again",
 ];
 
 const RELAY_VERIFICATION: &[&str] = &[

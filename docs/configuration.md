@@ -42,6 +42,7 @@ Run `999k <command> --help` for exact flags.
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
 | `relay-wait [--home DIR \| --queue PATH] --original-id ID [--timeout-secs N] [--orca-question-id QID] [--orca-bin PATH]` | Check now or wait for a linked reply. Exit 0 when answered, 2 when pending, or 1 on error. With a question ID, deliver the reply to Orca. |
 | `relay-drain [--home DIR] [--confirm-undelivered ID]` | Wake bots for linked answers and verify delivered replies. [Pending replies](troubleshooting.md#check-a-pending-orca-reply). |
+| `relay-accept --home DIR --question-id ID` | Post one fixed acceptance notice for a queued Orca question from its bot chat. |
 | `relay-complete --home DIR --question-id ID` | Finish one ready Orca question from its bot chat: post the exact linked answer natively under that chat's identity. |
 
 ### Lower level
@@ -1030,8 +1031,9 @@ The client can list recipients, send to its peer and wait for that peer's replie
 For Dot, GrokBot, Muse, Cue and Instinct, the scoped `codex-cloud` client
 also offers `p-999k_ask`. Its only argument is `question_id`. The connector
 looks up the incoming question in that bot's Orca inbox. It sends the
-original body with the question ID as the idempotency key. The bot ends its
-turn. The managed hub wakes it when a linked answer arrives. The same tool
+original body with the question ID as the idempotency key. The `pending`
+result names one `relay-accept` command. The bot runs it once from its own
+chat to post a fixed acceptance notice, then ends its turn. The managed hub wakes it when a linked answer arrives. The same tool
 then reports `ready` with one `relay-complete` command for that question.
 The bot runs that command once from its own chat, and the command posts
 the exact linked answer under that chat's own identity. The connector

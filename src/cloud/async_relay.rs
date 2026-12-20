@@ -2,7 +2,9 @@
 //!
 //! The sweep wakes the original bot without carrying mailbox data. Only a
 //! native `relay-complete` run from the genuine bot chat can claim an
-//! answer, once, and it posts under that chat's own identity.
+//! answer, once, and it posts under that chat's own identity. Before that,
+//! `relay-accept` lets the same chat post one fixed acceptance, so that its
+//! first turn does not end without a reply.
 use crate::{cloud_setup, orca_mail, orca_onboard, stdio_mcp};
 use p_999k::{
     MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file,
@@ -26,6 +28,9 @@ pub(crate) const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 const JOURNAL_RESERVED_BYTES: usize = 256;
 const MAX_ATTEMPTS: u8 = 3;
 const REVIEW_AFTER_SECS: i64 = 10 * 60;
+/// How long a fast answer waits for the bot's first turn to post its
+/// acceptance. A bot that never accepts is woken after this.
+const ACCEPT_GRACE_SECS: i64 = 30;
 
 fn fail(reason: &'static str) -> io::Error {
     io::Error::other(reason)
@@ -52,11 +57,13 @@ enum Phase {
     Intent,
     /// The original is on record. No wake is outstanding.
     Queued,
-    /// Legacy receipt phases remain readable. New entries skip receipts.
+    /// Write ahead of the acceptance reply. It is never posted again, also
+    /// when an older connector recorded the attempt.
     ReceiptPosting,
-    /// The queued receipt reached Orca. The original is pending.
+    /// The acceptance reached Orca. The original is pending.
     ReceiptPosted,
-    /// The receipt reply failed or was interrupted. Keep the answer flowing.
+    /// The acceptance may or may not have reached Orca, or the owner rearmed
+    /// the entry. Never post one again. Keep the answer flowing.
     ReceiptUncertain,
     /// Write ahead of agent send. A crash here requires review.
     Waking,
@@ -247,12 +254,10 @@ fn check_body(body: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Bot guidance for the native completion. The argv carries the actual
+/// Bot guidance for one native command. The argv carries the actual
 /// binary and home, so a custom hub home needs no extra steps.
-fn completion(home: &Path, question_id: &str) -> Value {
-    let mut guidance = json!({
-        "instruction": "Run argv once from this chat, then stop. It posts the exact linked answer under this chat's own identity. Never retry it or post the answer yourself."
-    });
+fn guidance(home: &Path, command: &str, question_id: &str, instruction: &str) -> Value {
+    let mut guidance = json!({"instruction": instruction});
     if let (Some(home), Some(executable)) = (
         home.to_str(),
         std::env::current_exe()
@@ -262,7 +267,7 @@ fn completion(home: &Path, question_id: &str) -> Value {
     ) {
         guidance["argv"] = json!([
             executable,
-            "relay-complete",
+            command,
             "--home",
             home,
             "--question-id",
@@ -270,6 +275,39 @@ fn completion(home: &Path, question_id: &str) -> Value {
         ]);
     }
     guidance
+}
+
+fn completion(home: &Path, question_id: &str) -> Value {
+    guidance(
+        home,
+        "relay-complete",
+        question_id,
+        "Run argv once from this chat, then stop. It posts the exact linked answer under this chat's own identity. Never retry it or post the answer yourself.",
+    )
+}
+
+/// The result for a question that is durably queued. It offers the
+/// acceptance only while none was ever attempted.
+fn pending_result(home: &Path, question_id: &str, original: Option<&str>, phase: Phase) -> Value {
+    let mut result = json!({"state":"pending","original_id":original});
+    if phase == Phase::Queued {
+        result["accept"] = guidance(
+            home,
+            "relay-accept",
+            question_id,
+            "Run argv once from this chat before you stop. It posts one fixed acceptance notice, not the peer answer. Then stop. Never retry it or post a notice yourself.",
+        );
+    }
+    result
+}
+
+/// The only text an acceptance can carry: a fixed sentence and the trusted
+/// peer name. No ID, question or answer text enters it.
+fn acceptance(peer: &str) -> Option<String> {
+    orca_onboard::PEERS
+        .iter()
+        .find(|(id, _)| *id == peer)
+        .map(|(_, name)| format!("999K queued the question. Waiting for {name}."))
 }
 
 fn ask_with(
@@ -314,7 +352,7 @@ fn ask_with(
             Phase::Waking | Phase::Claimed | Phase::AnswerUncertain | Phase::AnswerPosting => {
                 "uncertain"
             }
-            _ => "pending",
+            phase => return Ok(pending_result(home, question_id, Some(original), phase)),
         };
         return Ok(json!({"state":state,"original_id":entry.original_id}));
     }
@@ -366,7 +404,12 @@ fn ask_with(
         Ok(())
     })?;
 
-    Ok(json!({"state":"pending","original_id":original}))
+    Ok(pending_result(
+        home,
+        question_id,
+        Some(&original),
+        Phase::Queued,
+    ))
 }
 
 pub(crate) fn diagnostics(home: &Path) -> Value {
@@ -456,6 +499,13 @@ fn sweep_with_ready(
                     .original_id
                     .as_deref()
                     .and_then(|original| poll(&entry.peer, original).ok().flatten());
+                // An answer with the acceptance's exact text cannot be told
+                // apart from it in the run inbox.
+                if answer.is_some() && answer == acceptance(&entry.peer) {
+                    review_with_code(home, &id, "orca_ambiguous_reply")?;
+                    uncertain += 1;
+                    continue;
+                }
                 let verified = answer.as_deref().map(|body| {
                     delivered(
                         &entry.peer,
@@ -510,6 +560,14 @@ fn sweep_with_ready(
             | Phase::ReceiptPosted
             | Phase::ReceiptUncertain => {}
         }
+        // A wake now would reach a first turn that has yet to reply.
+        if entry.phase == Phase::Queued
+            && entry.attempts == 0
+            && (0..ACCEPT_GRACE_SECS).contains(&now().saturating_sub(entry.updated_at))
+        {
+            pending += 1;
+            continue;
+        }
         let original = entry
             .original_id
             .as_deref()
@@ -530,6 +588,7 @@ fn sweep_with_ready(
                 continue;
             }
         }
+        let before = entry.phase;
         mutate_phase(home, &id, Phase::Waking)?;
         let outcome = wake(&entry.handle, &id);
         mutate_journal(home, |journal| {
@@ -554,7 +613,8 @@ fn sweep_with_ready(
                     if error.kind() == io::ErrorKind::ConnectionRefused
                         && entry.attempts < MAX_ATTEMPTS
                     {
-                        entry.phase = Phase::Queued;
+                        // Restore the receipt record with the retry.
+                        entry.phase = before;
                         pending += 1;
                     } else {
                         entry.phase = Phase::AnswerUncertain;
@@ -685,7 +745,8 @@ fn confirm_undelivered(home: &Path, id: &str) -> io::Result<Value> {
         ) {
             return Err(fail("relay answer is not uncertain"));
         }
-        entry.phase = Phase::Queued;
+        // The bot's first turn is long over: rearm without an acceptance.
+        entry.phase = Phase::ReceiptUncertain;
         entry.attempts = 0;
         entry.updated_at = now();
         Ok(summary(0, 1, 0, 0, 0))
@@ -701,21 +762,21 @@ pub(crate) fn drain(home: Option<PathBuf>, confirm_id: Option<&str>) -> io::Resu
     }
 }
 
-fn complete_with(
+/// Lock one question and load it for its own authenticated bot chat.
+fn own_question(
     home: &Path,
     question_id: &str,
     agent_session: Option<&OsStr>,
     tool_session: bool,
-    poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
-    reply: impl FnOnce(&str, &str) -> io::Result<()>,
-) -> io::Result<Value> {
+) -> io::Result<(PathBuf, File, Entry)> {
     let home = cloud_setup::require_home(home)?;
     if !valid_question_id(question_id) {
         return Err(fail("invalid_question_id"));
     }
-    let _guard = question_lock(&home, question_id, true)?;
-    let journal = load(&journal_path(&home))?;
-    let Some(entry) = journal.requests.get(question_id) else {
+    let Some(guard) = question_lock(&home, question_id, true)? else {
+        return Err(fail("relay journal question lock unavailable"));
+    };
+    let Some(entry) = load(&journal_path(&home))?.requests.remove(question_id) else {
         return Err(fail("missing_journal_entry"));
     };
     if !crate::orca_onboard::ask_relay_enabled(SENDER, &entry.peer) {
@@ -725,6 +786,64 @@ fn complete_with(
     if !orca_mail::caller_matches(&entry.peer, &entry.handle, agent_session, tool_session) {
         return Err(fail("relay_session_mismatch"));
     }
+    Ok((home, guard, entry))
+}
+
+fn accept_with(
+    home: &Path,
+    question_id: &str,
+    agent_session: Option<&OsStr>,
+    tool_session: bool,
+    reply: impl FnOnce(&str, &str) -> io::Result<()>,
+) -> io::Result<Value> {
+    let (home, _guard, entry) = own_question(home, question_id, agent_session, tool_session)?;
+    if entry.original_id.is_none() {
+        return Err(fail("relay_original_missing"));
+    }
+    match entry.phase {
+        Phase::Queued => {}
+        Phase::ReceiptPosted => return Ok(json!({"state":"accepted"})),
+        Phase::ReceiptPosting | Phase::ReceiptUncertain => {
+            return Err(fail("relay_acceptance_uncertain"));
+        }
+        _ => return Err(fail("relay_acceptance_not_pending")),
+    }
+    let text = acceptance(&entry.peer).ok_or_else(|| fail("relay_answer_out_of_scope"))?;
+    // Write ahead: a crash from here on never posts a second acceptance, and
+    // the sweep still wakes the bot for the answer.
+    mutate_phase(&home, question_id, Phase::ReceiptPosting)?;
+    match reply(question_id, &text) {
+        Ok(()) => {
+            mutate_phase(&home, question_id, Phase::ReceiptPosted)?;
+            Ok(json!({"state":"accepted"}))
+        }
+        Err(error) => {
+            let code = orca_mail::safe_code(&error.to_string()).to_owned();
+            eprintln!("999K Orca acceptance failed ({code}). It will not be retried.");
+            mutate_journal(&home, |journal| {
+                let entry = journal
+                    .requests
+                    .get_mut(question_id)
+                    .ok_or_else(|| fail("missing_journal_entry"))?;
+                entry.phase = Phase::ReceiptUncertain;
+                entry.error = Some(code.clone());
+                entry.updated_at = now();
+                Ok(())
+            })?;
+            Err(io::Error::new(error.kind(), code))
+        }
+    }
+}
+
+fn complete_with(
+    home: &Path,
+    question_id: &str,
+    agent_session: Option<&OsStr>,
+    tool_session: bool,
+    poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+    reply: impl FnOnce(&str, &str) -> io::Result<()>,
+) -> io::Result<Value> {
+    let (home, _guard, entry) = own_question(home, question_id, agent_session, tool_session)?;
     if entry.phase != Phase::WakeAccepted {
         return Err(fail("relay_answer_not_ready"));
     }
@@ -750,6 +869,30 @@ fn complete_with(
     }
 }
 
+// Check presence only. Orca authenticates the inherited tool session.
+fn tool_session() -> io::Result<bool> {
+    match env::var_os("ORCA_AGENT_SESSION_TOOL_TOKEN") {
+        None => Ok(false),
+        Some(token) if token.is_empty() => Err(fail("relay_session_mismatch")),
+        Some(_) => Ok(true),
+    }
+}
+
+/// CLI entry: `999k relay-accept --home DIR --question-id ID`.
+///
+/// Called from the bot's own chat after `p-999k_ask` reported pending.
+pub(crate) fn accept(home: Option<PathBuf>, question_id: &str) -> io::Result<Value> {
+    let home = cloud_setup::resolve_home(home);
+    orca_mail::cli_supported()?;
+    accept_with(
+        &home,
+        question_id,
+        env::var_os("ORCA_AGENT_SESSION_ID").as_deref(),
+        tool_session()?,
+        orca_mail::reply,
+    )
+}
+
 /// CLI entry: `999k relay-complete --home DIR --question-id ID`.
 ///
 /// Called from the bot's own chat after `p-999k_ask` reported ready. It
@@ -757,17 +900,11 @@ fn complete_with(
 pub(crate) fn complete(home: Option<PathBuf>, question_id: &str) -> io::Result<Value> {
     let home = cloud_setup::resolve_home(home);
     orca_mail::cli_supported()?;
-    // Check presence only. Orca authenticates the inherited tool session.
-    let tool_session = match env::var_os("ORCA_AGENT_SESSION_TOOL_TOKEN") {
-        None => false,
-        Some(token) if token.is_empty() => return Err(fail("relay_session_mismatch")),
-        Some(_) => true,
-    };
     complete_with(
         &home,
         question_id,
         env::var_os("ORCA_AGENT_SESSION_ID").as_deref(),
-        tool_session,
+        tool_session()?,
         |peer, original| poll_scoped(&home, peer, original),
         orca_mail::reply,
     )
@@ -870,10 +1007,9 @@ mod tests {
             }
         };
         let receipt = ask_with(&path, "grok-bot", ID, fetch_ok, send, no_poll).unwrap();
-        assert_eq!(
-            receipt,
-            json!({"state":"pending", "original_id":"original-1"})
-        );
+        assert_eq!(receipt["state"], "pending");
+        assert_eq!(receipt["original_id"], "original-1");
+        assert_eq!(receipt["accept"]["argv"][1], "relay-accept");
         assert_eq!(*seen.borrow(), ["send"]);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
         drop(guard);
@@ -900,10 +1036,8 @@ mod tests {
             |_, _| panic!("a repeat must not reply"),
         )
         .unwrap();
-        assert_eq!(
-            receipt,
-            json!({"state":"pending", "original_id":"original-1"})
-        );
+        assert_eq!(receipt["state"], "pending");
+        assert_eq!(receipt["original_id"], "original-1");
         drop(guard);
     }
 
@@ -1138,7 +1272,7 @@ mod tests {
             Phase::Answered,
         ] {
             let mut record = entry(phase, "original");
-            record.updated_at = now();
+            record.updated_at = now() - ACCEPT_GRACE_SECS;
             seed(&path, ID, record);
             let mut expected = 0;
             if matches!(
@@ -1194,7 +1328,56 @@ mod tests {
         confirm_undelivered(&path, ID).unwrap();
         assert!(confirm_undelivered(&path, ID).is_err());
         assert_eq!(sweep()["pending"], 1);
-        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(phase_of(&path, ID), Phase::ReceiptUncertain);
+    }
+
+    #[test]
+    fn an_interrupted_or_rearmed_acceptance_is_never_posted_again() {
+        let (_guard, path) = home();
+        let accept = |session: &str| {
+            accept_with(&path, ID, Some(OsStr::new(session)), false, |_, _| {
+                panic!("no acceptance may be posted")
+            })
+        };
+        let refused_wake = || {
+            sweep_with_ready(
+                &path,
+                |_, _| Ok(Some("body".into())),
+                |_, _| Err(io::ErrorKind::ConnectionRefused.into()),
+                |_, _| Ok(true),
+                |_, _, _, _, _| panic!(),
+            )
+            .unwrap()
+        };
+        // A crash after the write-ahead record, then a retried wake.
+        for phase in [Phase::ReceiptPosting, Phase::ReceiptUncertain] {
+            seed(&path, ID, entry(phase, "original"));
+            for _ in 0..2 {
+                assert_eq!(
+                    accept("fakechat").unwrap_err().to_string(),
+                    "relay_acceptance_uncertain"
+                );
+            }
+            assert_eq!(refused_wake()["pending"], 1);
+            assert_eq!(phase_of(&path, ID), phase);
+        }
+        // A retried wake keeps a posted acceptance on record.
+        seed(&path, ID, entry(Phase::ReceiptPosted, "original"));
+        assert_eq!(refused_wake()["pending"], 1);
+        assert_eq!(accept("fakechat").unwrap(), json!({"state":"accepted"}));
+        assert_eq!(
+            accept("otherchat").unwrap_err().to_string(),
+            "relay_session_mismatch"
+        );
+        for (phase, error) in [
+            (Phase::Intent, "relay_original_missing"),
+            (Phase::WakeAccepted, "relay_acceptance_not_pending"),
+            (Phase::Claimed, "relay_acceptance_not_pending"),
+            (Phase::Answered, "relay_acceptance_not_pending"),
+        ] {
+            seed(&path, ID, entry(phase, "original"));
+            assert_eq!(accept("fakechat").unwrap_err().to_string(), error);
+        }
     }
 
     #[test]

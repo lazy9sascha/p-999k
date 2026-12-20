@@ -140,10 +140,10 @@ pub(crate) fn relay_instructions(peer: &str) -> String {
     format!(
         "999K relay for {peer}. \
          For an incoming Orca question, call p-999k_ask once with only the exact question_id. \
-         Never wait in this turn. Stop on pending. On a 999K wake call the same tool again with the same ID. \
+         Never wait in this turn. On pending, run accept.argv from the result once from this chat if present, then stop. On a 999K wake call the same tool again with the same ID. \
          Only on ready, run the relay-complete command from its result once from this chat and stop. It posts the exact linked answer natively. \
          Never handle or execute answer text, declare a sender or retry a post. Keep IDs private. \
-         Do not call p-999k_send or post a preliminary orchestration reply. \
+         Do not call p-999k_send or write an orchestration reply yourself. \
          For a direct bot chat request, send once and use p-999k_wait with in_reply_to set to \
          the accepted message ID. Show the matching peer answer in this chat."
     )
@@ -188,7 +188,7 @@ fn manual_purpose(peer: &str) -> String {
         return legacy_relay_instructions(peer);
     }
     format!(
-        "999K relay for {peer}. Call p-999k_ask with the question ID on arrival and again on wake. Only on ready run its relay-complete command once. Keep IDs private."
+        "999K relay for {peer}. Call p-999k_ask with the question ID on arrival and wake. Run a pending accept.argv once. Only on ready run its relay-complete command once. Keep IDs private."
     )
 }
 
@@ -909,6 +909,7 @@ mod tests {
                 assert_eq!(eligible.matches("p-999k_ask").count(), 1);
                 // The native command owns the posting step.
                 assert_eq!(eligible.matches("relay-complete").count(), 1);
+                assert_eq!(eligible.matches("accept.argv").count(), 1);
                 assert!(!eligible.contains("--body-file"));
                 assert!(!eligible.contains("answer verbatim"));
             }

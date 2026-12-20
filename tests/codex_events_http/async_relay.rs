@@ -23,6 +23,7 @@ const TOKEN: &str = "ask-fixture";
 const HANDLE: &str = "orca_session_id:fakechat";
 const RUN: &str = "run_fixture";
 const SUPPORTED_VERSION: &str = "1.4.314";
+const ACCEPTANCE: &str = "999K queued the question. Waiting for GrokBot.";
 
 struct Harness {
     home: TempDir,
@@ -192,7 +193,33 @@ impl Harness {
         )
     }
 
+    fn accept(&self, session: Option<&str>) -> Output {
+        self.run_cli(
+            &["relay-accept", "--question-id", QUESTION_ID],
+            session,
+            None,
+            None,
+        )
+    }
+
+    fn phase(&self) -> Value {
+        self.journal()["requests"][QUESTION_ID]["phase"].clone()
+    }
+
+    /// The peer answers after the acceptance grace of a queued entry ended.
+    /// Ageing happens first, while the sweep has nothing to transition.
     fn answer(&mut self) -> String {
+        let path = self.home.path().join("orca-ask-journal.json");
+        let mut journal = self.journal();
+        let entry = &mut journal["requests"][QUESTION_ID];
+        if entry["phase"] == "queued" {
+            entry["updated_at"] = json!(0);
+            replace_private(&path, journal.to_string().as_bytes()).unwrap();
+        }
+        self.answer_now(ANSWER)
+    }
+
+    fn answer_now(&mut self, body: &str) -> String {
         let lease = self
             .queue
             .receive(PEER, Duration::from_secs(30))
@@ -212,7 +239,7 @@ impl Harness {
                 Envelope {
                     sender: PEER.into(),
                     recipient: "codex-cloud".into(),
-                    body: ANSWER.into(),
+                    body: body.into(),
                     correlation_id: Some(id.clone()),
                     in_reply_to: Some(id.clone()),
                     idempotency_key: None,
@@ -1168,4 +1195,156 @@ fn refused_wake_stops_after_three_attempts_and_rearm_recovers() {
     assert_eq!(drain_until_delivered(&h, 3), 1);
     assert_eq!(ask(&mut bot)["state"], "answered");
     assert_eq!(h.sent_questions(), 1);
+}
+
+#[test]
+fn pending_ask_accepts_once_before_a_fast_answer_wakes_the_bot() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    let pending = ask(&mut bot);
+    assert_eq!(pending["state"], "pending");
+    let argv = pending["accept"]["argv"].as_array().expect("accept.argv");
+    assert_eq!(argv[0], env!("CARGO_BIN_EXE_999k"));
+    assert_eq!(argv[1], "relay-accept");
+    assert_eq!(argv[5], QUESTION_ID);
+
+    // A fast answer must not wake the bot while its first turn still runs.
+    h.answer_now(ANSWER);
+    assert_eq!(drain_json(&h)["pending"], 1);
+    assert!(!h.calls().contains("CALL\tagent\tsend"));
+
+    for session in [Some("otherchat"), None] {
+        assert!(!h.accept(session).status.success());
+    }
+    assert_eq!(h.reply_posts(), 0);
+    let accepted = h.accept(Some("fakechat"));
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(h.reply_bytes(), ACCEPTANCE.as_bytes());
+    assert_eq!(h.phase(), "receipt_posted");
+    assert!(h.accept(Some("fakechat")).status.success());
+    assert_eq!(h.reply_posts(), 1);
+    assert!(!h.calls().contains("--from"));
+
+    // The recorded acceptance releases the wake at once.
+    assert!(h.drain().status.success());
+    assert_eq!(h.calls().matches("CALL\tagent\tsend").count(), 1);
+    assert!(!h.accept(Some("fakechat")).status.success());
+    let ready = ask(&mut bot);
+    assert_eq!(ready["state"], "ready");
+    assert!(ready.get("accept").is_none());
+    assert!(h.complete(Some("fakechat")).status.success());
+    assert_eq!(h.reply_bytes(), ANSWER.as_bytes());
+
+    // The acceptance row alone never proves delivery of the answer.
+    h.set_run_rows(&[ACCEPTANCE]);
+    assert_eq!(drain_until_delivered(&h, 2), 0);
+    h.set_run_rows(&[ANSWER, ACCEPTANCE]);
+    assert_eq!(drain_until_delivered(&h, 3), 1);
+    assert_eq!(h.reply_posts(), 2);
+    assert_eq!(h.sent_questions(), 1);
+}
+
+#[test]
+fn tool_session_alone_accepts_once_and_wrong_self_is_denied() {
+    let h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    // No explicit session ID: only the authenticated tool session names it.
+    let command = || {
+        let mut command = h.command(&["relay-accept", "--question-id", QUESTION_ID]);
+        command.env("ORCA_AGENT_SESSION_TOOL_TOKEN", "synthetic-tool-fixture");
+        command
+    };
+    let caller = h.home.path().join("orca-self.json");
+    let receipt = |own: &str| {
+        json!({"ok":true,"result":{"bot":"GrokBot","chats":[
+            {"id":"neighbor","closed":false,"self":own == "neighbor"},
+            {"id":"fakechat","closed":false,"self":own == "fakechat"}
+        ]}})
+        .to_string()
+    };
+
+    fs::write(&caller, receipt("neighbor")).unwrap();
+    let denied = command().output().unwrap();
+    assert!(!denied.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&denied.stderr).trim(),
+        "relay_session_mismatch"
+    );
+    assert_eq!(h.phase(), "queued");
+    assert_eq!(h.reply_posts(), 0);
+
+    fs::write(&caller, receipt("fakechat")).unwrap();
+    for _ in 0..2 {
+        let accepted = command().output().unwrap();
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+    }
+    assert_eq!(h.reply_bytes(), ACCEPTANCE.as_bytes());
+    assert_eq!(h.reply_posts(), 1);
+    let calls = h.calls();
+    assert!(!calls.contains("--from"));
+    assert!(!calls.contains("synthetic-tool-fixture"));
+}
+
+#[test]
+fn a_peer_answer_equal_to_the_acceptance_is_never_proven_delivered() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.answer_now(ACCEPTANCE);
+    assert!(h.accept(Some("fakechat")).status.success());
+    assert!(h.drain().status.success());
+    assert_eq!(ask(&mut bot)["state"], "ready");
+    // The final post is lost: the only matching row is the acceptance.
+    h.set_run_rows(&[ACCEPTANCE]);
+    assert!(h.complete(Some("fakechat")).status.success());
+    assert_eq!(drain_until_delivered(&h, 3), 0);
+    let entry = &h.journal()["requests"][QUESTION_ID];
+    assert_eq!(entry["phase"], "answer_uncertain");
+    assert_eq!(entry["error"], "orca_ambiguous_reply");
+}
+
+#[test]
+fn a_failed_acceptance_is_never_retried_and_the_answer_still_arrives() {
+    for (knob, code) in [
+        ("orca-complete-refused", "orca_reply_refused"),
+        ("orca-complete-slow", "orca_unknown_outcome"),
+    ] {
+        let mut h = Harness::new();
+        let mut bot = h.start_mcp();
+        bot.initialize();
+        assert_eq!(ask(&mut bot)["state"], "pending");
+        fs::write(h.home.path().join(knob), b"").unwrap();
+        let failed = h.run_cli(
+            &["relay-accept", "--question-id", QUESTION_ID],
+            Some("fakechat"),
+            Some("300"),
+            None,
+        );
+        assert!(!failed.status.success());
+        assert_eq!(h.phase(), "receipt_uncertain");
+        assert_eq!(h.journal()["requests"][QUESTION_ID]["error"], code);
+        fs::remove_file(h.home.path().join(knob)).unwrap();
+        assert!(ask(&mut bot).get("accept").is_none());
+        assert!(!h.accept(Some("fakechat")).status.success());
+        assert_eq!(h.calls().matches("CALL\torchestration\treply").count(), 1);
+
+        h.answer_now(ANSWER);
+        assert!(h.drain().status.success());
+        assert_eq!(ask(&mut bot)["state"], "ready");
+        assert!(h.complete(Some("fakechat")).status.success());
+        h.set_run_rows(&[ANSWER]);
+        assert_eq!(drain_until_delivered(&h, 3), 1);
+    }
 }

@@ -204,6 +204,14 @@ enum Command {
         #[arg(long)]
         confirm_undelivered: Option<String>,
     },
+    /// Post one fixed acceptance for a queued Orca question from its bot chat.
+    RelayAccept {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// The Orca question ID reported by p-999k_ask.
+        #[arg(long)]
+        question_id: String,
+    },
     /// Complete one queued Orca question from its bot chat with the linked answer.
     RelayComplete {
         #[arg(long)]
@@ -767,6 +775,11 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             confirm_undelivered,
         } => {
             let summary = async_relay::drain(home.clone(), confirm_undelivered.as_deref())?;
+            println!("{summary}");
+            Ok(())
+        }
+        Command::RelayAccept { home, question_id } => {
+            let summary = async_relay::accept(home.clone(), question_id.as_str())?;
             println!("{summary}");
             Ok(())
         }

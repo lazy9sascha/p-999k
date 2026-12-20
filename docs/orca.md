@@ -211,8 +211,14 @@ If the route stays unverified, [check the saved address](troubleshooting.md#chec
 Ask the project agent to send a question to a connected bot. The bot calls
 `p-999k_ask` once with the incoming Orca question ID. The connector reads
 the original text from the bot's inbox and sends it to that bot's peer.
-The bot stops on `pending`. There is no queued notice. When the peer
-answers, the managed hub wakes the same bot with the question ID. The bot
+A `pending` result for a newly queued question names one `relay-accept`
+command in `accept.argv`. The bot runs it once from its own chat, then stops.
+The command posts one fixed notice, such as
+`999K queued the question. Waiting for Dot.` This is not the answer. It
+keeps Orca from reporting the bot's first turn as unanswered. The final
+answer arrives as a later reply to the same question. When the peer
+answers, the managed hub wakes the same bot with the question ID. An answer
+that arrives before the notice waits up to 30 seconds for it. The bot
 calls the same tool again. A `ready` result names one `relay-complete`
 command. The bot runs that command once from its own chat. The command
 itself posts the exact linked answer through `orca orchestration reply`,
@@ -221,8 +227,9 @@ so the answer text never passes through the bot's model or a shell.
 Use Orca 1.4.314 or a compatible CLI with local JSON `agent send` and
 full run inboxes. The connector refuses new questions from an older CLI.
 Upgrade the connector and managed hub together. Refresh the bot's tools
-and replace any saved instructions that say the hub posts answers or that
-the bot forwards the answer text with the two steps above.
+and replace any saved instructions that say the hub posts answers, that the
+bot forwards the answer text or that it posts no preliminary reply with the
+steps above.
 [Check a pending reply](troubleshooting.md#check-a-pending-orca-reply).
 
 Direct bot chats have no orchestration question ID. They still use

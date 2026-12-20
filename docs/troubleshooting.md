@@ -136,8 +136,8 @@ repeat setup in that home to reuse the address.
 
 ## Check a pending Orca reply
 
-The bot sends no preliminary notice. The peer can
-answer after the bot ends its turn. For a request from `p-999k_ask`, keep
+The bot's first reply is a fixed acceptance notice, not the answer. The peer
+can answer after the bot ends its turn. For a request from `p-999k_ask`, keep
 the managed hub and Orca running. To check for replies once, run the
 following command on the hub Mac. Use the same home as the connector.
 
@@ -159,7 +159,22 @@ Check the JSON counts from the sweep.
   sweep can hold it, and some requests share a lock. A skipped request is in
   no other count. Run the command again.
 
-If `relay-complete` reports `relay_session_mismatch`, it took no claim
+`relay-accept` posts at most one notice for a question.
+
+- `relay_acceptance_uncertain` means an earlier attempt failed or was
+  interrupted, or the question was rearmed. Do not post a notice by hand.
+  The answer is still delivered.
+- `relay_acceptance_not_pending` means the request has moved past the
+  notice. Follow the current `p-999k_ask` result.
+- If Orca reports the bot's first turn as unanswered, check that the bot ran
+  `accept.argv`. A bot that never runs it is woken as before. A fast answer
+  can then wait up to 30 seconds.
+
+An `orca_ambiguous_reply` review means the peer's answer has the exact text
+of the acceptance notice. 999K cannot tell the two replies apart, so it does
+not record delivery. Check the original thread.
+
+If `relay-complete` or `relay-accept` reports `relay_session_mismatch`, it took no claim
 and posted nothing. Return to the original open bot chat. Hermes can use
 Orca's authenticated tool session even when the session ID is absent.
 Orca must identify that chat as the only `self` entry for the expected bot.

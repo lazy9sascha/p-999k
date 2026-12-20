@@ -45,7 +45,18 @@ For an Orca project question, the scoped connector reads the question from
 the selected bot's inbox. It uses the question ID as the send key. The hub
 stores the text in the queue. Private relay records link each Orca question
 to its original 999K message and its Orca run. The managed hub checks for
-matching replies after the bot exits and resumes after a restart. It wakes
+matching replies after the bot exits and resumes after a restart.
+
+Orca treats a bot turn that ends without a native reply as unanswered. So the
+`pending` result, returned only after the queue confirms the question, offers
+the `relay-accept` command. It applies the same chat checks as
+`relay-complete` and posts one fixed sentence with the trusted peer name. It
+records the attempt in the journal before posting and never repeats it, also
+after a failure or a crash. The hub does not post it. For a fresh request the
+hub holds the wake for up to 30 seconds while no attempt is on record. An
+answer whose text equals the notice goes to review.
+
+The hub then wakes
 the bot with fixed instructions and the question ID. The woken bot calls
 the same tool again and runs the `relay-complete` command from its `ready`
 result once. Before reading the answer, the command checks the saved chat
