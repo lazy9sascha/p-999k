@@ -668,7 +668,7 @@ Install the [0.3.0 CLI](quickstart.md#1-install-the-cli).
 
    ```sh
    999k init --orca --orca-peer a2a --home /private/path/hub \
-	   --orca-sender codex-cloud --orca-bearer-file /private/path/orca-sender-token
+	   --orca-sender orca-relay --orca-bearer-file /private/path/orca-sender-token
    ```
 
 Ask the A2A relay a question from your Orca project chat. If the A2A agent
