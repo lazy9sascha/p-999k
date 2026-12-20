@@ -55,5 +55,25 @@
     "policy_file": "999k-cloud-cue-policy.json",
     "enabled_key": "cue_enabled",
     "manifest_only": true
+  },
+  {
+    "id": "project-cli",
+    "adapter": "shared-mailbox",
+    "server_name": "999k-project-cli",
+    "route": "/project-cli/mcp",
+    "policy_file": "999k-cloud-project-cli-policy.json",
+    "enabled_key": "project_cli_enabled",
+    "manifest_only": true,
+    "private_only": true
+  },
+  {
+    "id": "orca-relay",
+    "adapter": "shared-mailbox",
+    "server_name": "999k-orca-relay",
+    "route": "/orca-relay/mcp",
+    "policy_file": "999k-cloud-orca-relay-policy.json",
+    "enabled_key": "orca_relay_enabled",
+    "manifest_only": true,
+    "private_only": true
   }
 ]

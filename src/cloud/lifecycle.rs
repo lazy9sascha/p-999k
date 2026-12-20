@@ -39,6 +39,9 @@ const RELAY_STATE: &str = "relay-state.json";
 const HOSTED_CREDENTIAL: &str = "hosted-connector-sha256.json";
 const HOSTED_OWNER: &str = "hosted-unix-owner.json";
 const DEFAULT_PORT: u16 = 54843;
+/// Independent sender identities for direct `999k ask` and the Orca relay.
+const SENDERS: [&str; 2] = ["project-cli", "orca-relay"];
+const RELAY_SENDER: &str = SENDERS[1];
 
 fn error(reason: &'static str) -> io::Error {
     io::Error::other(reason)
@@ -48,7 +51,11 @@ pub(crate) fn supported(name: &str) -> bool {
     matches!(
         name,
         "dot" | "codex-cloud" | "muse" | "grok-bot" | "cue" | "instinct"
-    )
+    ) || SENDERS.contains(&name)
+}
+
+fn private_only(name: &str) -> bool {
+    catalog::http_by_id(name).is_some_and(|profile| profile.private_only)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -766,7 +773,7 @@ fn active_scope(
     state: &Registry,
     mut scope: crate::hosted_registration::OriginDescriptor,
 ) -> Option<crate::hosted_registration::OriginDescriptor> {
-    let active = active_routes(state);
+    let active = loopback_routes(state);
     scope.mcp_paths.retain(|route| active.contains(route));
     (scope.hub_port == state.port && !scope.mcp_paths.is_empty()).then_some(scope)
 }
@@ -860,6 +867,16 @@ fn active_routes(state: &Registry) -> Vec<String> {
         .values()
         .filter(|profile| profile.phase == Phase::Active)
         .map(|profile| profile.source.route.clone())
+        .collect()
+}
+
+/// Routes that loopback probes and hosted ingress can reach.
+fn loopback_routes(state: &Registry) -> Vec<String> {
+    state
+        .profiles
+        .iter()
+        .filter(|(name, profile)| profile.phase == Phase::Active && !private_only(name))
+        .map(|(_, profile)| profile.source.route.clone())
         .collect()
 }
 
@@ -994,8 +1011,9 @@ fn change(
             if !hub.loaded || phase_changed || stdio_changed {
                 hub.start(jobs)?;
             }
+            let loopback: &[String] = if private_only(name) { &[] } else { routes };
             jobs.service
-                .hub_ready(&hub.path, next.port, routes, false)?;
+                .hub_ready(&hub.path, next.port, loopback, false)?;
             if next.local_stdio {
                 jobs.service.stdio_ready(&hub.path, home, routes)?;
             }
@@ -1022,7 +1040,7 @@ fn change(
             if hub.loaded && !restored_routes.is_empty() {
                 hub.start(jobs)?;
                 jobs.service
-                    .hub_ready(&hub.path, current.port, &restored_routes, true)?;
+                    .hub_ready(&hub.path, current.port, &loopback_routes(current), true)?;
             } else if !hub.exists && verify_plist(jobs.directory, hub.label, &hub.args)?.is_some() {
                 fs::remove_file(&hub.path)?;
                 File::open(jobs.directory)?.sync_all()?;
@@ -1393,7 +1411,19 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
         if !job.loaded {
             return Err(error("managed hub is inactive"));
         }
-        jobs.service.hub_ready(&job.path, state.port, &routes, true)
+        let mut disabled =
+            jobs.service
+                .hub_ready(&job.path, state.port, &loopback_routes(&state), true)?;
+        for (name, profile) in &state.profiles {
+            let route = std::slice::from_ref(&profile.source.route);
+            if profile.phase == Phase::Active
+                && private_only(name)
+                && jobs.service.stdio_ready(&job.path, home, route).is_err()
+            {
+                disabled.push(profile.source.route.clone());
+            }
+        }
+        Ok(disabled)
     })()
     .ok();
     let tunnel = match crate::hosted_enrollment::staged_unix(home).map_err(io::Error::other)? {
@@ -1404,6 +1434,7 @@ pub(crate) fn managed_diagnostics(home: &Path) -> io::Result<Option<ManagedDiagn
                 .filter(|(_, p)| {
                     p.phase == Phase::Active && scope.mcp_paths.contains(&p.source.route)
                 })
+                .filter(|(name, _)| !private_only(name))
                 .map(|(name, p)| (name, &p.source.route))
                 .collect();
             if paths.is_empty() {
@@ -1456,12 +1487,12 @@ fn orca_sender_file_with(
     let guard = File::open(&home)?;
     guard.lock()?;
     let pending = home.join(".orca-first-install-pending");
-    let sender = "codex-cloud";
     if absent(&pending)? {
         if fs::read_dir(&home)?.next().transpose()?.is_some()
             && !crate::hosted_enrollment::address_only_home(&home)?
         {
-            return crate::orca_onboard::resolve_bearer_file(&home, sender);
+            require_senders(&home)?;
+            return crate::orca_onboard::resolve_bearer_file(&home, RELAY_SENDER);
         }
         write_json(&pending, &1u8)?;
     }
@@ -1476,22 +1507,64 @@ fn orca_sender_file_with(
     }
     crate::cloud_setup::initialize_home(&home)?;
     let registration = file(&home, REGISTRATION);
-    let entries = json!({
-        "codex-cloud":{"mailbox":"codex-cloud","revoked":false}
-    });
     if absent(&registration)? {
-        write_json(&registration, &entries)?;
-    } else if registration_data(&registration)? != entries {
+        write_json(&registration, &json!({}))?;
+    } else if !bootstrap_registration(&registration_data(&registration)?) {
         return Err(
             error("Orca bootstrap registration changed; existing settings preserved").into(),
         );
     }
-    crate::reply_mailbox_setup::stage_local(&home, sender, &registration)?;
-    activate(&home, sender, &orca_options())?;
+    // Each activation stages its own credential and registration row.
+    for sender in SENDERS {
+        activate(&home, sender, &orca_options())?;
+    }
     fs::remove_file(pending)?;
     File::open(&home)?.sync_all()?;
-    println!("Local hub and sender ready.");
-    crate::orca_onboard::resolve_bearer_file(&home, sender)
+    println!("Local hub and senders ready.");
+    crate::orca_onboard::resolve_bearer_file(&home, RELAY_SENDER)
+}
+
+/// Rows an unfinished first install can hold. Earlier versions registered only
+/// `codex-cloud`; that row stays as it is.
+fn bootstrap_registration(entries: &Value) -> bool {
+    entries.as_object().is_some_and(|entries| {
+        entries.iter().all(|(name, entry)| {
+            (name == "codex-cloud" || SENDERS.contains(&name.as_str()))
+                && *entry == json!({"mailbox":name,"revoked":false})
+        })
+    })
+}
+
+/// An existing home gains a sender only when its owner runs init for it.
+fn require_senders(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let state = optional_registry(home)?;
+    let commands: Vec<String> = SENDERS
+        .iter()
+        .filter(|name| {
+            !state.as_ref().is_some_and(|state| {
+                state
+                    .profiles
+                    .get(**name)
+                    .is_some_and(|profile| profile.phase == Phase::Active)
+            })
+        })
+        .map(|name| {
+            format!(
+                "999k init {name} --home '{}' --stdio-socket --apply",
+                home.display()
+            )
+        })
+        .collect();
+    if commands.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Orca setup needs the project-cli and orca-relay sender mailboxes. Nothing changed. \
+         With the owner's approval, because the managed hub restarts, run:\n{}\n\
+         Then repeat Orca setup.",
+        commands.join("\n")
+    )
+    .into())
 }
 
 pub(crate) fn init(home: &Path, name: &str, options: &Options<'_>) -> io::Result<Value> {
@@ -1773,6 +1846,11 @@ fn init_selected(
             "enable managed stdio with --apply on an active profile in this home",
         ));
     }
+    if private_only(name) && jobs.is_some() && !options.local_stdio && !state.local_stdio {
+        return Err(error(
+            "this sender mailbox answers on the private socket only; add --stdio-socket",
+        ));
+    }
     if options.port.is_some_and(|value| value != state.port)
         || options.relay_command.is_some_and(|value| {
             state
@@ -1918,7 +1996,7 @@ fn init_selected(
                 },
             );
         }
-        None if (fresh_profile(name) || selected)
+        None if (fresh_profile(name) || private_only(name) || selected)
             && options.profiles_file.is_none()
             && absent(&file(&home, catalog::http_by_id(name).unwrap().policy_file))? =>
         {

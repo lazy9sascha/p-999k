@@ -275,7 +275,9 @@ fn call_grok_tool(
             registered_mailbox_fields(arguments, &[], &[])?;
             let scope =
                 state.scope(authorization, policy::GrokOperation::Send, active, deadline)?;
-            json!({"recipients":scope.allowed_senders,"connection_status":"unknown"})
+            let mut recipients = scope.allowed_senders;
+            recipients.retain(|peer| p_999k::mailbox_catalog::accepts_requests(peer));
+            json!({"recipients":recipients,"connection_status":"unknown"})
         }
         "p-999k_confirm_terminal" => {
             let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;

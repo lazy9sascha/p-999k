@@ -9,6 +9,7 @@ use super::{MAX_MUSE_ENVELOPE, route_body_limit, transport};
 use crate::{auth, mcp_sdk};
 #[cfg(test)]
 use p_999k::Envelope;
+use p_999k::mailbox_catalog as catalog;
 use p_999k::muse_mailbox::{self, MailboxError, MuseScope};
 use p_999k::{Error, Queue, inbox_page};
 use p_999k::{
@@ -229,7 +230,9 @@ fn call_muse_tool(
         "p-999k_recipients" => {
             registered_mailbox_fields(arguments, &[], &[])?;
             let scope = state.scope(authorization, auth::MuseOperation::Send, active, deadline)?;
-            json!({"recipients":scope.allowed_senders,"connection_status":"unknown"})
+            let mut recipients = scope.allowed_senders;
+            recipients.retain(|peer| catalog::accepts_requests(peer));
+            json!({"recipients":recipients,"connection_status":"unknown"})
         }
         "p-999k_confirm_terminal" => {
             let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
@@ -397,6 +400,9 @@ pub(super) fn send_registered(
 ) -> Result<Value, Fault> {
     let (envelope, parent) = registered_send(mailbox, arguments)?;
     let recipient = envelope.recipient.clone();
+    if !catalog::accepts_requests(&recipient) {
+        return Err((403, "forbidden"));
+    }
     let peers = parent.map(|_| read_peers()).transpose()?;
     let mut fault = None;
     // The queue calls this before locking, after locking and before committing.

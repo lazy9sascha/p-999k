@@ -61,7 +61,14 @@ pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io
         .filter(|_| {
             matches!(
                 mailbox,
-                "instinct" | "cue" | "dot" | "codex-cloud" | "muse" | "grok-bot"
+                "instinct"
+                    | "cue"
+                    | "dot"
+                    | "codex-cloud"
+                    | "muse"
+                    | "grok-bot"
+                    | "project-cli"
+                    | "orca-relay"
             )
         })
         .ok_or_else(|| io::Error::other("unsupported local mailbox"))?;
@@ -129,8 +136,7 @@ pub(crate) fn stage_local(home: &Path, mailbox: &str, registration: &Path) -> io
             io::Error::other("existing reply mailbox policy is invalid; file preserved")
         })?;
         if actual != expected
-            || (matches!(mailbox, "cue" | "instinct" | "codex-cloud")
-                && crate::auth::validate_private(&policy_path).is_err())
+            || (profile.mailbox.is_some() && crate::auth::validate_private(&policy_path).is_err())
         {
             return Err(io::Error::other(
                 "existing reply mailbox policy differs from the ordinary mailbox grant or saved token; file preserved",

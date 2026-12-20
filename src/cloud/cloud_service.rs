@@ -345,7 +345,10 @@ async fn preflight(a: &Args) -> Result<(), &'static str> {
 fn public_health_paths(a: &Args, readiness: &Value) -> Value {
     let mut paths = serde_json::Map::new();
     for entry in catalog::http_profiles() {
-        if entry.adapter == catalog::Adapter::Receiver || readiness[entry.enabled_key] != true {
+        if entry.adapter == catalog::Adapter::Receiver
+            || entry.private_only
+            || readiness[entry.enabled_key] != true
+        {
             continue;
         }
         let route = match &a.manifest {

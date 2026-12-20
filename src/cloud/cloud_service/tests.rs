@@ -45,7 +45,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, Args) {
 #[tokio::test]
 async fn watchdog_restarts_a_hung_owned_child_once() {
     let (_directory, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
     );
     a.transport = Transport::LocalOnly;
     a.watchdog_interval = Duration::from_millis(40);
@@ -153,7 +153,7 @@ async fn explicit_manifest_pins_boot_and_advertises_only_selected_routes() {
     );
     assert!(!args.iter().any(|arg| *arg == "--muse-auth-policy"));
     let mut ready = json!({"transport":"hub-local-http","muse_enabled":true,"generic_enabled":false,
-        "grok_enabled":false,"dot_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,
+        "grok_enabled":false,"dot_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,
         "codex_events_enabled":false,"profiles_fingerprint":fingerprint});
     assert_eq!(profile(&ready, &a), Ok(()));
     ready["profiles_fingerprint"] = json!("changed");
@@ -194,7 +194,7 @@ async fn normal_run_enables_codex_and_receiver_without_unrelated_profiles() {
     }
     let ready = json!({"transport":"hub-local-http","muse_enabled":false,"generic_enabled":false,
         "grok_enabled":false,"dot_enabled":false,
-        "codex_enabled":true,"receiver_enabled":true,"instinct_enabled":false,"cue_enabled":false,"codex_events_enabled":false});
+        "codex_enabled":true,"receiver_enabled":true,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,"codex_events_enabled":false});
     assert_eq!(profile(&ready, &a), Ok(()));
     assert_eq!(
         public_health_paths(&a, &ready),
@@ -247,7 +247,7 @@ async fn codex_preflight_requires_explicit_events_preparation() {
         profile(
             &json!({"transport":"hub-local-http","muse_enabled":false,"generic_enabled":false,
         "grok_enabled":false,"dot_enabled":false,
-        "codex_enabled":true,"receiver_enabled":true,"instinct_enabled":false,"cue_enabled":false,"codex_events_enabled":true}),
+        "codex_enabled":true,"receiver_enabled":true,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,"codex_events_enabled":true}),
             &a
         ),
         Ok(())
@@ -256,7 +256,7 @@ async fn codex_preflight_requires_explicit_events_preparation() {
 #[tokio::test]
 async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
     let (_dir, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
     );
     let default_command = host_command(&a);
     a.transport = Transport::External("https://p999k.example".into());
@@ -315,7 +315,7 @@ async fn configured_origin_keeps_the_same_profiles_and_never_starts_ssh() {
 #[tokio::test]
 async fn local_only_recovers_a_failed_host_without_ssh_or_changed_ownership() {
     let (dir, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; exit 7; fi\nexec /bin/sleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; exit 7; fi\nexec /bin/sleep 30\n",
     );
     a.transport = Transport::LocalOnly;
     for name in ["999k-cloud-tunnel-ed25519", "999k-cloud-tunnel-known_hosts"] {
@@ -384,7 +384,7 @@ async fn host_recovery_revalidates_current_registration() {
             "{".into()
         };
         let script = format!(
-            "#!/bin/sh\nroot=${{0%/*}}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{{\"transport\":\"hub-local-http\",\"muse_enabled\":false,\"generic_enabled\":false,\"grok_enabled\":false,\"dot_enabled\":false,\"codex_enabled\":true,\"receiver_enabled\":true,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; printf '%s' '{registry}' > \"$root/999k-cloud-registration.json\"; exit 7; fi\nexec /bin/sleep 30\n"
+            "#!/bin/sh\nroot=${{0%/*}}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{{\"transport\":\"hub-local-http\",\"muse_enabled\":false,\"generic_enabled\":false,\"grok_enabled\":false,\"dot_enabled\":false,\"codex_enabled\":true,\"receiver_enabled\":true,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}}'\nif [ ! -e \"$root/first-exit\" ]; then : > \"$root/first-exit\"; printf '%s' '{registry}' > \"$root/999k-cloud-registration.json\"; exit 7; fi\nexec /bin/sleep 30\n"
         );
         fs::write(&a.binary, script).unwrap();
         let home = a.home.clone();
@@ -449,7 +449,7 @@ async fn host_recovery_revalidates_current_registration() {
 #[tokio::test]
 async fn host_recovery_rejects_a_replacement_queue() {
     let (dir, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' started >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nprintf replacement > \"$root/replacement\"\n/bin/chmod 600 \"$root/replacement\"\n/bin/mv \"$root/replacement\" \"$root/999k-cloud-queue.sqlite3\"\nexit 7\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' started >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nprintf replacement > \"$root/replacement\"\n/bin/chmod 600 \"$root/replacement\"\n/bin/mv \"$root/replacement\" \"$root/999k-cloud-queue.sqlite3\"\nexit 7\n",
     );
     a.transport = Transport::LocalOnly;
     assert_eq!(
@@ -480,7 +480,7 @@ async fn host_recovery_rejects_a_replacement_queue() {
 #[tokio::test]
 async fn requested_stop_wins_when_host_exits_during_tunnel_cleanup() {
     let (dir, a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nroot=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$root/host-starts\"\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
     );
     let home = a.home.clone();
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -567,7 +567,7 @@ async fn tunnel_failure_keeps_same_local_hub_until_normal_stop() {
         atomic::{AtomicUsize, Ordering},
     };
     let (dir, mut a) = fixture(
-        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\necho '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false,\"local_mailbox_enabled\":false,\"local_mailbox_port\":null}'\nexec /bin/sleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\necho '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false,\"local_mailbox_enabled\":false,\"local_mailbox_port\":null}'\nexec /bin/sleep 30\n",
     );
     a.watchdog_interval = Duration::from_secs(60);
     let home = a.home.clone();
@@ -631,7 +631,7 @@ async fn tunnel_reconnect_replaces_origin_without_restarting_local_hub() {
     let (_dir, a) = fixture(
         r#"#!/bin/sh
 if [ "$1" != serve-hub ]; then exit 0; fi
-printf '%s\n' '{"transport":"hub-local-http","muse_enabled":true,"generic_enabled":false,"dot_enabled":false,"grok_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"codex_events_enabled":false}'
+printf '%s\n' '{"transport":"hub-local-http","muse_enabled":true,"generic_enabled":false,"dot_enabled":false,"grok_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,"codex_events_enabled":false}'
 exec /bin/sleep 30
 "#,
     );
@@ -745,7 +745,7 @@ async fn host_diagnostics_stay_on_inherited_stderr_with_valid_startup_profile() 
     let (_dir, args) = fixture(
         r#"#!/bin/sh
 if [ "$1" != serve-hub ]; then exit 0; fi
-printf '%s\n' '{"transport":"hub-local-http","muse_enabled":true,"generic_enabled":false,"dot_enabled":false,"grok_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"codex_events_enabled":false,"local_mailbox_enabled":false,"local_mailbox_port":null}'
+printf '%s\n' '{"transport":"hub-local-http","muse_enabled":true,"generic_enabled":false,"dot_enabled":false,"grok_enabled":false,"codex_enabled":false,"receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,"codex_events_enabled":false,"local_mailbox_enabled":false,"local_mailbox_port":null}'
 printf '%s\n' '{"level":"INFO","fields":{"component":"fixture_host","event":"fixture_host_diagnostic"}}' >&2
 exec /bin/sleep 30
 "#,
@@ -797,7 +797,7 @@ fn explicit_profiles_and_commands_match() {
         let good = json!({
             "transport":"hub-local-http","muse_enabled":true,"generic_enabled":generic,
             "dot_enabled":false,"grok_enabled":false,"codex_enabled":false,
-            "receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"codex_events_enabled":false,
+            "receiver_enabled":false,"instinct_enabled":false,"cue_enabled":false,"project_cli_enabled":false,"orca_relay_enabled":false,"codex_events_enabled":false,
         });
         assert_eq!(profile(&good, &a), Ok(()));
         for key in [
@@ -1171,7 +1171,7 @@ async fn recovery_loop_service_refuses_unsafe_tunnel_files_before_ssh() {
     for legacy in [false, true] {
         for (index, input) in INPUTS.into_iter().enumerate() {
             let (_dir, a) = fixture(
-                "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
+                "#!/bin/sh\nif [ \"$1\" != serve-hub ]; then exit 0; fi\nprintf '%s\\n' '{\"transport\":\"hub-local-http\",\"muse_enabled\":true,\"generic_enabled\":false,\"dot_enabled\":false,\"grok_enabled\":false,\"codex_enabled\":false,\"receiver_enabled\":false,\"instinct_enabled\":false,\"cue_enabled\":false,\"project_cli_enabled\":false,\"orca_relay_enabled\":false,\"codex_events_enabled\":false}'\nexec /bin/sleep 30\n",
             );
             let home = a.home.clone();
             if legacy {

@@ -652,7 +652,12 @@ impl Mailbox {
     /// Registered send targets only; presence is not inferred from registration.
     pub fn recipients(&self, owner: &str, bearer: &str, context: &Context<'_>) -> Result<Value> {
         let policy = self.access(owner, bearer, context)?;
-        Ok(json!({"recipients":policy.allowed_senders(),"connection_status":"unknown"}))
+        let recipients: Vec<_> = policy
+            .allowed_senders()
+            .iter()
+            .filter(|peer| crate::mailbox_catalog::accepts_requests(peer))
+            .collect();
+        Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
     }
     /// New ordinary request only: fixed dot sender, central peers, no ACK.
     pub fn send(
@@ -696,7 +701,9 @@ impl Mailbox {
         }
         let authorize = |target: &str| -> Result<()> {
             let policy = self.access(owner, bearer, context)?;
-            if !policy.allowed_senders().iter().any(|p| p == target) {
+            if !crate::mailbox_catalog::accepts_requests(target)
+                || !policy.allowed_senders().iter().any(|p| p == target)
+            {
                 return Err(Fault::new(-32003, "recipient_not_authorized"));
             }
             Ok(())

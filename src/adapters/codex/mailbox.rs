@@ -123,6 +123,9 @@ impl Profile {
     fn send_authority(&self, headers: &[Vec<u8>], recipient: &str) -> Result<(), Fault> {
         let p = self.owner(headers)?;
         p.operation(Operation::Send)?;
+        if !catalog::accepts_requests(recipient) {
+            return Err((403, "forbidden"));
+        }
         registration::validate_registration(&self.registration, self.mailbox(), recipient)
     }
     fn read_peers(&self, headers: &[Vec<u8>]) -> Result<Vec<String>, Fault> {
@@ -229,7 +232,11 @@ impl Profile {
                     &self.registration,
                     self.mailbox(),
                     // A comma is the MCP send tool's subset separator, not a literal target.
-                    |recipient| send_recipient(recipient) && !recipient.contains(','),
+                    |recipient| {
+                        send_recipient(recipient)
+                            && !recipient.contains(',')
+                            && catalog::accepts_requests(recipient)
+                    },
                 )?;
                 Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
             }

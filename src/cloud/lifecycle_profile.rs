@@ -181,7 +181,10 @@ fn parse_template(binding: &Binding, bytes: &[u8]) -> io::Result<Template> {
             }
             "/token_sha256"
         }
-        (Adapter::SharedMailbox, "codex-cloud" | "cue" | "instinct") => {
+        (
+            Adapter::SharedMailbox,
+            "codex-cloud" | "cue" | "instinct" | "project-cli" | "orca-relay",
+        ) => {
             let policy: SharedPolicy = serde_json::from_slice(bytes).map_err(unsupported)?;
             let [grant] = policy.principals;
             if grant.id != mailbox

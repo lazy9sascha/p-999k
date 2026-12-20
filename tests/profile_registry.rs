@@ -1805,3 +1805,133 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         fs::write(&policy_path, &original_policy).unwrap();
     }
 }
+
+#[test]
+fn sender_mailboxes_answer_on_the_private_socket_only() {
+    let fixture = Fixture::new();
+    let home = fixture.home.path();
+    let registry = home.join(REG);
+    let mut peers: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(&fixture.manifest).unwrap()).unwrap();
+    let senders = [
+        ("project-cli", "/project-cli/mcp", "test-project-cli"),
+        ("orca-relay", "/orca-relay/mcp", "test-orca-relay"),
+    ];
+    for (mailbox, route, token) in senders {
+        peers[mailbox] = json!({"mailbox":mailbox,"revoked":false});
+        let digest: String = Sha256::digest(token)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let policy = format!("999k-cloud-{mailbox}-policy.json");
+        private(
+            &home.join(&policy),
+            &json!({"principals":[{"id":mailbox,"token_sha256":digest,
+                "operations":["read","wait","reply","send"],"send_to":[],
+                "mailboxes":[mailbox],"revoked":false}]}),
+        );
+        manifest["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"adapter":mailbox,"route":route,"policy":policy}));
+    }
+    private(&registry, &peers);
+    private(&fixture.manifest, &manifest);
+
+    let port = Hub::available_port();
+    let mut command = fixture.command(port);
+    command
+        .arg("--profiles-file")
+        .arg(&fixture.manifest)
+        .arg("--stdio-socket");
+    let (hub, ready) = Hub::launch(port, &mut command);
+    assert_eq!(ready["project_cli_enabled"], true);
+    assert_eq!(ready["orca_relay_enabled"], true);
+
+    let tools = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    for (_, route, token) in senders {
+        assert_eq!(hub.request(route, token, &tools).0, 404, "{route}");
+    }
+    let call = |route: &str, token: &str, name: &str, args: Value| {
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}});
+        hub.request(route, token, &body).1
+    };
+    let failed = |reply: &Value| reply["error"].is_object() || reply["result"]["isError"] == true;
+    let peers: Vec<_> = ROLES
+        .iter()
+        .filter(|(role, _, _)| role.adapter != catalog::Adapter::Receiver)
+        .collect();
+    for (role, route, token) in &peers {
+        let listed = tool_text(&call(route, token, "p-999k_recipients", json!({})));
+        let listed = listed["recipients"].as_array().unwrap();
+        for (mailbox, _, _) in senders {
+            assert!(!listed.contains(&json!(mailbox)), "{}: {listed:?}", role.id);
+            let unsolicited = call(
+                route,
+                token,
+                "p-999k_send",
+                json!({"recipient":mailbox,"body":"unrelated","idempotency_key":"unsolicited"}),
+            );
+            assert!(failed(&unsolicited), "{}: {unsolicited}", role.id);
+        }
+    }
+
+    let stdio = |mailbox: &str, token: &str, peer: &str, name: &str, args: Value| {
+        let params = json!({"name":name,"arguments":args});
+        scoped_stdio(&fixture, mailbox, token, peer, "tools/call", params)
+    };
+    for (index, (mailbox, _, token)) in senders.into_iter().enumerate() {
+        // Every app adapter can still answer the exact original.
+        for (role, route, peer_token) in &peers {
+            let sent = tool_text(&stdio(
+                mailbox,
+                token,
+                role.id,
+                "p-999k_send",
+                json!({"recipient":role.id,"body":"synthetic question","idempotency_key":"same-key"}),
+            ));
+            assert_eq!(sent["message"]["envelope"]["sender"], mailbox, "{sent}");
+            let original = sent["message"]["id"].as_str().unwrap();
+            let replied = call(
+                route,
+                peer_token,
+                "p-999k_reply",
+                json!({"message_id":original,"body":"synthetic answer"}),
+            );
+            assert!(!failed(&replied), "{}: {replied}", role.id);
+            let waited = tool_text(&stdio(
+                mailbox,
+                token,
+                role.id,
+                "p-999k_wait",
+                json!({"in_reply_to":original,"timeout_ms":1000}),
+            ));
+            assert!(waited.to_string().contains("synthetic answer"), "{waited}");
+        }
+        // The peer scope allows send, so only the credential can refuse it.
+        let other = senders[1 - index].2;
+        let denied = stdio(
+            mailbox,
+            other,
+            "dot",
+            "p-999k_send",
+            json!({"recipient":"dot","body":"unrelated","idempotency_key":"wrong-bearer"}),
+        );
+        assert!(failed(&denied), "{denied}");
+    }
+    let database = rusqlite::Connection::open_with_flags(
+        &fixture.db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let unsolicited: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE body='unrelated'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unsolicited, 0);
+}

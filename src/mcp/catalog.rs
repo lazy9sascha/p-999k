@@ -47,6 +47,9 @@ pub struct HttpProfile {
     pub enabled_key: &'static str,
     pub endpoint_key: Option<&'static str>,
     pub manifest_only: bool,
+    /// A local sender identity. Its route answers on the private socket only,
+    /// and other mailboxes cannot open new requests to it.
+    pub private_only: bool,
     pub mailbox: Option<Profile>,
 }
 
@@ -74,6 +77,8 @@ struct Entry<'a> {
     server_name: Option<&'a str>,
     #[serde(default)]
     manifest_only: bool,
+    #[serde(default)]
+    private_only: bool,
     #[serde(default)]
     events: EventsCapability,
 }
@@ -108,6 +113,7 @@ fn parse_registry(data: &'static str) -> Option<Vec<HttpProfile>> {
             || !keys.insert(entry.enabled_key)
             || entry.endpoint_key.is_some_and(|key| !keys.insert(key))
             || adapter != Adapter::SharedMailbox && !singletons.insert(adapter)
+            || adapter != Adapter::SharedMailbox && entry.private_only
         {
             return None;
         }
@@ -136,6 +142,7 @@ fn parse_registry(data: &'static str) -> Option<Vec<HttpProfile>> {
             enabled_key: entry.enabled_key,
             endpoint_key: entry.endpoint_key,
             manifest_only: entry.manifest_only,
+            private_only: entry.private_only,
             mailbox,
         });
     }
@@ -193,6 +200,12 @@ pub fn http_by_route(route: &str) -> Option<&'static HttpProfile> {
         .find(|profile| profile.route == route)
 }
 
+/// Whether another mailbox may start a new request to this one. Linked
+/// replies do not depend on it.
+pub fn accepts_requests(mailbox: &str) -> bool {
+    !http_by_id(mailbox).is_some_and(|profile| profile.private_only)
+}
+
 pub fn by_adapter(adapter: Adapter) -> &'static HttpProfile {
     assert_ne!(adapter, Adapter::SharedMailbox);
     http_profiles()
@@ -244,6 +257,19 @@ mod tests {
         assert_eq!(codex().events, EventsCapability::Codex);
         assert!(by_mailbox("codex-local").is_none());
         assert!(http_by_route("/codex/mcp/").is_none());
+    }
+
+    #[test]
+    fn sender_identities_are_private_and_never_mounted_implicitly() {
+        for id in ["project-cli", "orca-relay"] {
+            let profile = http_by_id(id).unwrap();
+            assert_eq!(profile.route, format!("/{id}/mcp"));
+            assert_eq!(profile.policy_file, format!("999k-cloud-{id}-policy.json"));
+            assert!(profile.manifest_only && profile.private_only);
+            assert!(profile.endpoint_key.is_none() && pairing_paths(id).is_none());
+            assert!(!accepts_requests(id));
+        }
+        assert!(accepts_requests("codex-cloud") && accepts_requests("custom-peer"));
     }
 
     #[test]

@@ -432,6 +432,8 @@ struct HubRoute {
     handler: RouteHandler,
     generation: Option<BoundGeneration>,
     access: Option<access::MailboxAccess>,
+    /// Served on the private socket only; TCP and hosted listeners answer 404.
+    private_only: bool,
 }
 
 #[derive(Default)]
@@ -458,8 +460,15 @@ impl HubRoutes {
             handler,
             generation,
             access: None,
+            private_only: false,
         });
         Ok(())
+    }
+
+    fn restrict_to_private_socket(&mut self, path: &str) {
+        if let Some(route) = self.0.get_mut(path) {
+            route.private_only = true;
+        }
     }
 
     fn disable(&mut self, path: &str) {
@@ -870,6 +879,9 @@ fn handle_hub_routes(
                 return Err((404, "route_not_found"));
             }
             state.routes.get(mcp).and_then(|route| {
+                if route.private_only && !private_socket {
+                    return Err((404, "route_not_found"));
+                }
                 if matches!(route.handler, RouteHandler::Disabled) {
                     return Err((404, "profile_disabled"));
                 }
@@ -1291,6 +1303,10 @@ fn serve_hub_on(
             handler,
             generation,
         )?;
+        // Keyed by descriptor because a manifest can rename the route.
+        if binding.descriptor.private_only {
+            routes.restrict_to_private_socket(&binding.route);
+        }
     }
     for profile in local_profiles {
         let path = profile
