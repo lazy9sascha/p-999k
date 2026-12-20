@@ -70,6 +70,9 @@ new requests. Historical messages keep their original addresses.
 Processes with access to the same credential can act for the same account.
 Protect the whole hub home. If a historical `codex-cloud` request could
 be a lost receipt, reconcile it before sending under a new account.
+This check includes retired generations of the sender and recipient.
+It can stop a duplicate send. It gives the replacement mailbox no access
+to the old messages or answers.
 
 Test with three distinct credentials and the same question, peer and key.
 Check the recipient's view, then attempt a forged sender, a mismatched

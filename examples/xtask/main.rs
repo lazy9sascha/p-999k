@@ -214,6 +214,8 @@ fn recovery(rounds: usize) -> io::Result<()> {
             "lifecycle::fresh_tests::orca_existing_home_gets_senders_only_by_explicit_init",
             "lifecycle::fresh_tests::orca_resumes_an_unfinished_single_sender_first_install",
             "codex_mcp::tests::client_accounts_wait_only_for_the_committed_answer",
+            "ask::tests::legacy_send_survives_mailbox_replacement",
+            "ask::tests::legacy_send_without_catalog",
         ] {
             rust_tests(&["--bin", "999k"], name, &[name])?;
         }
