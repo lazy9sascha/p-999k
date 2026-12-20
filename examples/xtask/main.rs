@@ -22,6 +22,8 @@ enum Task {
 }
 
 const RECOVERY: &[&str] = &[
+    "recovery_loop_relay_wait_refuses_an_invalid_linked_reply",
+    "recovery_loop_relay_wait_never_picks_among_several_linked_replies",
     "lifecycle::fresh_tests::recovery_loop_manual_wake_survives_interrupted_relay_writes",
     "lifecycle::tests::recovery_loop_connector_rotation_retries_only_the_owned_job",
     "recovery_loop_doctor_preserves_local_work_and_reports_hosted_failures",
@@ -39,6 +41,14 @@ const RECOVERY: &[&str] = &[
 
 // Unit and integration cases share the `async_relay::` filter.
 const RELAY_RECOVERY: &[&str] = &[
+    "async_relay::identical_direct_and_relay_requests_stay_separate_and_only_the_relay_is_answered",
+    "async_relay::a_journal_entry_without_a_sender_finishes_only_as_codex_cloud",
+    "async_relay::a_codex_cloud_connector_cannot_relay_a_new_question",
+    "async_relay::a_question_that_codex_cloud_already_sent_is_not_sent_by_the_relay",
+    "async_relay::tests::a_new_entry_records_the_relay_sender_and_the_receipt_reports_it",
+    "async_relay::tests::a_ready_receipt_takes_the_responder_from_the_reply",
+    "async_relay::tests::a_legacy_entry_finishes_as_codex_cloud_and_is_never_resent",
+    "async_relay::tests::an_unconfirmed_legacy_intent_is_refused_and_never_sent",
     "async_relay::tests::interrupted_intent_resends_the_same_key_and_recovers_the_original",
     "async_relay::tests::restart_at_each_boundary_never_replays_an_external_effect",
     "async_relay::tests::a_failed_reply_goes_to_review_and_never_replays",
@@ -187,6 +197,8 @@ fn recovery(rounds: usize) -> io::Result<()> {
                 "runtime_mailboxes",
                 "--test",
                 "profile_registry",
+                "--test",
+                "relay_wait_cli",
             ],
             "recovery_loop_",
             RECOVERY,
@@ -197,6 +209,26 @@ fn recovery(rounds: usize) -> io::Result<()> {
             RELAY_RECOVERY,
         )?;
         rust_tests(&["--bin", "999k"], "orca_mail::tests::", RELAY_VERIFICATION)?;
+        for name in [
+            "lifecycle::fresh_tests::orca_fresh_home_separates_project_cli_and_relay_principals",
+            "lifecycle::fresh_tests::orca_existing_home_gets_senders_only_by_explicit_init",
+            "lifecycle::fresh_tests::orca_resumes_an_unfinished_single_sender_first_install",
+            "codex_mcp::tests::client_accounts_wait_only_for_the_committed_answer",
+        ] {
+            rust_tests(&["--bin", "999k"], name, &[name])?;
+        }
+        rust_tests(
+            &["--test", "codex_events_http"],
+            "ask::a_",
+            &[
+                "ask::a_missing_project_cli_credential_never_borrows_codex_cloud",
+                "ask::a_codex_cloud_original_is_not_resumed_or_answered_as_project_cli",
+                "ask::a_codex_cloud_request_is_not_sent_again_under_project_cli",
+                "ask::a_later_codex_cloud_row_does_not_block_a_project_cli_retry",
+            ],
+        )?;
+        let transport = "sender_mailboxes_answer_on_the_private_socket_only";
+        rust_tests(&["--test", "profile_registry"], transport, &[transport])?;
         check(
             &python,
             &[
