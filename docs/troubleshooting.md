@@ -278,7 +278,7 @@ Some failures come from limits in external platforms rather than the local hub.
 
 | Platform | Limit or failure mode | Mitigation |
 | --- | --- | --- |
-| Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. |
+| Cloudflare Access (Dot OAuth) | Maximum session and Managed OAuth grant duration is 1 month. Policy session duration overrides the application setting (both default to 24 hours). When it expires, ChatGPT pauses Watch and unsubscribes (`active = 0`). | Set Session Duration to `1 month` on both the Access application and its Allow policy. Run `999k doctor` and check `warnings`: if Dot reports `inactive`, reconnect the Dot connector in ChatGPT and resume its Watch task. [Check the inbox](orca.md#handle-overlapping-dot-events) for requests that arrived while it was paused. |
 | External peers (Muse, Cue, Instinct, GrokBot) | Remote VMs sleep, email triggers stall, or webhook credentials expire while the local hub stays healthy. | Run `999k doctor` and inspect `peers.by_peer` and `warnings`. Use the wake mode and the oldest unclaimed request to choose a recovery step. |
 | Retired files from earlier releases | Doctor lists unused files in the hub home under `"peer": "legacy"`. | Review the listed files and remove those you no longer use. |
 
