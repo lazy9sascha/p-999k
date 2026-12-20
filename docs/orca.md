@@ -270,7 +270,7 @@ answer text with the steps above.
 Direct bot chats have no orchestration question ID. They still use
 the send and wait tools.
 
-### Ask Dot without the unanswered notice
+### Asynchronous Dot handoffs
 
 A bot that stops on `pending` can trigger an unanswered question notice.
 For a native Dot answer, send a handoff from a local Orca project chat.

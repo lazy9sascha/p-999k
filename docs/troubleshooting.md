@@ -167,7 +167,7 @@ Check the JSON counts from the sweep.
 
 Orca may report an unanswered turn when a bot stops on `pending`. The
 hub can still wake it for a late answer. For Dot, you can
-[ask without that notice](orca.md#ask-dot-without-the-unanswered-notice). Never post a receipt by hand.
+[ask without that notice](orca.md#asynchronous-dot-handoffs). Never post a receipt by hand.
 The legacy `relay-accept` command checks the calling chat and posts
 nothing. If an earlier connector attempted a receipt, the hub continues
 checking for the answer even after an interrupted attempt.
