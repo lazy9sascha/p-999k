@@ -55,9 +55,12 @@ const RELAY_RECOVERY: &[&str] = &[
     "async_relay::refused_or_slow_reply_goes_to_review_and_rearm_reposts_once",
     "async_relay::completion_is_once_only_even_if_invoked_twice",
     "async_relay::completion_fails_closed_on_wrong_or_missing_identity",
+    "async_relay::tool_session_completes_once_from_the_saved_bot_chat",
+    "async_relay::tool_session_rejects_conflicts_and_recovers_before_claim",
 ];
 
 const RELAY_VERIFICATION: &[&str] = &[
+    "orca_mail::tests::caller_receipt_requires_named_unambiguous_fields",
     "orca_mail::tests::a_shifted_or_incomplete_full_window_confirms_nothing",
     "orca_mail::tests::delivered_narrows_by_preview_fields_and_verifies_exact_full_rows",
     "orca_mail::tests::large_selected_windows_confirm_within_a_row_sized_bound",

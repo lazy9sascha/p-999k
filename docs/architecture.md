@@ -48,8 +48,15 @@ to its original 999K message and its Orca run. The managed hub checks for
 matching replies after the bot exits and resumes after a restart. It wakes
 the bot with fixed instructions and the question ID. The woken bot calls
 the same tool again and runs the `relay-complete` command from its `ready`
-result once. That command takes one write-ahead claim in the journal and
-posts the exact bytes itself under the bot chat's own identity, so no
+result once. Before reading the answer, the command checks the saved chat
+against Orca's session ID or authenticated tool session. For a tool session,
+it runs `orca bot chats --environment local --json` in the caller's environment.
+The bot must match the peer and exactly one chat must be marked `self`.
+That chat must be open and match the saved chat. If both forms of identity
+are present, both must match.
+
+The command takes one write-ahead claim in the journal and posts the
+exact bytes itself under the bot chat's own identity, so no
 answer text crosses a model or a shell. The hub checks the run inbox for
 exactly one status matching the bot, run, question thread and exact body
 before it records the answer as delivered; a duplicate goes to review.

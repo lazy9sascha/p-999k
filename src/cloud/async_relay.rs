@@ -701,20 +701,11 @@ pub(crate) fn drain(home: Option<PathBuf>, confirm_id: Option<&str>) -> io::Resu
     }
 }
 
-/// Orca identifies a chat only by the session ID its own environment sends.
-/// Only that chat ID authorizes a claim. A terminal handle is not a chat
-/// identity: it never excuses a missing or mismatched chat ID.
-fn agent_session_is(handle: &str, agent_session: Option<&OsStr>) -> bool {
-    let Some(chat) = handle.strip_prefix("orca_session_id:") else {
-        return false;
-    };
-    agent_session.is_some_and(|value| value == OsStr::new(chat) || value == OsStr::new(handle))
-}
-
 fn complete_with(
     home: &Path,
     question_id: &str,
     agent_session: Option<&OsStr>,
+    tool_session: bool,
     poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
     reply: impl FnOnce(&str, &str) -> io::Result<()>,
 ) -> io::Result<Value> {
@@ -731,7 +722,7 @@ fn complete_with(
         return Err(fail("relay_answer_out_of_scope"));
     }
     // Only the genuine bot chat may claim its own question.
-    if !agent_session_is(&entry.handle, agent_session) {
+    if !orca_mail::caller_matches(&entry.peer, &entry.handle, agent_session, tool_session) {
         return Err(fail("relay_session_mismatch"));
     }
     if entry.phase != Phase::WakeAccepted {
@@ -766,10 +757,17 @@ fn complete_with(
 pub(crate) fn complete(home: Option<PathBuf>, question_id: &str) -> io::Result<Value> {
     let home = cloud_setup::resolve_home(home);
     orca_mail::cli_supported()?;
+    // Check presence only. Orca authenticates the inherited tool session.
+    let tool_session = match env::var_os("ORCA_AGENT_SESSION_TOOL_TOKEN") {
+        None => false,
+        Some(token) if token.is_empty() => return Err(fail("relay_session_mismatch")),
+        Some(_) => true,
+    };
     complete_with(
         &home,
         question_id,
         env::var_os("ORCA_AGENT_SESSION_ID").as_deref(),
+        tool_session,
         |peer, original| poll_scoped(&home, peer, original),
         orca_mail::reply,
     )
@@ -1266,7 +1264,7 @@ mod tests {
         poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
         reply: impl FnOnce(&str, &str) -> io::Result<()>,
     ) -> io::Result<Value> {
-        complete_with(path, ID, session.map(OsStr::new), poll, reply)
+        complete_with(path, ID, session.map(OsStr::new), false, poll, reply)
     }
 
     #[test]
@@ -1343,6 +1341,7 @@ mod tests {
             &path,
             "msg_missingentry1",
             Some(OsStr::new("fakechat")),
+            false,
             |_, _| panic!("an unknown question must not poll"),
             |_, _| panic!("an unknown question must not post"),
         )
@@ -1352,6 +1351,7 @@ mod tests {
             &path,
             "not-an-orca-id",
             Some(OsStr::new("fakechat")),
+            false,
             |_, _| panic!(),
             |_, _| panic!(),
         )
@@ -1370,6 +1370,7 @@ mod tests {
             &path,
             other,
             Some(OsStr::new("fakechat")),
+            false,
             |_, _| panic!("an out-of-scope peer must not poll"),
             |_, _| panic!("an out-of-scope peer must not post"),
         )
@@ -1388,6 +1389,7 @@ mod tests {
                 &path,
                 other,
                 Some(OsStr::new("fakechat")),
+                false,
                 |_, _| panic!("a not-ready question must not poll"),
                 |_, _| panic!("a not-ready question must not post"),
             )
@@ -1458,6 +1460,7 @@ mod tests {
                     &path,
                     ID,
                     Some(OsStr::new("fakechat")),
+                    false,
                     |_, _| Ok(Some("the linked answer".to_owned())),
                     |_, _| {
                         posts.fetch_add(1, Ordering::SeqCst);

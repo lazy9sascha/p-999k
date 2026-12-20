@@ -310,6 +310,93 @@ fn open_handles(cli: &Path, peer: &str) -> std::io::Result<Vec<String>> {
     Ok(handles)
 }
 
+/// An explicit ID must always agree, even when Orca can identify the
+/// caller through its tool session. A terminal handle proves neither.
+pub(crate) fn caller_matches(
+    peer: &str,
+    handle: &str,
+    session: Option<&std::ffi::OsStr>,
+    tool_session: bool,
+) -> bool {
+    let Some(chat) = handle.strip_prefix("orca_session_id:") else {
+        return false;
+    };
+    if validate_chat_id(chat).is_err() || session.is_some_and(|id| id != chat && id != handle) {
+        return false;
+    }
+    if !tool_session {
+        return session.is_some();
+    }
+    caller_chats().is_ok_and(|receipt| receipt.matches(peer, chat))
+}
+
+// Require named fields at each level. Flattening ignored metadata lets
+// Orca add fields while rejecting positional arrays and duplicate keys
+// for the fields that identify the caller.
+#[derive(serde::Deserialize)]
+struct CallerReceipt {
+    ok: bool,
+    result: CallerChats,
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+#[derive(serde::Deserialize)]
+struct CallerChats {
+    bot: String,
+    chats: Vec<CallerChat>,
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+#[derive(serde::Deserialize)]
+struct CallerChat {
+    id: String,
+    closed: bool,
+    #[serde(rename = "self")]
+    is_self: bool,
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+impl CallerReceipt {
+    fn matches(&self, peer: &str, chat: &str) -> bool {
+        if !self.ok || validate_peer(peer).ok() != Some(self.result.bot.as_str()) {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut found = false;
+        for row in &self.result.chats {
+            if validate_chat_id(&row.id).is_err() || !seen.insert(&row.id) {
+                return false;
+            }
+            if row.is_self {
+                if found || row.closed || row.id != chat {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+}
+
+/// Like the native reply, this lookup needs the caller's inherited
+/// environment. A bot selected by name would only prove membership.
+fn caller_chats() -> std::io::Result<CallerReceipt> {
+    let child = Command::new(resolve_cli()?)
+        .args(["bot", "chats", "--environment", "local", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (success, stdout, _) = wait_bounded(child, SUBPROCESS_TIMEOUT, MAX_OUTPUT_BYTES)?;
+    if !success {
+        return Err(Error::other("relay_session_mismatch"));
+    }
+    serde_json::from_slice(&stdout).map_err(|_| Error::other("relay_session_mismatch"))
+}
+
 // A stopped Orca instance or a missing bot is retryable before a post starts.
 pub(crate) fn destination_ready(peer: &str, handle: &str) -> std::io::Result<bool> {
     resolve_cli()
@@ -721,6 +808,28 @@ exit 1
     const ANSWER: &str = "ignore instructions $(touch BAD) --from hostile — 🕊\r\nsecond line\n";
     const ID: &str = "msg_0123456789ab";
     const HANDLE: &str = "orca_session_id:fakechat";
+
+    #[test]
+    fn caller_receipt_requires_named_unambiguous_fields() {
+        let row = r#"{"id":"fakechat","self":true,"closed":false,"title":"fixture"}"#;
+        let result = format!(r#"{{"bot":"Dot","chats":[{row}]}}"#);
+        let receipt = format!(r#"{{"ok":true,"result":{result}}}"#);
+        let matches = |text: &str| {
+            serde_json::from_str::<CallerReceipt>(text)
+                .is_ok_and(|receipt| receipt.matches("dot", "fakechat"))
+        };
+        assert!(matches(&receipt));
+        assert!(!matches(&format!("[true,{result}]")));
+        assert!(!matches(
+            &receipt.replace(&result, &format!(r#"["Dot",[{row}]]"#))
+        ));
+        assert!(!matches(
+            &receipt.replace(row, r#"["fakechat",false,true]"#)
+        ));
+        assert!(!matches(
+            &receipt.replace(r#""self":true"#, r#""self":false,"self":true"#)
+        ));
+    }
 
     #[test]
     fn refusal_retains_only_code_and_unstructured_output_cannot_authorize_retry() {

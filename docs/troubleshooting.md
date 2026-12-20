@@ -159,6 +159,14 @@ Check the JSON counts from the sweep.
   sweep can hold it, and some requests share a lock. A skipped request is in
   no other count. Run the command again.
 
+If `relay-complete` reports `relay_session_mismatch`, it took no claim
+and posted nothing. Return to the original open bot chat. Hermes can use
+Orca's authenticated tool session even when the session ID is absent.
+Orca must identify that chat as the only `self` entry for the expected bot.
+An explicit session ID must also match. Keep Orca's environment intact
+and never copy credentials or set a sender. Ask the same bot to call
+`p-999k_ask` with the original question ID and follow its current result.
+
 Check `999k doctor` under `orca_relay.errors` for wake and reply errors,
 and its `warnings` for a `relay` entry whenever something needs review.
 Upgrade Orca if `agent send` lacks JSON support. The connector also

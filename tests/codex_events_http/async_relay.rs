@@ -133,7 +133,19 @@ impl Harness {
         McpSession::spawn(command)
     }
 
-    /// Runs the binary with the given arguments plus this harness home.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_999k"));
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("ORCA_CLI_COMMAND", &self.fake)
+            .env("HOME", self.home.path())
+            .args(args)
+            .arg("--home")
+            .arg(self.home.path());
+        command
+    }
+
     fn run_cli(
         &self,
         args: &[&str],
@@ -141,15 +153,7 @@ impl Harness {
         timeout_ms: Option<&str>,
         terminal: Option<&str>,
     ) -> Output {
-        let home = self.home.path().to_str().unwrap().to_owned();
-        let mut full: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        full.push("--home".into());
-        full.push(home);
-        let borrowed: Vec<&str> = full.iter().map(String::as_str).collect();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_999k"));
-        command.env_clear().env("PATH", "/usr/bin:/bin");
-        command.env("ORCA_CLI_COMMAND", &self.fake);
-        command.env("HOME", self.home.path());
+        let mut command = self.command(args);
         if let Some(session) = session {
             command.env("ORCA_AGENT_SESSION_ID", session);
         }
@@ -159,13 +163,7 @@ impl Harness {
         if let Some(terminal) = terminal {
             command.env("ORCA_TERMINAL_HANDLE", terminal);
         }
-        command
-            .args(&borrowed)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap()
+        command.output().unwrap()
     }
 
     fn drain(&self) -> Output {
@@ -462,6 +460,13 @@ def fail(value):
     sys.exit(1)
 
 log()
+if ARGS == ['bot', 'chats', '--environment', 'local', '--json']:
+    if 'ORCA_AGENT_SESSION_TOOL_TOKEN' not in os.environ:
+        sys.exit(1)
+    sys.stdout.write(open(os.path.join(HOME, 'orca-self.json')).read())
+    sys.exit(1 if knob('orca-self-failed') else 0)
+if 'ORCA_AGENT_SESSION_TOOL_TOKEN' in os.environ and ARGS[:2] != ['orchestration', 'reply']:
+    sys.exit(1)
 if ARGS[:1] == ['--version']:
     sys.stdout.write(open(os.path.join(HOME, 'orca-version.txt')).read())
     sys.exit(0)
@@ -496,6 +501,8 @@ if ARGS[:2] == ['orchestration', 'inbox']:
     rows = json.load(open(os.path.join(HOME, name)))['result']['messages'][:limit]
     emit({'ok': True, 'result': {'messages': rows}})
 if ARGS[:2] == ['orchestration', 'reply']:
+    if knob('orca-self.json') and 'ORCA_AGENT_SESSION_TOOL_TOKEN' not in os.environ:
+        sys.exit(1)
     if ARGS[2] == '--from':
         sys.stdin.buffer.read()
         fail({'ok': False, 'error': {'code': 'session_caller_chat_not_declarable',
@@ -670,6 +677,129 @@ fn ready_ask_hides_the_answer_and_completion_posts_it_natively() {
     assert_eq!(h.sent_questions(), 1);
     assert_eq!(h.calls().matches("CALL\tagent\tsend").count(), 1);
     assert_eq!(h.calls().matches("CALL\torchestration\treply").count(), 1);
+}
+
+#[test]
+fn tool_session_completes_once_from_the_saved_bot_chat() {
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.answer();
+    assert!(h.drain().status.success());
+    assert_eq!(ask(&mut bot)["state"], "ready");
+
+    let mut command = h.command(&["relay-complete", "--question-id", QUESTION_ID]);
+    command.env("ORCA_AGENT_SESSION_TOOL_TOKEN", "synthetic-tool-fixture");
+    let receipt = json!({"ok":true,"result":{"bot":"GrokBot","chats":[
+        {"id":"neighbor","closed":false,"self":false},
+        {"id":"fakechat","closed":false,"self":true}
+    ]}});
+    fs::write(h.home.path().join("orca-self.json"), receipt.to_string()).unwrap();
+    let posted = command.output().unwrap();
+    assert!(
+        posted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&posted.stderr)
+    );
+    assert_eq!(h.reply_bytes(), ANSWER.as_bytes());
+    assert!(!command.output().unwrap().status.success());
+    assert!(!command.output().unwrap().status.success());
+    let calls = h.calls();
+    assert_eq!(calls.matches("CALL\torchestration\treply").count(), 1);
+    assert!(!calls.contains("--from"));
+    assert!(!calls.contains("synthetic-tool-fixture"));
+    h.set_run_rows(&[ANSWER]);
+    assert_eq!(drain_until_delivered(&h, 3), 1);
+    assert_eq!(ask(&mut bot)["state"], "answered");
+}
+
+#[test]
+fn tool_session_rejects_conflicts_and_recovers_before_claim() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut h = Harness::new();
+    let mut bot = h.start_mcp();
+    bot.initialize();
+    assert_eq!(ask(&mut bot)["state"], "pending");
+    h.answer();
+    assert!(h.drain().status.success());
+    assert_eq!(ask(&mut bot)["state"], "ready");
+
+    let caller = h.home.path().join("orca-self.json");
+    let failed = h.home.path().join("orca-self-failed");
+    let row = json!({"id":"fakechat","closed":false,"self":true});
+    let valid = json!({"ok":true,"result":{"bot":"GrokBot","chats":[row]}});
+    fs::write(&caller, valid.to_string()).unwrap();
+    let command = || {
+        let mut cmd = h.command(&["relay-complete", "--question-id", QUESTION_ID]);
+        cmd.env("ORCA_AGENT_SESSION_TOOL_TOKEN", "synthetic-tool-fixture");
+        cmd
+    };
+    let denied = |cmd: &mut Command| {
+        let output = cmd.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "relay_session_mismatch"
+        );
+        assert_eq!(
+            h.journal()["requests"][QUESTION_ID]["phase"],
+            "wake_accepted"
+        );
+        assert!(!h.calls().contains("CALL\torchestration\treply"));
+    };
+    for id in [b"otherchat".as_slice(), b"", b" fakechat", b"\xff"] {
+        denied(command().env("ORCA_AGENT_SESSION_ID", std::ffi::OsStr::from_bytes(id)));
+    }
+    denied(command().env("ORCA_AGENT_SESSION_TOOL_TOKEN", ""));
+    denied(command().env_remove("ORCA_AGENT_SESSION_TOOL_TOKEN"));
+    assert!(!h.calls().contains("CALL\tbot\tchats\t--environment"));
+
+    // Even a matching explicit ID cannot excuse a failed lookup.
+    fs::write(&failed, b"").unwrap();
+    denied(command().env("ORCA_AGENT_SESSION_ID", HANDLE));
+    fs::remove_file(failed).unwrap();
+    fs::write(&caller, "private malformed output").unwrap();
+    denied(&mut command());
+    for receipt in [
+        json!({"ok":false,"result":valid["result"]}),
+        json!({"ok":true,"result":{"bot":"Dot","chats":[row]}}),
+        json!({"ok":true,"result":{"bot":"GrokBot","chats":[
+            {"id":"fakechat","closed":false,"self":false},
+            {"id":"neighbor","closed":false,"self":true}
+        ]}}),
+    ] {
+        fs::write(&caller, receipt.to_string()).unwrap();
+        denied(command().env("ORCA_AGENT_SESSION_ID", "fakechat"));
+    }
+    for chats in [
+        json!([]),
+        json!([{"id":"fakechat","closed":true,"self":true}]),
+        json!([{"id":"fakechat","closed":false}]),
+        json!([{"id":"fakechat","self":true}]),
+        json!([{"id":"fakechat","closed":false,"self":"true"}]),
+        json!([{"id":HANDLE,"closed":false,"self":true}]),
+        json!([row, {"id":"neighbor","closed":true,"self":true}]),
+        json!([row, {"id":"fakechat","closed":false,"self":false}]),
+        json!([row, {"id":"neighbor","closed":false,"self":true}]),
+    ] {
+        let receipt = json!({"ok":true,"result":{"bot":"GrokBot","chats":chats}});
+        fs::write(&caller, receipt.to_string()).unwrap();
+        denied(&mut command());
+    }
+    fs::write(&caller, valid.to_string()).unwrap();
+    assert!(
+        command()
+            .env("ORCA_AGENT_SESSION_ID", HANDLE)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(h.reply_bytes(), ANSWER.as_bytes());
+    assert_eq!(h.reply_posts(), 1);
 }
 
 #[test]
