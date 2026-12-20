@@ -40,8 +40,21 @@ impl<'a> Scope<'a> {
         crate::orca_onboard::ask_relay_enabled(self.sender, self.peer)
     }
 
+    /// A codex-cloud connector. It keeps send and wait for that mailbox's own
+    /// clients. It relays no new Orca question, but it can finish one it
+    /// relayed before.
+    fn reserved(&self) -> bool {
+        self.sender == crate::orca_onboard::LEGACY_SENDER
+    }
+
+    fn finishes_legacy_asks(&self) -> bool {
+        self.reserved() && crate::orca_onboard::ask_relay_peer(self.peer)
+    }
+
     pub(super) fn add_relay_instructions(self, result: &mut Value) {
-        let relay = if self.ask_enabled() {
+        let relay = if self.reserved() {
+            crate::orca_onboard::reserved_sender_instructions(self.peer)
+        } else if self.ask_enabled() {
             crate::orca_onboard::relay_instructions(self.peer)
         } else {
             crate::orca_onboard::legacy_relay_instructions(self.peer)
@@ -57,7 +70,9 @@ impl<'a> Scope<'a> {
         let mut next = json!({"direct_chat":{
             "tool":WAIT, "arguments":{"in_reply_to":original,"timeout_ms":10000}
         }});
-        if let Some(home) = self.home.to_str() {
+        if let Some(home) = self.home.to_str()
+            && !self.reserved()
+        {
             let executable = std::env::current_exe().unwrap_or_else(|_| "999k".into());
             let executable = executable.to_str().unwrap_or("999k");
             next["orca_question"] = json!({
@@ -90,6 +105,9 @@ impl<'a> Scope<'a> {
                             format!(
                                 "For an incoming Orca orchestration question, call {ASK} with its exact Orca message ID."
                             )
+                        } else if self.reserved() {
+                            "Do not use this tool to relay an Orca orchestration question."
+                                .to_owned()
                         } else {
                             "For an incoming Orca orchestration question, copy its exact Orca message ID into idempotency_key.".to_owned()
                         };
@@ -126,13 +144,18 @@ impl<'a> Scope<'a> {
                     _ => {}
                 }
             }
-            if self.ask_enabled() {
+            if self.ask_enabled() || self.finishes_legacy_asks() {
                 // The ask relay is served by this scoped connector, not the
                 // hub: the journal and the Orca CLI stay on this side.
+                let scope = if self.reserved() {
+                    "Finish only a question that this connector relayed before. New questions are refused. "
+                } else {
+                    ""
+                };
                 tools.push(json!({
                     "name": ASK,
                     "description": format!(
-                        "Relay one incoming Orca orchestration question to {}. Accepts only {{\"question_id\":\"<Orca message ID>\"}}. On pending, stop without replying or waiting. Call again on wake. Only on ready, run the completion command from the result once from this chat and stop. It posts the exact linked answer natively. Never handle answer text, declare a sender or retry a post. Keep IDs private.",
+                        "{scope}Relay one incoming Orca orchestration question to {}. Accepts only {{\"question_id\":\"<Orca message ID>\"}}. On pending, stop without replying or waiting. Call again on wake. Only on ready, run the completion command from the result once from this chat and stop. It posts the exact linked answer natively. Never handle answer text, declare a sender or retry a post. Keep IDs private.",
                         self.peer
                     ),
                     "inputSchema": {
@@ -168,7 +191,7 @@ impl<'a> Scope<'a> {
                     .as_str()
                     .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128) => {}
             // Not listed for the A2A mailbox or another sender's connector.
-            Some(ASK) if !self.ask_enabled() => {
+            Some(ASK) if !self.ask_enabled() && !self.finishes_legacy_asks() => {
                 return Ok(error(
                     id.clone(),
                     -32601,
@@ -190,8 +213,13 @@ impl<'a> Scope<'a> {
                     ));
                 }
                 let question_id = args["question_id"].as_str().unwrap_or_default();
-                return match crate::async_relay::ask(self.home, self.bearer, self.peer, question_id)
-                {
+                return match crate::async_relay::ask(
+                    self.home,
+                    self.sender,
+                    self.bearer,
+                    self.peer,
+                    question_id,
+                ) {
                     Ok(receipt) => Ok(json!({"jsonrpc":"2.0", "id":id, "result":{
                         "content":[{"type":"text", "text":receipt.to_string()}],
                         "isError":false
@@ -200,12 +228,17 @@ impl<'a> Scope<'a> {
                         // Diagnostics stay off the protocol stream. The fixed
                         // reasons never echo IDs or tool error text.
                         eprintln!("Local MCP ask failed: {err}");
-                        let message = if err.kind() == io::ErrorKind::AlreadyExists {
-                            "Ask key conflict; review the request key"
-                        } else {
-                            "Ask failed; retry the same question ID"
+                        let message = match err.to_string().as_str() {
+                            _ if err.kind() == io::ErrorKind::AlreadyExists => {
+                                "Ask key conflict; review the request key".to_owned()
+                            }
+                            "relay_rebind_required" => crate::orca_onboard::rebind_error(self.peer),
+                            "relay_legacy_send_unconfirmed" | "relay_legacy_request_exists" => {
+                                "codex-cloud may have sent this question already. It was not sent again. Stop and tell the owner to reconcile it.".to_owned()
+                            }
+                            _ => "Ask failed; retry the same question ID".to_owned(),
                         };
-                        Ok(error(id.clone(), -32000, message))
+                        Ok(error(id.clone(), -32000, &message))
                     }
                 };
             }
@@ -318,7 +351,7 @@ mod tests {
     fn relay_instructions_keep_the_hub_guidance_and_name_the_selected_peer() {
         let scope = Scope::new(
             Path::new("/tmp/fixture"),
-            "codex-cloud",
+            "orca-relay",
             "instinct",
             Path::new(BEARER),
         )
@@ -336,7 +369,7 @@ mod tests {
 
     #[test]
     fn unsupported_sender_and_peer_scopes_use_legacy_relay_instructions() {
-        for (sender, peer) in [("custom-sender", "dot"), ("codex-cloud", "a2a")] {
+        for (sender, peer) in [("custom-sender", "dot"), ("orca-relay", "a2a")] {
             let scope =
                 Scope::new(Path::new("/tmp/fixture"), sender, peer, Path::new(BEARER)).unwrap();
             let mut result = json!({});
@@ -353,7 +386,7 @@ mod tests {
     fn scoped_listing_and_recipient_discovery_hide_other_tools_and_peers() {
         let scope = Scope::new(
             Path::new("/tmp/fixture"),
-            "codex-cloud",
+            "orca-relay",
             "dot",
             Path::new(BEARER),
         )
@@ -424,7 +457,7 @@ mod tests {
     fn scoped_requests_reject_multiple_or_wrong_peers_and_unscoped_tools() {
         let scope = Scope::new(
             Path::new("/tmp/fixture"),
-            "codex-cloud",
+            "orca-relay",
             "dot",
             Path::new(BEARER),
         )
@@ -432,7 +465,7 @@ mod tests {
         assert!(
             Scope::new(
                 Path::new("/tmp/fixture"),
-                "codex-cloud",
+                "orca-relay",
                 "dot,muse",
                 Path::new(BEARER)
             )
@@ -441,8 +474,8 @@ mod tests {
         assert!(
             Scope::new(
                 Path::new("/tmp/fixture"),
-                "codex-cloud",
-                "codex-cloud",
+                "orca-relay",
+                "orca-relay",
                 Path::new(BEARER)
             )
             .is_err()
@@ -496,7 +529,7 @@ mod tests {
         // so the dispatch surfaces a fixed failure instead of a model wait.
         let missing = tempfile::tempdir().unwrap();
         let home = missing.path().join("absent-home");
-        let scope = Scope::new(&home, "codex-cloud", "grok-bot", Path::new(BEARER)).unwrap();
+        let scope = Scope::new(&home, "orca-relay", "grok-bot", Path::new(BEARER)).unwrap();
         let ask = request(ASK, json!({"question_id":"msg_0123456789ab"}));
         let failed = scope
             .exchange("tools/call", &ask, |_| {
@@ -519,7 +552,7 @@ mod tests {
         // The A2A mailbox keeps the send/wait relay without the ask tool.
         let a2a = Scope::new(
             Path::new("/tmp/fixture"),
-            "codex-cloud",
+            "orca-relay",
             crate::a2a_receiver::MAILBOX,
             Path::new(BEARER),
         )
@@ -569,7 +602,7 @@ mod tests {
     #[test]
     fn send_receipt_identifies_the_same_request_for_orca_and_direct_chat() {
         let home = Path::new("/tmp/fixture home");
-        let scope = Scope::new(home, "codex-cloud", "muse", Path::new(BEARER)).unwrap();
+        let scope = Scope::new(home, "orca-relay", "muse", Path::new(BEARER)).unwrap();
         let send = request(
             SEND,
             json!({"recipient":"muse","idempotency_key":"unrelated-key","body":"fixture"}),
@@ -640,16 +673,16 @@ mod tests {
     fn scoped_wait_reveals_only_the_matching_peer_and_original() {
         let scope = Scope::new(
             Path::new("/tmp/fixture"),
-            "codex-cloud",
+            "orca-relay",
             "dot",
             Path::new(BEARER),
         )
         .unwrap();
         let wait = request(WAIT, json!({"in_reply_to":"request-a","timeout_ms":0}));
         for (sender, recipient, original, visible) in [
-            ("dot", "codex-cloud", "request-a", true),
-            ("dot", "codex-cloud", "request-b", false),
-            ("muse", "codex-cloud", "request-a", false),
+            ("dot", "orca-relay", "request-a", true),
+            ("dot", "orca-relay", "request-b", false),
+            ("muse", "orca-relay", "request-a", false),
             ("dot", "another-sender", "request-a", false),
         ] {
             let waited = scope.exchange("tools/call", &wait, |_| {
@@ -662,5 +695,49 @@ mod tests {
             assert_eq!(tool_value(&waited).unwrap()["state"] == "pending", !visible);
             assert!(!waited.to_string().contains("--orca-question-id"));
         }
+    }
+
+    #[test]
+    fn a_codex_cloud_connector_keeps_send_and_drops_orca_relay_guidance() {
+        let missing = tempfile::tempdir().unwrap();
+        let home = missing.path().join("absent-home");
+        let scope = Scope::new(&home, "codex-cloud", "dot", Path::new(BEARER)).unwrap();
+        let mut result = json!({});
+        scope.add_relay_instructions(&mut result);
+        let text = result["instructions"].as_str().unwrap();
+        assert!(text.contains("does not relay new Orca"), "{text}");
+        assert!(!text.contains("Orca message ID"), "{text}");
+        let listed = scope
+            .exchange("tools/list", &json!({"id":7}), |_| {
+                Ok(json!({"result":{"tools":[
+                    {"name":SEND,"inputSchema":{"properties":{}}},
+                    {"name":WAIT,"inputSchema":{"properties":{}}}
+                ]}}))
+            })
+            .unwrap();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|tool| tool["name"].clone()).collect();
+        assert_eq!(names, [SEND, WAIT, ASK]);
+        let send = tools[0]["description"].as_str().unwrap();
+        assert!(send.contains("Do not use this tool to relay"), "{send}");
+        assert!(!send.contains("Orca message ID"), "{send}");
+        assert!(
+            tools[2]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Finish only a question that this connector relayed before")
+        );
+        let send = request(
+            SEND,
+            json!({"recipient":"dot","idempotency_key":"k","body":"fixture"}),
+        );
+        let sent = scope
+            .exchange("tools/call", &send, |_| {
+                Ok(response(json!({"message":{"id":"accepted-original"}})))
+            })
+            .unwrap();
+        let next = tool_value(&sent).unwrap()["next_wait"].clone();
+        assert_eq!(next["direct_chat"]["tool"], WAIT);
+        assert!(next.get("orca_question").is_none());
     }
 }

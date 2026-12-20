@@ -597,6 +597,8 @@ mod ask {
     const QUESTION: &str = "  안녕?\r\nline two 🕊\n\n";
     const ANSWER: &str = "synthetic answer 🕊\n";
     const PEER: &str = "grok-bot";
+    const TOKEN_FILE: &str = "999k-cloud-project-cli-token";
+    const POLICY_FILE: &str = "999k-cloud-project-cli-policy.json";
     const SEND: [&str; 4] = ["--request-key", "fixture-1", "--body-file", "question"];
 
     struct Hub {
@@ -610,13 +612,22 @@ mod ask {
             let home = tempfile::tempdir().unwrap();
             let dir = home.path();
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let db = dir.join("queue.db");
+            let db = dir.join(p_999k::old_names::QUEUE);
             let queue = Queue::open(&db).unwrap();
             std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
             replace_private(&dir.join("question"), QUESTION.as_bytes()).unwrap();
-            replace_private(&dir.join("999k-cloud-codex-header"), b"Bearer ask-fixture").unwrap();
+            // A new installation: only the CLI's own mailbox and credential.
+            replace_private(&dir.join(TOKEN_FILE), b"Bearer ask-fixture").unwrap();
+            let manifest = dir.join("profiles.json");
+            replace_private(
+                &manifest,
+                json!({"profiles":[{"adapter":"project-cli","route":"/project-cli/mcp","policy":POLICY_FILE}]})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
             let registered = json!({
-                "codex-cloud":{"mailbox":"codex-cloud","revoked":false},
+                "project-cli":{"mailbox":"project-cli","revoked":false},
                 "dot":{"mailbox":"dot","revoked":false},
                 PEER:{"mailbox":PEER,"revoked":false}
             });
@@ -637,7 +648,8 @@ mod ask {
                     .args(["serve-hub", "--queue"])
                     .arg(db)
                     .args([
-                        "--bundled-profiles",
+                        "--profiles-file",
+                        manifest.to_str().unwrap(),
                         "--stdio-socket",
                         "--port",
                         &port.to_string(),
@@ -662,13 +674,9 @@ mod ask {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
-            let policy = json!({"principals":[{"id":"codex-cloud","token_sha256":digest,
-                "operations":operations,"mailboxes":["codex-cloud"],"send_to":[],"revoked":false}]});
-            replace_private(
-                &dir.join(p_999k::mailbox_catalog::codex_http().policy_file),
-                policy.to_string().as_bytes(),
-            )
-            .unwrap();
+            let policy = json!({"principals":[{"id":"project-cli","token_sha256":digest,
+                "operations":operations,"mailboxes":["project-cli"],"send_to":[],"revoked":false}]});
+            replace_private(&dir.join(POLICY_FILE), policy.to_string().as_bytes()).unwrap();
         }
 
         fn command(&self, peer: &str, timeout: &str) -> Command {
@@ -713,7 +721,7 @@ mod ask {
                     &lease.receipt,
                     Envelope {
                         sender: PEER.into(),
-                        recipient: "codex-cloud".into(),
+                        recipient: "project-cli".into(),
                         body: ANSWER.into(),
                         correlation_id: Some(id.clone()),
                         in_reply_to: Some(id.clone()),
@@ -765,7 +773,8 @@ mod ask {
         let id = hub.answer();
         assert_eq!(
             check(child.wait_with_output().unwrap(), 0),
-            json!({"state":"answered","peer":PEER,"original_id":id,"body":ANSWER})
+            json!({"state":"answered","peer":PEER,"original_id":id,"body":ANSWER,
+                "sender":"project-cli","responder":PEER})
         );
     }
 
@@ -775,6 +784,8 @@ mod ask {
         let pending = check(hub.command(PEER, "1").args(SEND).output().unwrap(), 2);
         assert_eq!(pending["state"], "pending");
         assert_eq!(pending["peer"], PEER);
+        assert_eq!(pending["sender"], "project-cli");
+        assert!(pending.get("responder").is_none());
         assert_eq!(hub.ask(PEER, &SEND, 2), pending);
         replace_private(
             &hub.home.path().join("question"),
@@ -785,10 +796,13 @@ mod ask {
         let id = hub.answer();
         assert_eq!(pending["original_id"], id);
         let resume = ["--original-id", &id];
-        assert_eq!(hub.ask("dot", &resume, 2)["state"], "pending");
         assert_eq!(
-            hub.ask(PEER, &["--original-id", "different"], 2)["state"],
-            "pending"
+            hub.ask("dot", &resume, 1)["error"],
+            "original_peer_mismatch"
+        );
+        assert_eq!(
+            hub.ask(PEER, &["--original-id", "different"], 1)["error"],
+            "original_not_found"
         );
         assert_eq!(hub.ask(PEER, &resume, 0)["body"], ANSWER);
         assert!(
@@ -811,11 +825,7 @@ mod ask {
         Hub::policy(hub.home.path(), &["read", "wait"]);
         let resume = ["--original-id", &id];
         assert_eq!(hub.ask(PEER, &resume, 0)["body"], ANSWER);
-        replace_private(
-            &hub.home.path().join("999k-cloud-codex-header"),
-            b"wrong-ask-fixture",
-        )
-        .unwrap();
+        replace_private(&hub.home.path().join(TOKEN_FILE), b"wrong-ask-fixture").unwrap();
         assert_eq!(hub.ask(PEER, &resume, 1)["original_id"], id);
         assert!(hub.ask(PEER, &SEND, 1)["original_id"].is_null());
     }
@@ -847,6 +857,109 @@ mod ask {
         );
         replace_private(&path, "é".repeat(4096).as_bytes()).unwrap();
         assert_eq!(hub.ask(PEER, &SEND, 2)["state"], "pending");
+    }
+
+    impl Hub {
+        /// A row that the old `codex-cloud` sender left behind.
+        fn legacy_row(&mut self, key: &str, body: &str) -> String {
+            self.queue
+                .send(Envelope {
+                    sender: "codex-cloud".into(),
+                    recipient: PEER.into(),
+                    body: body.into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: Some(key.into()),
+                })
+                .unwrap()
+                .message
+                .id
+        }
+
+        fn rows(&self) -> i64 {
+            rusqlite::Connection::open(self.home.path().join(p_999k::old_names::QUEUE))
+                .unwrap()
+                .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn a_missing_project_cli_credential_never_borrows_codex_cloud() {
+        let hub = Hub::start();
+        std::fs::remove_file(hub.home.path().join(TOKEN_FILE)).unwrap();
+        replace_private(
+            &hub.home.path().join("999k-cloud-codex-header"),
+            b"Bearer ask-fixture",
+        )
+        .unwrap();
+        let refused = hub.ask(PEER, &SEND, 1);
+        assert_eq!(refused["error"], "sender_credential_unavailable");
+        assert!(refused.get("sender").is_none());
+        assert_eq!(hub.rows(), 0);
+    }
+
+    #[test]
+    fn a_codex_cloud_original_is_not_resumed_or_answered_as_project_cli() {
+        let mut hub = Hub::start();
+        let id = hub.legacy_row("fixture-1", QUESTION);
+        let lease = hub
+            .queue
+            .receive(PEER, Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        hub.queue
+            .reply_and_ack(
+                PEER,
+                &id,
+                &lease.receipt,
+                Envelope {
+                    sender: PEER.into(),
+                    recipient: "codex-cloud".into(),
+                    body: ANSWER.into(),
+                    correlation_id: Some(id.clone()),
+                    in_reply_to: Some(id.clone()),
+                    idempotency_key: None,
+                },
+            )
+            .unwrap();
+        let refused = hub.ask(PEER, &["--original-id", &id], 1);
+        assert_eq!(refused["error"], "original_sender_mismatch");
+        assert!(
+            refused["action"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was sent")
+        );
+        assert!(refused.get("sender").is_none());
+        assert!(refused.get("responder").is_none());
+        assert_eq!(hub.rows(), 2);
+    }
+
+    #[test]
+    fn a_codex_cloud_request_is_not_sent_again_under_project_cli() {
+        let mut hub = Hub::start();
+        hub.legacy_row("fixture-1", QUESTION);
+        for _ in 0..2 {
+            let refused = hub.ask(PEER, &SEND, 1);
+            assert_eq!(refused["error"], "legacy_request_needs_reconciliation");
+            assert!(refused["original_id"].is_null());
+            assert!(refused.get("sender").is_none());
+        }
+        assert_eq!(hub.rows(), 1);
+        // The same key with another body is a separate request.
+        replace_private(&hub.home.path().join("question"), b"another question").unwrap();
+        assert_eq!(hub.ask(PEER, &SEND, 2)["sender"], "project-cli");
+        assert_eq!(hub.rows(), 2);
+    }
+
+    #[test]
+    fn a_later_codex_cloud_row_does_not_block_a_project_cli_retry() {
+        let mut hub = Hub::start();
+        let first = hub.ask(PEER, &SEND, 2);
+        hub.legacy_row("fixture-1", QUESTION);
+        assert_eq!(hub.ask(PEER, &SEND, 2), first);
+        assert_eq!(hub.rows(), 2);
     }
 }
 

@@ -3,7 +3,8 @@
 //! The sweep wakes the original bot without carrying mailbox data. Only a
 //! native `relay-complete` run from the genuine bot chat can claim an
 //! answer, once, and it posts under that chat's own identity. Pending stays local.
-use crate::{cloud_setup, orca_mail, orca_onboard, stdio_mcp};
+use crate::orca_onboard::{LEGACY_SENDER, RELAY_SENDER};
+use crate::{ask, cloud_setup, orca_mail, orca_onboard, stdio_mcp};
 use p_999k::{
     MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file,
 };
@@ -21,7 +22,6 @@ use std::{
 };
 
 pub(crate) const JOURNAL: &str = "orca-ask-journal.json";
-pub(crate) const SENDER: &str = "codex-cloud";
 pub(crate) const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 const JOURNAL_RESERVED_BYTES: usize = 256;
 const MAX_ATTEMPTS: u8 = 3;
@@ -73,6 +73,10 @@ enum Phase {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    /// The mailbox that sends the original. An entry without it is older than
+    /// orca-relay and belongs to codex-cloud for its whole life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sender: Option<String>,
     peer: String,
     handle: String,
     original_id: Option<String>,
@@ -90,6 +94,29 @@ struct Entry {
     attempts: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+impl Entry {
+    fn sender(&self) -> io::Result<&'static str> {
+        match self.sender.as_deref() {
+            None => Ok(LEGACY_SENDER),
+            Some(RELAY_SENDER) => Ok(RELAY_SENDER),
+            Some(_) => Err(fail("relay_sender_unknown")),
+        }
+    }
+}
+
+/// The mailbox pair of one relayed question.
+#[derive(Clone, Copy)]
+struct Pair<'a> {
+    sender: &'a str,
+    peer: &'a str,
+}
+
+/// A linked reply. The responder is the sender that the hub set on its envelope.
+struct Answer {
+    body: String,
+    responder: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -287,7 +314,7 @@ fn ask_with(
     question_id: &str,
     fetch: impl FnOnce(&str, &str) -> io::Result<orca_mail::Question>,
     send: impl FnOnce(&str, &str) -> io::Result<String>,
-    poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+    poll: impl FnOnce(Pair<'_>, &str) -> io::Result<Option<Answer>>,
 ) -> io::Result<Value> {
     if !valid_question_id(question_id) {
         return Err(fail("invalid_question_id"));
@@ -307,15 +334,19 @@ fn ask_with(
     if let Some(entry) = journal.requests.get(question_id)
         && let Some(original) = entry.original_id.as_deref()
     {
+        let sender = entry.sender()?;
         let state = match entry.phase {
             Phase::WakeAccepted => {
-                poll(peer, original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+                let answer = poll(Pair { sender, peer }, original)?
+                    .ok_or_else(|| fail("linked_answer_unavailable"))?;
                 // The answer stays in the queue. A native command completes
                 // it from this chat, so the raw text never crosses a model
                 // or a shell, and the claim is not taken here.
                 return Ok(json!({
                     "state":"ready",
                     "original_id": entry.original_id,
+                    "sender": sender,
+                    "responder": answer.responder,
                     "complete": completion(home, question_id),
                 }));
             }
@@ -325,7 +356,13 @@ fn ask_with(
             }
             _ => "pending",
         };
-        return Ok(json!({"state":state,"original_id":entry.original_id}));
+        return Ok(json!({"state":state,"original_id":entry.original_id,"sender":sender}));
+    }
+    // Without a recorded original, only the recorded sender may try again.
+    if let Some(entry) = journal.requests.get(question_id)
+        && entry.sender()? != RELAY_SENDER
+    {
+        return Err(fail("relay_legacy_send_unconfirmed"));
     }
 
     let question = fetch(peer, question_id)?;
@@ -345,6 +382,7 @@ fn ask_with(
             journal.requests.insert(
                 question_id.to_owned(),
                 Entry {
+                    sender: Some(RELAY_SENDER.to_owned()),
                     peer: peer.to_owned(),
                     handle: question.handle.clone(),
                     original_id: None,
@@ -376,7 +414,7 @@ fn ask_with(
         Ok(())
     })?;
 
-    Ok(json!({"state":"pending","original_id":original}))
+    Ok(json!({"state":"pending","original_id":original,"sender":RELAY_SENDER}))
 }
 
 pub(crate) fn diagnostics(home: &Path) -> Value {
@@ -418,7 +456,7 @@ fn record_error(home: &Path, id: &str, entry: &Entry, error: &io::Error) -> io::
 
 fn sweep_with_ready(
     home: &Path,
-    poll: impl Fn(&str, &str) -> io::Result<Option<String>>,
+    poll: impl Fn(Pair<'_>, &str) -> io::Result<Option<Answer>>,
     wake: impl Fn(&str, &str) -> io::Result<()>,
     destination_ready: impl Fn(&str, &str) -> io::Result<bool>,
     delivered: impl Fn(&str, &str, Option<&str>, &str, &str) -> io::Result<orca_mail::Delivery>,
@@ -444,7 +482,20 @@ fn sweep_with_ready(
         let Some(entry) = load(&path)?.requests.remove(&id) else {
             continue;
         };
+        let Ok(sender) = entry.sender() else {
+            uncertain += 1;
+            continue;
+        };
+        let pair = Pair {
+            sender,
+            peer: &entry.peer,
+        };
         match entry.phase {
+            // An unconfirmed codex-cloud send is never retried.
+            Phase::Intent if sender != RELAY_SENDER => {
+                uncertain += 1;
+                continue;
+            }
             Phase::Intent => {
                 awaiting += 1;
                 continue;
@@ -465,7 +516,8 @@ fn sweep_with_ready(
                 let answer = entry
                     .original_id
                     .as_deref()
-                    .and_then(|original| poll(&entry.peer, original).ok().flatten());
+                    .and_then(|original| poll(pair, original).ok().flatten())
+                    .map(|answer| answer.body);
                 // An answer with the acceptance's exact text cannot be told
                 // apart from it in the run inbox.
                 if !entry.answer_only
@@ -534,7 +586,7 @@ fn sweep_with_ready(
             .original_id
             .as_deref()
             .ok_or_else(|| fail("relay original not found"))?;
-        if !matches!(poll(&entry.peer, original), Ok(Some(_))) {
+        if !matches!(poll(pair, original), Ok(Some(_))) {
             pending += 1;
             continue;
         }
@@ -616,12 +668,18 @@ fn send_scoped(
 ) -> io::Result<String> {
     let receipt = stdio_mcp::orca_call(
         home,
-        SENDER,
+        RELAY_SENDER,
         bearer_file,
         Some(peer),
         "p-999k_send",
         json!({"recipient": peer, "idempotency_key": key, "body": body}),
     )?;
+    if receipt["message"]["envelope"]["sender"]
+        .as_str()
+        .is_some_and(|sender| sender != RELAY_SENDER)
+    {
+        return Err(fail("invalid_queue_receipt"));
+    }
     receipt["message"]["id"]
         .as_str()
         .or(receipt["message_id"].as_str())
@@ -630,37 +688,46 @@ fn send_scoped(
         .ok_or_else(|| fail("invalid_queue_receipt"))
 }
 
-fn poll_scoped(home: &Path, peer: &str, original: &str) -> io::Result<Option<String>> {
-    let bearer = orca_onboard::resolve_bearer_file(home, SENDER)
+/// Read with the authority of the recorded sender.
+fn poll_scoped(home: &Path, pair: Pair<'_>, original: &str) -> io::Result<Option<Answer>> {
+    let bearer = orca_onboard::resolve_bearer_file(home, pair.sender)
         .map_err(|_| fail("sender_credential_unavailable"))?;
-    poll_with_bearer(home, &bearer, peer, original)
+    poll_with_bearer(home, &bearer, pair, original)
 }
 
 fn poll_with_bearer(
     home: &Path,
     bearer: &Path,
-    peer: &str,
+    pair: Pair<'_>,
     original: &str,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<Answer>> {
+    // The scoped wait returns only a reply that links this pair and original.
     let observed = stdio_mcp::orca_call(
         home,
-        SENDER,
+        pair.sender,
         bearer,
-        Some(peer),
+        Some(pair.peer),
         "p-999k_wait",
         json!({"in_reply_to": original, "timeout_ms": 0}),
     )?;
     if observed["message"].is_null() {
         return Ok(None);
     }
-    observed["message"]["envelope"]["body"]
-        .as_str()
-        .map(|body| Some(body.to_owned()))
-        .ok_or_else(|| fail("invalid_linked_reply"))
+    let envelope = &observed["message"]["envelope"];
+    match (envelope["body"].as_str(), envelope["sender"].as_str()) {
+        (Some(body), Some(responder)) => Ok(Some(Answer {
+            body: body.to_owned(),
+            responder: responder.to_owned(),
+        })),
+        _ => Err(fail("invalid_linked_reply")),
+    }
 }
 
+/// `connector` is the mailbox of the calling bot's connector and `bearer_file`
+/// its credential.
 pub(crate) fn ask(
     home: &Path,
+    connector: &str,
     bearer_file: &Path,
     peer: &str,
     question_id: &str,
@@ -669,13 +736,38 @@ pub(crate) fn ask(
     // Refuse work the late-answer flow cannot finish: fail closed before
     // the question is queued.
     orca_mail::cli_supported()?;
+    if connector != RELAY_SENDER {
+        // An old connector may only finish what codex-cloud already recorded.
+        let recorded = load(&journal_path(&home))?
+            .requests
+            .get(question_id)
+            .is_some_and(|entry| entry.sender.is_none());
+        if !recorded {
+            return Err(fail("relay_rebind_required"));
+        }
+    }
     ask_with(
         &home,
         peer,
         question_id,
-        orca_mail::question,
+        |peer, id| {
+            let question = orca_mail::question(peer, id)?;
+            // An older bot may have sent this question without a journal entry.
+            if ask::legacy_may_have_sent(&home, RELAY_SENDER, peer, id, &question.body)
+                .map_err(fail)?
+            {
+                return Err(fail("relay_legacy_request_exists"));
+            }
+            Ok(question)
+        },
         |key, body| send_scoped(&home, bearer_file, peer, key, body),
-        |peer, original| poll_with_bearer(&home, bearer_file, peer, original),
+        |pair, original| {
+            if pair.sender == connector {
+                poll_with_bearer(&home, bearer_file, pair, original)
+            } else {
+                poll_scoped(&home, pair, original)
+            }
+        },
     )
 }
 
@@ -683,7 +775,7 @@ pub(crate) fn sweep(home: &Path) -> io::Result<Value> {
     let home = cloud_setup::require_home(home)?;
     sweep_with_ready(
         &home,
-        |peer, original| poll_scoped(&home, peer, original),
+        |pair, original| poll_scoped(&home, pair, original),
         orca_mail::wake,
         orca_mail::destination_ready,
         orca_mail::delivered,
@@ -744,7 +836,7 @@ fn own_question(
     let Some(entry) = load(&journal_path(&home))?.requests.remove(question_id) else {
         return Err(fail("missing_journal_entry"));
     };
-    if !crate::orca_onboard::ask_relay_enabled(SENDER, &entry.peer) {
+    if !orca_onboard::ask_relay_peer(&entry.peer) {
         return Err(fail("relay_answer_out_of_scope"));
     }
     // Only the genuine bot chat may claim its own question.
@@ -765,9 +857,10 @@ fn accept_with(
         return Err(fail("relay_original_missing"));
     }
     // Compatibility for cached commands. No reply capability or journal write.
+    let sender = entry.sender()?;
     match entry.phase {
-        Phase::Queued => Ok(json!({"state":"pending"})),
-        Phase::ReceiptPosted => Ok(json!({"state":"accepted"})),
+        Phase::Queued => Ok(json!({"state":"pending","sender":sender})),
+        Phase::ReceiptPosted => Ok(json!({"state":"accepted","sender":sender})),
         Phase::ReceiptPosting | Phase::ReceiptUncertain => Err(fail("relay_acceptance_uncertain")),
         _ => Err(fail("relay_acceptance_not_pending")),
     }
@@ -778,7 +871,7 @@ fn complete_with(
     question_id: &str,
     agent_session: Option<&OsStr>,
     tool_session: bool,
-    poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+    poll: impl FnOnce(Pair<'_>, &str) -> io::Result<Option<Answer>>,
     reply: impl FnOnce(&str, &str) -> io::Result<()>,
 ) -> io::Result<Value> {
     let (home, _guard, entry) = own_question(home, question_id, agent_session, tool_session)?;
@@ -789,15 +882,19 @@ fn complete_with(
         .original_id
         .clone()
         .ok_or_else(|| fail("relay_original_missing"))?;
-    let peer = entry.peer.clone();
+    let sender = entry.sender()?;
+    let pair = Pair {
+        sender,
+        peer: &entry.peer,
+    };
     // Read-only: safe to repeat while nothing has been claimed.
-    let answer = poll(&peer, &original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+    let answer = poll(pair, &original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
     // One write-ahead claim under the lock, before the post attempt. A
     // crash from here on can never silently post a second answer.
     mutate_phase(&home, question_id, Phase::Claimed)?;
-    match reply(question_id, &answer) {
+    match reply(question_id, &answer.body) {
         // The sweep proves the delivered row before the journal answers.
-        Ok(()) => Ok(json!({"state":"posted"})),
+        Ok(()) => Ok(json!({"state":"posted","sender":sender,"responder":answer.responder})),
         Err(error) => {
             let code = orca_mail::safe_code(&error.to_string()).to_owned();
             eprintln!("999K Orca reply failed ({code}). Requires review before rearm.");
@@ -842,7 +939,7 @@ pub(crate) fn complete(home: Option<PathBuf>, question_id: &str) -> io::Result<V
         question_id,
         env::var_os("ORCA_AGENT_SESSION_ID").as_deref(),
         tool_session()?,
-        |peer, original| poll_scoped(&home, peer, original),
+        |pair, original| poll_scoped(&home, pair, original),
         orca_mail::reply,
     )
 }
@@ -879,12 +976,20 @@ mod tests {
         })
     }
 
-    fn no_poll(_: &str, _: &str) -> io::Result<Option<String>> {
+    fn answer(body: &str) -> io::Result<Option<Answer>> {
+        Ok(Some(Answer {
+            body: body.to_owned(),
+            responder: "grok-bot".to_owned(),
+        }))
+    }
+
+    fn no_poll(_: Pair<'_>, _: &str) -> io::Result<Option<Answer>> {
         panic!("unexpected poll")
     }
 
     fn entry(phase: Phase, original: &str) -> Entry {
         Entry {
+            sender: Some(RELAY_SENDER.to_owned()),
             peer: "grok-bot".to_owned(),
             handle: HANDLE.to_owned(),
             original_id: (phase != Phase::Intent).then(|| original.to_owned()),
@@ -1016,7 +1121,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             receipt,
-            json!({"state":"answered", "original_id":"original-1"})
+            json!({"state":"answered", "original_id":"original-1", "sender":"orca-relay"})
         );
         drop(guard);
     }
@@ -1102,6 +1207,7 @@ mod tests {
             journal.requests.insert(
                 format!("msg_answered_{index:03}"),
                 Entry {
+                    sender: None,
                     peer: "grok-bot".to_owned(),
                     handle: HANDLE.to_owned(),
                     original_id: Some(format!("original-{index}")),
@@ -1175,7 +1281,7 @@ mod tests {
                 barrier.wait();
                 sweep_with_ready(
                     &path,
-                    |_, _| Ok(Some("Concurrent answer".to_owned())),
+                    |_, _| answer("Concurrent answer"),
                     |_, _| {
                         replies.fetch_add(1, Ordering::SeqCst);
                         Ok(())
@@ -1224,7 +1330,7 @@ mod tests {
             for _ in 0..2 {
                 let result = sweep_with_ready(
                     &path,
-                    |_, _| Ok(Some("body".into())),
+                    |_, _| answer("body"),
                     |handle, id| {
                         assert_eq!((handle, id), (HANDLE, ID));
                         assert_eq!(phase_of(&path, id), Phase::Waking);
@@ -1256,7 +1362,7 @@ mod tests {
         let sweep = || {
             sweep_with_ready(
                 &path,
-                |_, _| Ok(Some("body".into())),
+                |_, _| answer("body"),
                 |_, _| panic!(),
                 |_, _| Ok(false),
                 |_, _, _, _, _| panic!(),
@@ -1277,7 +1383,7 @@ mod tests {
         let refused_wake = || {
             sweep_with_ready(
                 &path,
-                |_, _| Ok(Some("body".into())),
+                |_, _| answer("body"),
                 |_, _| Err(io::ErrorKind::ConnectionRefused.into()),
                 |_, _| Ok(true),
                 |_, _, _, _, _| panic!(),
@@ -1299,7 +1405,10 @@ mod tests {
         // A retried wake keeps a posted acceptance on record.
         seed(&path, ID, entry(Phase::ReceiptPosted, "original"));
         assert_eq!(refused_wake()["pending"], 1);
-        assert_eq!(accept("fakechat").unwrap(), json!({"state":"accepted"}));
+        assert_eq!(
+            accept("fakechat").unwrap(),
+            json!({"state":"accepted","sender":"orca-relay"})
+        );
         assert_eq!(
             accept("otherchat").unwrap_err().to_string(),
             "relay_session_mismatch"
@@ -1344,7 +1453,7 @@ mod tests {
             |_, _| panic!("a ready ask must not resend"),
             |_, original| {
                 assert_eq!(original, "original-1");
-                Ok(Some("the linked answer".to_owned()))
+                answer("the linked answer")
             },
         )
         .unwrap();
@@ -1379,7 +1488,7 @@ mod tests {
     fn complete(
         path: &Path,
         session: Option<&str>,
-        poll: impl FnOnce(&str, &str) -> io::Result<Option<String>>,
+        poll: impl FnOnce(Pair<'_>, &str) -> io::Result<Option<Answer>>,
         reply: impl FnOnce(&str, &str) -> io::Result<()>,
     ) -> io::Result<Value> {
         complete_with(path, ID, session.map(OsStr::new), false, poll, reply)
@@ -1394,7 +1503,7 @@ mod tests {
             Some("fakechat"),
             |_, original| {
                 assert_eq!(original, "original-1");
-                Ok(Some("the linked answer".to_owned()))
+                answer("the linked answer")
             },
             |id, body| {
                 // The write-ahead claim is durable before the post attempt.
@@ -1404,7 +1513,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(receipt, json!({"state":"posted"}));
+        assert_eq!(
+            receipt,
+            json!({"state":"posted","sender":"orca-relay","responder":"grok-bot"})
+        );
         assert_eq!(phase_of(&path, ID), Phase::Claimed);
 
         // A second invocation, even from the genuine chat, never posts again.
@@ -1439,7 +1551,7 @@ mod tests {
         complete(
             &path,
             Some(HANDLE),
-            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| answer("the linked answer"),
             |_, _| Ok(()),
         )
         .unwrap();
@@ -1536,7 +1648,7 @@ mod tests {
         let error = complete(
             &path,
             Some("fakechat"),
-            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| answer("the linked answer"),
             |_, _| Err(io::Error::other("orca_reply_refused")),
         )
         .unwrap_err();
@@ -1579,7 +1691,7 @@ mod tests {
                     ID,
                     Some(OsStr::new("fakechat")),
                     false,
-                    |_, _| Ok(Some("the linked answer".to_owned())),
+                    |_, _| answer("the linked answer"),
                     |_, _| {
                         posts.fetch_add(1, Ordering::SeqCst);
                         thread::sleep(Duration::from_millis(50));
@@ -1611,7 +1723,7 @@ mod tests {
         let sweep = |delivery: fn() -> orca_mail::Delivery| {
             sweep_with_ready(
                 &path,
-                |_, _| Ok(Some("the linked answer".to_owned())),
+                |_, _| answer("the linked answer"),
                 |_, id| {
                     wakes.borrow_mut().push(id.to_owned());
                     Ok(())
@@ -1629,7 +1741,7 @@ mod tests {
         complete(
             &path,
             Some("fakechat"),
-            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| answer("the linked answer"),
             |_, _| {
                 posts += 1;
                 // The completion still holds the question lock. Its claim is
@@ -1663,7 +1775,7 @@ mod tests {
         let seen_thread = seen.clone();
         let result = sweep_with_ready(
             &path,
-            |_, _| Ok(Some("the linked answer".to_owned())),
+            |_, _| answer("the linked answer"),
             |_, _| panic!("a claimed entry must not wake"),
             |_, _| panic!("a claimed entry needs no destination"),
             move |peer, handle, run, id, body| {
@@ -1686,5 +1798,125 @@ mod tests {
             Some("orca_duplicate_reply")
         );
         drop(guard);
+    }
+
+    fn legacy(phase: Phase) -> Entry {
+        Entry {
+            sender: None,
+            ..entry(phase, "original-old")
+        }
+    }
+
+    #[test]
+    fn a_new_entry_records_the_relay_sender_and_the_receipt_reports_it() {
+        let (_guard, path) = home();
+        let receipt = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            fetch_ok,
+            |_, _| Ok("original-1".to_owned()),
+            no_poll,
+        )
+        .unwrap();
+        assert_eq!(receipt["sender"], "orca-relay");
+        assert!(receipt.get("responder").is_none());
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(journal_path(&path)).unwrap()).unwrap();
+        assert_eq!(stored["requests"][ID]["sender"], "orca-relay");
+    }
+
+    #[test]
+    fn a_ready_receipt_takes_the_responder_from_the_reply() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::WakeAccepted, "original-1"));
+        let receipt = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            fetch_ok,
+            |_, _| panic!(),
+            |_, _| {
+                Ok(Some(Answer {
+                    body: "text".to_owned(),
+                    responder: "envelope-sender".to_owned(),
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt["responder"], "envelope-sender");
+        assert_eq!(receipt["sender"], "orca-relay");
+    }
+
+    #[test]
+    fn a_legacy_entry_finishes_as_codex_cloud_and_is_never_resent() {
+        let (_guard, path) = home();
+        seed(&path, ID, legacy(Phase::WakeAccepted));
+        let ready = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            |_, _| panic!("a recorded original must not refetch"),
+            |_, _| panic!("a recorded original must not resend"),
+            |pair, original| {
+                assert_eq!((pair.sender, original), (LEGACY_SENDER, "original-old"));
+                answer("old answer")
+            },
+        )
+        .unwrap();
+        assert_eq!(ready["sender"], "codex-cloud");
+        let posted = complete(
+            &path,
+            Some("fakechat"),
+            |pair, _| {
+                assert_eq!(pair.sender, LEGACY_SENDER);
+                answer("old answer")
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(posted["sender"], "codex-cloud");
+        let swept = sweep_with_ready(
+            &path,
+            |pair, _| {
+                assert_eq!(pair.sender, LEGACY_SENDER);
+                answer("old answer")
+            },
+            |_, _| panic!(),
+            |_, _| panic!(),
+            |_, _, _, _, _| Ok(orca_mail::Delivery::Confirmed),
+        )
+        .unwrap();
+        assert_eq!(swept["delivered"], 1);
+        // The record keeps its old authority. It never gains a new sender.
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(journal_path(&path)).unwrap()).unwrap();
+        assert!(stored["requests"][ID].get("sender").is_none());
+    }
+
+    #[test]
+    fn an_unconfirmed_legacy_intent_is_refused_and_never_sent() {
+        let (_guard, path) = home();
+        seed(&path, ID, legacy(Phase::Intent));
+        let error = ask_with(
+            &path,
+            "grok-bot",
+            ID,
+            |_, _| panic!("a legacy intent must not fetch"),
+            |_, _| panic!("a legacy intent must not send"),
+            no_poll,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay_legacy_send_unconfirmed");
+        let swept = sweep_with_ready(
+            &path,
+            |_, _| panic!(),
+            |_, _| panic!(),
+            |_, _| panic!(),
+            |_, _, _, _, _| panic!(),
+        )
+        .unwrap();
+        assert_eq!(swept, summary(0, 0, 1, 0, 0));
+        assert_eq!(phase_of(&path, ID), Phase::Intent);
     }
 }

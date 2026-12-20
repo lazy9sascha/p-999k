@@ -286,7 +286,7 @@ enum Command {
         /// Discover authorized Orca peers on the local hub.
         #[arg(long, conflicts_with_all = ["agent", "operational", "apply", "profiles_file", "email_recipient", "relay_command", "port", "reserve_address"])]
         orca: bool,
-        /// Authorized sender mailbox for Orca onboarding.
+        /// Authorized sender mailbox for Orca onboarding. Defaults to orca-relay.
         #[arg(long, requires = "orca")]
         orca_sender: Option<String>,
         /// Private bearer file for the Orca sender.
@@ -577,7 +577,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     None
                 };
-                let sender = orca_sender.as_deref().unwrap_or("codex-cloud");
+                let sender = orca_sender.as_deref().unwrap_or(orca_onboard::RELAY_SENDER);
                 let default_managed_sender = cfg!(target_os = "macos")
                     && orca_sender.is_none()
                     && orca_bearer_file.is_none();
