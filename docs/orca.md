@@ -398,8 +398,10 @@ The guard has limits.
 ## Ask a peer directly
 
 Have the project agent run `999k ask` from the project with the approved
-question unchanged. Check `999k ask --help` first. The published 0.3.19 and later CLI includes
-`ask`. Published 0.3.18 and earlier installs do not; use the [Orca relay](#ask-in-orca) for those older installs.
+question unchanged. Check `999k ask --help` first. Published CLI 0.3.19 and later includes
+`ask`; published 0.3.18 and earlier installs do not. [Upgrade](#upgrade-an-existing-installation) before
+asking. Finish requests already sent through the older relay with `999k relay-wait`
+(see [Check a pending Orca reply](troubleshooting.md#check-a-pending-orca-reply)).
 Use a hub with a private MCP socket and an authorized [`project-cli` sender](#local-sender-accounts).
 Choose one connected mailbox, such as `grok-bot`, `muse`, `dot`, `cue`, or `instinct`.
 
