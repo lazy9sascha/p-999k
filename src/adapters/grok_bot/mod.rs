@@ -33,7 +33,6 @@ pub(crate) use policy::validate_grok_setup_policy;
 // Grok-bot is a separate authenticated profile of the existing loopback transport.
 // This path never creates a queue, emits Events, starts a model, or uses dot ACLs.
 // FIXME(yagni): 8-worker cap for a single Grok client - per-key dedupe already blocks repeats
-const GROK_MAX_WORKERS: usize = 8;
 const GROK_PROCESSING_BUDGET: Duration = Duration::from_secs(15);
 
 pub(super) struct GrokState {
@@ -91,7 +90,7 @@ impl GrokState {
             .active
             .lock()
             .map_err(|_| (503, "request_state_unavailable"))?;
-        if active.contains_key(&key) || active.len() >= GROK_MAX_WORKERS {
+        if active.contains_key(&key) || active.len() >= super::MAX_HTTP_CONNECTION_WORKERS {
             return Err((409, "request_already_active"));
         }
         let cancelled = Arc::new(AtomicBool::new(false));

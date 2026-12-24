@@ -44,7 +44,7 @@ use transport::{
     Fault, Input, MAX_HEADERS, ProfileHandler, ProfileListener, ProfileStream, WireResponse,
     serve_profile_listeners,
 };
-const MAX_HTTP_CONNECTION_WORKERS: usize = 8;
+const MAX_HTTP_CONNECTION_WORKERS: usize = 16;
 const MAX_BODY: usize = 16384;
 // The managed hub ticks the Orca relay drain on its own thread.
 const RELAY_DRAIN_INTERVAL: Duration = Duration::from_secs(5);

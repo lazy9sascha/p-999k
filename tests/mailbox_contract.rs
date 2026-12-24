@@ -1083,3 +1083,40 @@ fn a_zero_check_works_during_a_blocking_wait() {
     })
     .finish();
 }
+
+/// A check with no wait never meets the wait that holds the route. Eight blocking waits
+/// also leave workers for other calls.
+#[test]
+fn a_zero_check_and_other_calls_work_during_blocking_waits() {
+    let hub = Hub::start();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            on_every_route(|profile, failures| {
+                failures.expect(
+                    &format!("{} / blocking wait", profile.id),
+                    "empty",
+                    &hub.call(profile, "wait", &json!({"timeout_ms":3000})),
+                );
+            })
+            .finish();
+        });
+        thread::sleep(Duration::from_millis(600));
+        let mut failures = Failures::default();
+        for profile in routes() {
+            for timeout in [json!(0), json!(0.0)] {
+                failures.expect(
+                    &format!("{} / zero check", profile.id),
+                    "empty",
+                    &hub.call(profile, "wait", &json!({"timeout_ms":timeout})),
+                );
+            }
+            let listed = hub.call(profile, "recipients", &json!({}));
+            if let Err(error) = listed.value {
+                failures
+                    .0
+                    .push(format!("{} / recipients: {error}", profile.id));
+            }
+        }
+        failures.finish();
+    });
+}
