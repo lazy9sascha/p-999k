@@ -3,7 +3,7 @@ use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
 use p_999k::old_names::{self, file};
 use p_999k::{
     DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
-    mailbox_generation, mcp_request, private_file, registration,
+    mailbox_catalog, mailbox_generation, mcp_request, open_mail, private_file, registration,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -11,13 +11,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const KNOWN_PEERS: &[&str] = &["dot", "muse", "grok-bot", "cue", "instinct"];
 const STALE_UNCLAIMED_SECS: i64 = 300;
+const STORAGE_CHECK_BUDGET: Duration = Duration::from_secs(5);
 const LATEST_RELEASE_URL: &str = "https://github.com/lazy9sascha/p-999k/releases/latest";
-const RELEASE_CHECK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+const RELEASE_CHECK_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -515,6 +516,83 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
     (by_peer, warnings)
 }
 
+/// Run the check behind `p-999k_wait` for each registered mailbox, read-only. It proves
+/// that the stored mail can be read. It does not prove that a peer can call the hub.
+fn storage_checks(home: &Path) -> (Value, Vec<PeerWarning>) {
+    let db = file(home, QUEUE);
+    let mut warnings = Vec::new();
+    let Ok(registry) = load_mailboxes(home) else {
+        return (json!({"state":"unavailable"}), warnings);
+    };
+    if Queue::check_readable(&db).is_err() {
+        return (json!({"state":"unavailable"}), warnings);
+    }
+    let active: Vec<String> = registry
+        .into_iter()
+        .flat_map(|registry| registry.0)
+        .filter(|(id, entry)| !entry.revoked && *id == entry.mailbox)
+        .map(|(id, _)| id)
+        .collect();
+    let mut by_mailbox = BTreeMap::new();
+    for profile in mailbox_catalog::http_profiles() {
+        if profile.adapter == mailbox_catalog::Adapter::Receiver
+            || !active.iter().any(|id| id == profile.id)
+        {
+            continue;
+        }
+        let mut warn = |state, hint| {
+            warnings.push(PeerWarning {
+                peer: profile.id.to_owned(),
+                state,
+                hint,
+            });
+        };
+        let checked = open_mail::inspect(
+            &db,
+            profile.id,
+            &active,
+            Duration::from_secs(STALE_UNCLAIMED_SECS as u64),
+            Instant::now() + STORAGE_CHECK_BUDGET,
+        );
+        let entry = match checked {
+            Ok(found) => {
+                if found.damaged > 0 {
+                    warn(
+                        PeerLiveness::Degraded,
+                        format!(
+                            "The storage check found {} open messages that cannot be read. A wait skips them. Ask the senders to send them again.",
+                            found.damaged
+                        ),
+                    );
+                }
+                if let Some(count @ 1..) = found.unconfirmed_answers {
+                    warn(
+                        PeerLiveness::Attention,
+                        format!(
+                            "{count} answers have waited more than 5 minutes for a confirmation. Ask this peer to empty its mailbox and to call p-999k_confirm_terminal for each answer."
+                        ),
+                    );
+                }
+                let mut entry = json!(found);
+                entry["state"] = json!("complete");
+                entry
+            }
+            Err(fault) => {
+                warn(
+                    PeerLiveness::Degraded,
+                    format!(
+                        "The storage check failed with {}. A wait of this peer can fail in the same way. Check the queue database and run doctor again.",
+                        fault.reason()
+                    ),
+                );
+                json!({"state":"failed","error":fault.reason()})
+            }
+        };
+        by_mailbox.insert(profile.id, entry);
+    }
+    (json!({"state":"checked","by_mailbox":by_mailbox}), warnings)
+}
+
 const RETIRED_LEGACY_FILES: &[&str] = &[
     "dot-secure-tunnel",
     "email-relay",
@@ -749,6 +827,10 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
+        let (checks, found) = storage_checks(&home);
+        result["peers"]["storage_checks"] = checks;
+        warnings.extend(found);
+        warnings.sort_by(|a, b| a.peer.cmp(&b.peer));
         if let Some(warning) = relay_warning(&result["orca_relay"]) {
             warnings.push(warning);
         }
@@ -1243,6 +1325,95 @@ mod tests {
         assert!(muse.oldest_unclaimed_age_s.unwrap() >= STALE_UNCLAIMED_SECS);
         assert_eq!(muse.state, PeerLiveness::Attention);
         assert!(warnings.iter().any(|w| w.peer == "muse"));
+    }
+
+    #[test]
+    fn storage_checks_count_damaged_mail_and_old_answers_without_message_data() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = |mailbox: &str| {
+            let (checks, warnings) = storage_checks(home);
+            let text = format!("{checks}{}", json!(warnings));
+            for private in ["orca", "synthetic", "fixture-id"] {
+                assert!(!text.contains(private), "message data in {text}");
+            }
+            (checks["by_mailbox"][mailbox].clone(), warnings)
+        };
+        // A pending request is normal work.
+        send_old(home, "muse");
+        assert_eq!(
+            state("muse"),
+            (
+                json!({"state":"complete","damaged":0,"unconfirmed_answers":0}),
+                vec![]
+            )
+        );
+
+        let db = rusqlite::Connection::open(home.join(QUEUE)).unwrap();
+        let insert = |id: &str, from: &str, to: &str, parent: Option<&str>, at: i64, body: &str| {
+            db.execute(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,in_reply_to,created_at_ms)
+                 VALUES(?1,'fixture-id',?2,?3,CAST(?4 AS BLOB),?5,?5,?6)",
+                rusqlite::params![id, from, to, body, parent, at],
+            )
+            .unwrap();
+        };
+        // Each new body is binary. The answers become text below.
+        insert("fixture-id-1", "muse", "orca", None, 1, "q");
+        insert("fixture-id-2", "orca", "muse", Some("fixture-id-1"), 1, "a");
+        insert(
+            "fixture-id-3",
+            "orca",
+            "muse",
+            Some("fixture-id-1"),
+            i64::MAX,
+            "a",
+        );
+        db.execute(
+            "UPDATE messages SET body='a' WHERE in_reply_to IS NOT NULL",
+            [],
+        )
+        .unwrap();
+        insert("fixture-id-4", "orca", "muse", None, 1, "damaged");
+        let (checked, warnings) = state("muse");
+        assert_eq!(
+            checked,
+            json!({"state":"complete","damaged":1,"unconfirmed_answers":1})
+        );
+        assert_eq!(
+            warnings.iter().map(|w| w.state).collect::<Vec<_>>(),
+            [PeerLiveness::Degraded, PeerLiveness::Attention]
+        );
+
+        db.execute_batch("CREATE TABLE muse_mailbox_replies(wrong TEXT)")
+            .unwrap();
+        let (checked, warnings) = state("muse");
+        assert_eq!(
+            checked,
+            json!({"state":"failed","error":"storage_unavailable"})
+        );
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn storage_checks_do_not_ask_the_shared_routes_to_confirm() {
+        let dir = peer_home("codex-cloud");
+        let home = dir.path();
+        rusqlite::Connection::open(home.join(QUEUE))
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+                 VALUES('q','q','codex-cloud','orca','q',1);
+                 INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,in_reply_to,created_at_ms)
+                 VALUES('a','q','orca','codex-cloud','a','q','q',1);",
+            )
+            .unwrap();
+        let (checks, warnings) = storage_checks(home);
+        assert_eq!(
+            checks["by_mailbox"],
+            json!({"codex-cloud":{"state":"complete","damaged":0}})
+        );
+        assert!(warnings.is_empty());
     }
 
     #[test]

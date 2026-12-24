@@ -86,10 +86,14 @@ fn is_row_fault(error: &rusqlite::Error) -> bool {
 }
 
 /// Counts only. It never holds an ID, a sender or a body.
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Inspection {
+    /// Open rows that no wait can return.
     pub damaged: usize,
-    pub unconfirmed_answers: usize,
+    /// Absent for the shared routes. Their clients read an answer by its original and do
+    /// not confirm it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_answers: Option<usize>,
 }
 
 /// Check now, then again until `until`. A found message wins over the end of the wait, but
@@ -336,8 +340,7 @@ impl Queue {
 }
 
 /// Run the same check on a read-only connection, over all open mail, for `999k doctor`.
-/// An answer counts as unconfirmed when it is older than `answer_age`, and only on a
-/// mailbox whose peer must confirm it.
+/// An answer counts as unconfirmed when it is older than `answer_age`.
 pub fn inspect(
     path: &Path,
     mailbox: &str,
@@ -346,22 +349,20 @@ pub fn inspect(
     deadline: Instant,
 ) -> Result<Inspection, Fault> {
     let oldest_new = now_ms()?.saturating_sub(answer_age.as_millis() as i64);
-    // The shared-route clients read their answer by its original and do not confirm it.
     let confirms = mailbox_catalog::http_by_id(mailbox)
         .is_some_and(|profile| reply_table(profile.adapter).is_some());
     within(&mut Queue::open_inspection_queue(path)?, deadline, |c| {
-        let mut report = Inspection::default();
+        let (mut damaged, mut unconfirmed) = (0, 0);
         for kind in [Kind::Request, Kind::Answer { to: None, after: 0 }] {
             visit(c, mailbox, senders, kind, |row| {
                 match row {
                     Stored::Readable(message) => {
-                        report.unconfirmed_answers += usize::from(
-                            confirms
-                                && message.envelope.in_reply_to.is_some()
+                        unconfirmed += usize::from(
+                            message.envelope.in_reply_to.is_some()
                                 && message.created_at_ms <= oldest_new,
                         );
                     }
-                    Stored::Unreadable | Stored::Damaged => report.damaged += 1,
+                    Stored::Unreadable | Stored::Damaged => damaged += 1,
                 }
                 true
             })?;
@@ -376,8 +377,10 @@ pub fn inspect(
             [mailbox],
             |row| row.get(0),
         )?;
-        report.damaged += hidden as usize;
-        Ok(report)
+        Ok(Inspection {
+            damaged: damaged + hidden as usize,
+            unconfirmed_answers: confirms.then_some(unconfirmed),
+        })
     })
 }
 
