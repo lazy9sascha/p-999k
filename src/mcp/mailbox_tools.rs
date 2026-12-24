@@ -89,7 +89,7 @@ pub fn registered_mailbox_tools(agent_name: &str, principal: &str) -> Value {
     ]))
 }
 
-fn deferred_reader(mailbox: &str) -> bool {
+pub(crate) fn deferred_reader(mailbox: &str) -> bool {
     mailbox_catalog::http_by_id(mailbox)
         .is_some_and(|profile| matches!(profile.adapter, Adapter::Muse | Adapter::Grok))
 }

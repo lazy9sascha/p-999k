@@ -4,11 +4,11 @@
 //! so an empty result always means that the check read the full queue. The caller holds
 //! the credential checks; this module changes no delivery state.
 use crate::{
-    COLUMNS, Error, Message, Queue, conversation, deferred_mailbox, dot_mailbox,
+    COLUMNS, Envelope, Error, Message, Queue, conversation, deferred_mailbox, dot_mailbox,
     mailbox_catalog::{self, Adapter},
     mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
     mailbox_tools::ordinary_request_limit,
-    now_ms, read_message,
+    now_ms, py_strip_empty, queue_read, read_message,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, named_params};
 use serde::Serialize;
@@ -160,11 +160,12 @@ pub(crate) fn first(
         },
         Select::AnswerTo { original, after } => {
             // Do not report "no answer yet" when a damaged value hides the result.
+            let adapter = adapter_of(mailbox);
             let readable = c
                 .query_row(
                     &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND sender=?2"),
                     [original, mailbox],
-                    |row| match read_message(row) {
+                    |row| match stored_message(row, adapter) {
                         Ok(_) => Ok(true),
                         Err(error) if is_row_fault(&error) => Ok(false),
                         Err(error) => Err(error),
@@ -220,6 +221,10 @@ fn reply_table(adapter: Adapter) -> Option<ReplyTable> {
     }
 }
 
+fn adapter_of(mailbox: &str) -> Adapter {
+    mailbox_catalog::http_by_id(mailbox).map_or(Adapter::SharedMailbox, |profile| profile.adapter)
+}
+
 /// Give each open row to `keep_going`, oldest first, until it returns false.
 fn visit(
     c: &Connection,
@@ -229,7 +234,7 @@ fn visit(
     mut keep_going: impl FnMut(Stored) -> bool,
 ) -> Result<(), Fault> {
     let profile = mailbox_catalog::http_by_id(mailbox);
-    let adapter = profile.map_or(Adapter::SharedMailbox, |profile| profile.adapter);
+    let adapter = adapter_of(mailbox);
     let mut unanswered = "";
     let stored_reply;
     if let Some(table) = reply_table(adapter).map(ReplyTable::name)
@@ -253,6 +258,13 @@ fn visit(
     } else {
         ""
     };
+    // Muse and GrokBot take an answer only when it is later in the queue than its original.
+    let in_order = if matches!(adapter, Adapter::Muse | Adapter::Grok) {
+        "AND (m.in_reply_to IS NULL OR EXISTS(
+             SELECT 1 FROM messages p WHERE p.id=m.in_reply_to AND p.seq<m.seq))"
+    } else {
+        ""
+    };
     let request_bytes = ordinary_request_limit(mailbox);
     // An empty body stands for one over the limit, so that no read loads it.
     let mut statement = c.prepare(&format!(
@@ -263,11 +275,12 @@ fn visit(
          FROM messages m
          WHERE m.recipient=:mailbox AND m.acknowledged_at_ms IS NULL
          AND m.dead_lettered_at_ms IS NULL AND m.attempts=0 AND m.receipt IS NULL
+         AND typeof(m.lease_until_ms) IN ('integer','null')
          AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=:now)
          AND m.sender IN (SELECT value FROM json_each(:senders))
          AND CASE WHEN :answers THEN m.in_reply_to IS NOT NULL AND m.seq>:after
              AND (:original IS NULL OR m.in_reply_to=:original) ELSE m.in_reply_to IS NULL END
-         AND {PLAIN_MESSAGE} {unanswered} {committed}
+         AND {PLAIN_MESSAGE} {unanswered} {committed} {in_order}
          ORDER BY m.seq"
     ))?;
     let (answers, original, after) = match kind {
@@ -286,9 +299,43 @@ fn visit(
     Ok(())
 }
 
+/// A value that the route does not use. A wrong stored type gives none.
+fn unused<T>(value: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_row_fault(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Decode the columns that `read` uses on this route. On Muse, GrokBot and Dot it does not
+/// use the creation time or the key, so a wrong value there does not hide the row. The
+/// flag tells that the key is wrong.
+fn stored_message(row: &Row<'_>, adapter: Adapter) -> rusqlite::Result<(Message, bool)> {
+    if matches!(adapter, Adapter::SharedMailbox | Adapter::Receiver) {
+        return Ok((read_message(row)?, false));
+    }
+    let key = unused(row.get::<_, Option<String>>(6))?;
+    let wrong_key = key.is_none();
+    let message = Message {
+        id: row.get(0)?,
+        envelope: Envelope {
+            sender: row.get(1)?,
+            recipient: row.get(2)?,
+            body: row.get(3)?,
+            correlation_id: row.get(4)?,
+            in_reply_to: row.get(5)?,
+            idempotency_key: key.flatten(),
+        },
+        created_at_ms: unused(row.get(7))?.unwrap_or_default(),
+        conversation_id: row.get(8)?,
+    };
+    Ok((message, wrong_key))
+}
+
 fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, Fault> {
-    let message = match read_message(row) {
-        Ok(message) => message,
+    let (message, wrong_key) = match stored_message(row, adapter) {
+        Ok(stored) => stored,
         Err(error) if is_row_fault(&error) => return Ok(Stored::Damaged),
         Err(error) => return Err(error.into()),
     };
@@ -297,16 +344,30 @@ fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, F
         Adapter::Dot => {
             dot_mailbox::readable(&message)
                 && match conversation::load(c, &message.id) {
-                    Ok(context) => {
-                        context.is_none_or(|context| context.validate(&message.envelope).is_ok())
-                    }
+                    Ok(None) => true,
+                    // `read` checks a conversation copy against its key.
+                    Ok(Some(_)) if wrong_key => return Ok(Stored::Damaged),
+                    Ok(Some(context)) => context.validate(&message.envelope).is_ok(),
                     Err(Error::Database(error)) if !is_row_fault(&error) => {
                         return Err(error.into());
                     }
                     Err(_) => false,
                 }
         }
-        Adapter::SharedMailbox | Adapter::Receiver => shared_readable(&message),
+        Adapter::SharedMailbox | Adapter::Receiver => {
+            shared_readable(&message)
+                && match &message.envelope.in_reply_to {
+                    // `read` accepts an answer only with a readable original.
+                    Some(original) => {
+                        match queue_read::ordinary(c, original, &message.envelope.sender) {
+                            Ok(original) => original.is_some(),
+                            Err(error) if is_row_fault(&error) => return Ok(Stored::Damaged),
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    None => true,
+                }
+        }
     };
     Ok(if readable {
         Stored::Readable(message)
@@ -318,7 +379,7 @@ fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, F
 /// The bounds of [`Queue::observe_ordinary`], which serves `read` on the shared routes.
 fn shared_readable(message: &Message) -> bool {
     let e = &message.envelope;
-    !message.id.trim().is_empty()
+    !py_strip_empty(&message.id)
         && !e.body.is_empty()
         && [Some(&message.id), Some(&e.sender), Some(&e.recipient)]
             .into_iter()

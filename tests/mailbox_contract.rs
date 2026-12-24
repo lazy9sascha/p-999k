@@ -138,11 +138,6 @@ const CASES: &[Case] = &[
         row: |id, p| Row::new(id, "peer", p.id).set("sender", vec![0xff_u8, 0]),
     },
     Case {
-        name: "text timestamps",
-        counts: ONE,
-        row: |id, p| Row::new(id, "peer", p.id).set("created_at_ms", "damaged".to_owned()),
-    },
-    Case {
         name: "oversize bodies",
         counts: ONE,
         row: |id, p| Row::new(id, "peer", p.id).set("body", "x".repeat(70_000)),
@@ -642,4 +637,393 @@ fn no_mailbox_is_its_own_recipient() {
         }
     })
     .finish();
+}
+
+/// One stored value that is wrong, as the SQL that writes it. `open` is false when the
+/// value itself says that the row is handled or dead.
+struct Damage {
+    column: &'static str,
+    value: &'static str,
+    open: bool,
+}
+
+const fn damage(column: &'static str, value: &'static str) -> Damage {
+    Damage {
+        column,
+        value,
+        open: true,
+    }
+}
+
+const fn closed(column: &'static str, value: &'static str) -> Damage {
+    Damage {
+        column,
+        value,
+        open: false,
+    }
+}
+
+/// Each column that a wait or a read uses, with wrong types and values over a limit.
+const DAMAGES: &[Damage] = &[
+    damage("body", "X'ff00'"),
+    damage("body", "CAST(X'ff' AS TEXT)"),
+    damage("body", "''"),
+    damage("body", "printf('%.*c',9000,'x')"),
+    damage("sender", "X'ff00'"),
+    damage("correlation_id", "X'ff00'"),
+    damage("correlation_id", "printf('%.*c',130,'c')"),
+    damage("in_reply_to", "X'ff00'"),
+    damage("idempotency_key", "X'ff00'"),
+    damage("idempotency_key", "CAST(X'ff' AS TEXT)"),
+    damage("idempotency_key", "printf('%.*c',130,'k')"),
+    damage("created_at_ms", "'damaged'"),
+    damage("created_at_ms", "X'ff00'"),
+    damage("conversation_id", "X'ff00'"),
+    damage("receipt", "X'ff00'"),
+    damage("lease_until_ms", "0.5"),
+    damage("lease_until_ms", "'damaged'"),
+    damage("lease_until_ms", "X'ff00'"),
+    damage("attempts", "0.5"),
+    damage("attempts", "'damaged'"),
+    damage("attempts", "X'ff00'"),
+    closed("acknowledged_at_ms", "'damaged'"),
+    closed("dead_lettered_at_ms", "'damaged'"),
+];
+
+impl Hub {
+    fn damage(&self, id: &str, column: &str, value: &str) {
+        let db = Connection::open(&self.db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let changed = db
+            .execute(
+                &format!("UPDATE messages SET {column}={value} WHERE id=?1"),
+                [id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "{column}={value}: {id}");
+    }
+}
+
+/// `read` accepted the message, and on the private routes it is not replied or claimed.
+fn read_as_open(reply: &Reply) -> bool {
+    reply.value.as_ref().is_ok_and(|value| {
+        value
+            .get("state")
+            .is_none_or(|state| state == "pending" || state == "reply_received")
+    })
+}
+
+#[test]
+fn wait_and_read_agree_on_each_damaged_request() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for Damage {
+        column,
+        value,
+        open,
+    } in DAMAGES
+    {
+        hub.insert(routes().map(good).collect());
+        for profile in routes() {
+            hub.damage(&format!("good-{}", profile.id), column, value);
+        }
+        let broken = on_every_route(|profile, failures| {
+            let id = format!("good-{}", profile.id);
+            let cell = format!("{} / {column}={value}", profile.id);
+            let found = hub
+                .call(profile, "wait", &json!({"timeout_ms":0}))
+                .outcome();
+            let read = hub.call(profile, "read", &json!({"message_id":id}));
+            if found != "empty" && found != id {
+                failures.0.push(format!("{cell}: wait {found}"));
+            }
+            if found == id {
+                if !read_as_open(&read) {
+                    failures
+                        .0
+                        .push(format!("{cell}: wait gives it, read {:?}", read.value));
+                }
+                let replied = hub.call(profile, "reply", &json!({"message_id":id,"body":"done"}));
+                if let Err(error) = replied.value {
+                    failures
+                        .0
+                        .push(format!("{cell}: wait gives it, reply {error}"));
+                }
+            } else if *open && read_as_open(&read) {
+                failures
+                    .0
+                    .push(format!("{cell}: read accepts it, wait {found}"));
+            }
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+#[test]
+fn wait_and_read_agree_on_each_damaged_answer() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for Damage { column, value, .. } in DAMAGES {
+        // A damaged link makes the row no longer this answer.
+        hub.insert(
+            routes()
+                .flat_map(|p| question_and_answer(p, "one"))
+                .collect(),
+        );
+        for profile in routes() {
+            hub.damage(&format!("one-answer-{}", profile.id), column, value);
+        }
+        let broken = on_every_route(|profile, failures| {
+            let id = format!("one-answer-{}", profile.id);
+            let cell = format!("{} / answer {column}={value}", profile.id);
+            let filtered =
+                json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+            let mut waits = vec![hub.call(profile, "wait", &filtered)];
+            if plain_wait_returns_answers(profile) {
+                waits.push(hub.call(profile, "wait", &json!({"timeout_ms":0})));
+            }
+            if waits.iter().any(|wait| wait.outcome() == id) {
+                let read = hub.call(profile, "read", &json!({"message_id":id}));
+                if let Err(error) = read.value {
+                    failures
+                        .0
+                        .push(format!("{cell}: wait gives it, read {error}"));
+                }
+                let confirmed = hub.call(profile, "confirm_terminal", &json!({"message_id":id}));
+                if let Err(error) = confirmed.value {
+                    failures
+                        .0
+                        .push(format!("{cell}: wait gives it, confirm {error}"));
+                }
+            }
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// No tool accepts an ID over 128 bytes, so a wait must not give one.
+#[test]
+fn a_wait_gives_no_id_that_the_tools_refuse() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .map(|p| Row::new(format!("{:x<129}", p.id), "peer", p.id))
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        failures.expect(
+            &format!("{} / 129 bytes", profile.id),
+            "empty",
+            &hub.call(profile, "wait", &json!({"timeout_ms":0})),
+        );
+    })
+    .finish();
+}
+
+/// The damaged fields that neither `read` nor `reply` uses on Muse, GrokBot and Dot.
+#[test]
+fn an_unused_field_does_not_hide_a_row() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (column, value) in [
+        ("created_at_ms", "'damaged'"),
+        ("idempotency_key", "X'ff00'"),
+    ] {
+        hub.insert(
+            routes()
+                .flat_map(|p| question_and_answer(p, "one").into_iter().chain([good(p)]))
+                .collect(),
+        );
+        for profile in routes() {
+            hub.damage(&format!("good-{}", profile.id), column, value);
+            hub.damage(&format!("one-question-{}", profile.id), column, value);
+        }
+        let broken = on_every_route(|profile, failures| {
+            // A shared route returns the whole message, so its `read` uses both fields.
+            if !plain_wait_returns_answers(profile) {
+                failures.expect(
+                    &format!("{} / {column}={value}", profile.id),
+                    "empty",
+                    &hub.call(profile, "wait", &json!({"timeout_ms":0})),
+                );
+                return;
+            }
+            let cell = |step: &str| format!("{} / {column}={value} / {step}", profile.id);
+            let filtered =
+                json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+            failures.expect(
+                &cell("request"),
+                &format!("good-{}", profile.id),
+                &hub.call(profile, "wait", &json!({"timeout_ms":0})),
+            );
+            failures.expect(
+                &cell("answer to a damaged original"),
+                &format!("one-answer-{}", profile.id),
+                &hub.call(profile, "wait", &filtered),
+            );
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// `read` uses the recipient to limit the original. A shared route reads it in full.
+#[test]
+fn a_filtered_wait_limits_the_original_as_read_does() {
+    let hub = Hub::start();
+    let cases = [
+        // Name, SQL for one column of the original, and what a shared route gives.
+        ("large", "body", "printf('%.*c',9000,'x')", "answer"),
+        ("too large", "body", "printf('%.*c',17000,'x')", "empty"),
+        ("empty body", "body", "''", "empty"),
+        (
+            "long key",
+            "idempotency_key",
+            "printf('%.*c',130,'k')",
+            "empty",
+        ),
+        ("binary body", "body", "X'ff00'", "storage"),
+    ];
+    let mut failures = Failures::default();
+    for (name, column, value, wanted) in cases {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    let [question, answer] = question_and_answer(p, "one");
+                    // The limit of the original is the limit of its recipient.
+                    let peer = "muse";
+                    let question = question.set("recipient", peer.to_owned());
+                    let answer = answer.set("sender", peer.to_owned());
+                    [question, answer]
+                })
+                .collect(),
+        );
+        for profile in routes() {
+            hub.damage(&format!("one-question-{}", profile.id), column, value);
+        }
+        let broken = on_every_route(|profile, failures| {
+            if profile.id == "muse" {
+                return;
+            }
+            let id = format!("one-answer-{}", profile.id);
+            let cell = format!("{} / {name} original", profile.id);
+            let filtered =
+                json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+            let found = hub.call(profile, "wait", &filtered).outcome();
+            let read = hub.call(profile, "read", &json!({"message_id":id}));
+            if found == id && read.value.is_err() {
+                failures
+                    .0
+                    .push(format!("{cell}: wait gives it, read {:?}", read.value));
+            }
+            if profile.adapter == Adapter::SharedMailbox {
+                let good = match wanted {
+                    "answer" => found == id,
+                    "storage" => found.contains("storage_unavailable"),
+                    _ => found == "empty",
+                };
+                if !good {
+                    failures
+                        .0
+                        .push(format!("{cell}: wanted {wanted}, got {found}"));
+                }
+            } else if wanted == "storage" && !found.contains("storage_unavailable") {
+                failures
+                    .0
+                    .push(format!("{cell}: wanted {wanted}, got {found}"));
+            }
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+#[test]
+fn an_answer_comes_after_its_original_on_muse_and_grok_bot() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                let [question, answer] = question_and_answer(p, "one");
+                [answer, question]
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        if !matches!(profile.adapter, Adapter::Muse | Adapter::Grok) {
+            return;
+        }
+        let filtered = json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+        for arguments in [filtered, json!({"timeout_ms":0})] {
+            failures.expect(
+                &format!("{} / {arguments}", profile.id),
+                "empty",
+                &hub.call(profile, "wait", &arguments),
+            );
+        }
+    })
+    .finish();
+}
+
+/// Only the committed answer of the private sender accounts completes a question.
+#[test]
+fn a_private_route_gives_no_answer_without_an_ack() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                let [mut question, answer] = question_and_answer(p, "one");
+                question.0.retain(|(name, _)| *name != "acknowledged_at_ms");
+                [question, answer]
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        if !profile.private_only {
+            return;
+        }
+        let filtered = json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+        failures.expect(
+            &format!("{} / no ACK", profile.id),
+            "empty",
+            &hub.call(profile, "wait", &filtered),
+        );
+    })
+    .finish();
+}
+
+#[test]
+fn the_dot_cursor_skips_the_answers_up_to_it() {
+    let hub = Hub::start();
+    let dot = routes().find(|p| p.adapter == Adapter::Dot).unwrap();
+    hub.insert(
+        ["first", "second"]
+            .into_iter()
+            .flat_map(|name| question_and_answer(dot, name))
+            .collect(),
+    );
+    let mut failures = Failures::default();
+    for (cursor, wanted) in [
+        (None, "first-answer-dot"),
+        (Some("first-answer-dot"), "second-answer-dot"),
+        (Some("second-answer-dot"), "empty"),
+        (None, "first-answer-dot"),
+    ] {
+        let mut arguments = json!({"timeout_ms":0});
+        if let Some(cursor) = cursor {
+            arguments["cursor"] = json!(cursor);
+        }
+        failures.expect(
+            &format!("dot / cursor {cursor:?}"),
+            wanted,
+            &hub.call(dot, "wait", &arguments),
+        );
+    }
+    failures.finish();
 }

@@ -80,12 +80,14 @@ fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<(
 /// The rule that `read` applies to a stored message.
 pub(crate) fn readable(message: &crate::Message) -> bool {
     let e = &message.envelope;
-    validate(
-        [&message.id, &e.sender],
-        [&e.correlation_id, &e.in_reply_to],
-        &e.body,
-    )
-    .is_ok()
+    // The tools refuse a longer ID, so the message could never be completed.
+    identifier(&message.id, 128).is_ok()
+        && validate(
+            [&message.id, &e.sender],
+            [&e.correlation_id, &e.in_reply_to],
+            &e.body,
+        )
+        .is_ok()
 }
 struct Message {
     seq: i64,
@@ -200,7 +202,7 @@ impl Mailbox {
     }
     fn message(c: &Connection, id: &str, policy: &DotPolicy) -> Result<Message> {
         identifier(id, 128)?;
-        let row=c.query_row(&format!("SELECT {COLUMNS} FROM messages m WHERE m.id=? AND m.recipient='dot' AND m.dead_lettered_at_ms IS NULL AND {PLAIN}"),[id],Message::row).optional().map_err(storage)?;
+        let row=c.query_row(&format!("SELECT {COLUMNS} FROM messages m WHERE m.id=? AND m.recipient='dot' AND m.dead_lettered_at_ms IS NULL AND typeof(m.receipt) IN ('text','null') AND {PLAIN}"),[id],Message::row).optional().map_err(storage)?;
         let message = row
             .filter(|m| policy.allowed_senders().contains(&m.sender))
             .ok_or_else(|| Fault::new(-32004, "message_not_available"))?;

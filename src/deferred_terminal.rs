@@ -1,5 +1,5 @@
 //! Shared deferred terminal confirmation. Callback delivery/read alone never calls this.
-use crate::{Error, Queue, Result, now_ms};
+use crate::{Error, Queue, Result, mailbox_tools::deferred_reader, now_ms};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 type TerminalState = (Option<String>, i64, Option<i64>, Option<i64>);
@@ -32,17 +32,23 @@ impl Queue {
         id: &str,
         mut authorize: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
-        let observed = self.observe_ordinary(id, recipient)?;
-        authorize(&observed.envelope.sender)?;
+        // Muse and GrokBot hosts call their own `read` first. It does not use each column,
+        // so the shared reader must not refuse an answer that their wait returns.
+        if !deferred_reader(recipient) {
+            self.observe_ordinary(id, recipient)?;
+        }
+        let sender_of = "SELECT sender FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL";
+        let sender: String = self
+            .connection
+            .query_row(sender_of, params![id, recipient], |r| r.get(0))
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        authorize(&sender)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sender: String = tx
-            .query_row(
-                "SELECT sender FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL",
-                params![id, recipient],
-                |r| r.get(0),
-            )
+            .query_row(sender_of, params![id, recipient], |r| r.get(0))
             .optional()?
             .ok_or(Error::NotFound)?;
         authorize(&sender)?;

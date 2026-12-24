@@ -4,9 +4,9 @@ use crate::conversation::{
 };
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
-    MAX_ORDINARY_REQUEST_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
-    nonempty, now_ms, private_file, read_message, runtime_admission, validate_queue_journal,
-    validate_schema,
+    Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
+    mailbox_tools::ordinary_request_limit, nonempty, now_ms, private_file, read_message,
+    runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -61,6 +61,28 @@ fn read_dead_letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeadLetterEntry
 
 const PAGE_SIZE: usize = 20;
 
+/// The message that an exact read of `recipient` accepts. A request has the size limit of
+/// its recipient. A row with a damaged delivery state is not available, because no wait
+/// returns it.
+pub(crate) fn ordinary(
+    connection: &Connection,
+    id: &str,
+    recipient: &str,
+) -> rusqlite::Result<Option<Message>> {
+    let request_bytes = ordinary_request_limit(recipient);
+    connection.query_row(
+        &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
+         AND length(CAST(body AS BLOB)) BETWEEN 1 AND CASE WHEN in_reply_to IS NULL THEN {request_bytes} ELSE 16384 END
+         AND length(CAST(id AS BLOB))<=128 AND length(CAST(sender AS BLOB))<=128 AND length(CAST(recipient AS BLOB))<=128
+         AND (correlation_id IS NULL OR length(CAST(correlation_id AS BLOB))<=128)
+         AND (in_reply_to IS NULL OR length(CAST(in_reply_to AS BLOB))<=128)
+         AND (idempotency_key IS NULL OR length(CAST(idempotency_key AS BLOB))<=128)
+         AND typeof(attempts)='integer' AND typeof(receipt) IN ('text','null')
+         AND typeof(lease_until_ms) IN ('integer','null')"),
+        params![id, recipient], read_message,
+    ).optional()
+}
+
 impl Queue {
     pub fn check_pending_limit(
         &self,
@@ -86,15 +108,7 @@ impl Queue {
     pub fn observe_ordinary(&self, id: &str, recipient: &str) -> Result<Message> {
         nonempty(id)?;
         nonempty(recipient)?;
-        self.connection.query_row(
-            &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-             AND length(CAST(body AS BLOB)) BETWEEN 1 AND CASE WHEN in_reply_to IS NULL THEN {MAX_ORDINARY_REQUEST_BYTES} ELSE 16384 END
-             AND length(CAST(id AS BLOB))<=128 AND length(CAST(sender AS BLOB))<=128 AND length(CAST(recipient AS BLOB))<=128
-             AND (correlation_id IS NULL OR length(CAST(correlation_id AS BLOB))<=128)
-             AND (in_reply_to IS NULL OR length(CAST(in_reply_to AS BLOB))<=128)
-             AND (idempotency_key IS NULL OR length(CAST(idempotency_key AS BLOB))<=128)"),
-            params![id, recipient], read_message,
-        ).optional()?.ok_or(Error::NotFound)
+        ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)
     }
     pub fn acknowledged_reply_id(&self, id: &str, recipient: &str) -> Result<Option<String>> {
         Ok(self
