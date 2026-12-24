@@ -376,13 +376,23 @@ impl Queue {
     /// Open the current queue only. Never create a database or migrate its schema.
     // Q-001: open existing queue. No creation, no migration.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_waiting(path.as_ref(), Duration::from_secs(5))
+    }
+    /// [`Queue::open_existing`] for one mailbox check: lock waits end at `deadline`.
+    pub fn open_existing_until(
+        path: impl AsRef<Path>,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        let budget = open_mail::lock_budget(deadline, Duration::from_secs(5));
+        Self::open_waiting(path.as_ref(), budget)
+    }
+    fn open_waiting(path: &Path, lock_wait: Duration) -> Result<Self> {
         refuse_uri(path)?;
         let connection = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.busy_timeout(lock_wait)?;
         validate_schema(&connection)?;
         validate_queue_journal(&connection)?;
         connection.pragma_update(None, "synchronous", "FULL")?;

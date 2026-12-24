@@ -99,37 +99,57 @@ pub struct Inspection {
 /// Check now, then again until `until`. A found message wins over the end of the wait, but
 /// not over `authorize`, which runs before and after each check. When its result changed
 /// during a check, the check starts again. No sleep passes the end of the wait.
-/// `deadline` is the limit of the whole request.
+///
+/// `deadline` is the limit of the whole request and `live` fails when the caller cancelled.
+/// Both are checked again immediately before a result. A request that ends first gets
+/// `incomplete`, never an empty result.
 pub fn poll<S: PartialEq, T, E>(
     until: Instant,
     deadline: Instant,
+    incomplete: impl Fn() -> E,
+    mut live: impl FnMut() -> Result<(), E>,
     mut authorize: impl FnMut() -> Result<S, E>,
     mut check: impl FnMut(&S) -> Result<Option<T>, E>,
 ) -> Result<Option<T>, E> {
+    // A step that fails after the deadline ran out of time.
+    let late = |error| {
+        if Instant::now() >= deadline {
+            incomplete()
+        } else {
+            error
+        }
+    };
     loop {
-        let mut scope = authorize()?;
+        let mut scope = authorize().map_err(late)?;
         let found = loop {
-            let found = check(&scope)?;
-            let current = authorize()?;
+            let found = check(&scope).map_err(late)?;
+            let current = authorize().map_err(late)?;
             if current == scope {
                 break found;
             }
             scope = current;
         };
-        if found.is_some() {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if found.is_some() || remaining.is_zero() {
+            if Instant::now() >= deadline {
+                return Err(incomplete());
+            }
+            live()?;
             return Ok(found);
         }
-        let remaining = until
-            .min(deadline)
-            .saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        std::thread::sleep(remaining.min(POLL_INTERVAL));
+        let left = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(left).min(POLL_INTERVAL));
         if Instant::now() >= deadline {
-            return Ok(None);
+            return Err(incomplete());
         }
     }
+}
+
+/// The lock wait that still fits in the request, at most `limit`. It is rounded up to the
+/// whole milliseconds of SQLite, so that a lock that ran out of time ends after `deadline`.
+pub(crate) fn lock_budget(deadline: Instant, limit: Duration) -> Duration {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    Duration::from_millis(remaining.as_millis() as u64 + 1).min(limit)
 }
 
 /// The oldest open message that `mailbox` can read, from one snapshot.
@@ -454,13 +474,33 @@ mod tests {
         Instant::now() + Duration::from_millis(ms)
     }
 
+    /// A poll of a request that nobody cancels.
+    fn poll_open<S: PartialEq, T>(
+        until: Instant,
+        deadline: Instant,
+        authorize: impl FnMut() -> Result<S, &'static str>,
+        check: impl FnMut(&S) -> Result<Option<T>, &'static str>,
+    ) -> Result<Option<T>, &'static str> {
+        poll(
+            until,
+            deadline,
+            || "incomplete",
+            || Ok(()),
+            authorize,
+            check,
+        )
+    }
+
     #[test]
     fn a_found_message_wins_over_the_clock_but_not_over_the_authority() {
         let late = |_: &()| {
             std::thread::sleep(Duration::from_millis(5));
             Ok::<_, &str>(Some("mail"))
         };
-        assert_eq!(poll(soon(1), soon(1000), || Ok(()), late), Ok(Some("mail")));
+        assert_eq!(
+            poll_open(soon(1), soon(1000), || Ok(()), late),
+            Ok(Some("mail"))
+        );
         let calls = Cell::new(0);
         let closed = || {
             calls.set(calls.get() + 1);
@@ -470,7 +510,10 @@ mod tests {
                 Err("closed")
             }
         };
-        assert_eq!(poll(soon(1000), soon(1000), closed, late), Err("closed"));
+        assert_eq!(
+            poll_open(soon(1000), soon(1000), closed, late),
+            Err("closed")
+        );
     }
 
     #[test]
@@ -479,9 +522,9 @@ mod tests {
         // The first check runs for a sender that is revoked before it ends.
         let senders = || {
             calls.set(calls.get() + 1);
-            Ok::<_, ()>(vec![if calls.get() == 1 { "revoked" } else { "peer" }])
+            Ok::<_, &str>(vec![if calls.get() == 1 { "revoked" } else { "peer" }])
         };
-        let found = poll(soon(0), soon(1000), senders, |senders| Ok(Some(senders[0])));
+        let found = poll_open(soon(0), soon(1000), senders, |senders| Ok(Some(senders[0])));
         assert_eq!(found, Ok(Some("peer")));
         assert_eq!(calls.get(), 3);
     }
@@ -489,9 +532,48 @@ mod tests {
     #[test]
     fn an_empty_wait_ends_on_time() {
         let started = Instant::now();
-        let none = |_: &()| Ok::<Option<()>, ()>(None);
-        assert_eq!(poll(soon(130), soon(5000), || Ok(()), none), Ok(None));
+        let none = |_: &()| Ok::<Option<()>, &str>(None);
+        assert_eq!(poll_open(soon(130), soon(5000), || Ok(()), none), Ok(None));
         assert!((130..230).contains(&started.elapsed().as_millis()));
+    }
+
+    #[test]
+    fn a_request_that_ends_before_the_wait_is_an_error() {
+        let none = |_: &()| Ok::<Option<()>, &str>(None);
+        assert!(poll_open(soon(1000), soon(30), || Ok(()), none).is_err());
+    }
+
+    #[test]
+    fn a_late_last_authorization_gives_no_mail() {
+        let calls = Cell::new(0);
+        let slow_second = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Ok::<_, &str>(())
+        };
+        let found = |_: &()| Ok(Some("mail"));
+        assert!(poll_open(soon(0), soon(20), slow_second, found).is_err());
+    }
+
+    #[test]
+    fn a_cancel_after_the_last_authorization_gives_no_mail() {
+        let (calls, cancelled) = (Cell::new(0), Cell::new(false));
+        // The cancel arrives after the last authorization looked for it.
+        let authorize = || {
+            calls.set(calls.get() + 1);
+            cancelled.set(calls.get() == 2);
+            Ok(())
+        };
+        let live = || match cancelled.get() {
+            true => Err("cancelled"),
+            false => Ok(()),
+        };
+        let found = |_: &()| Ok(Some("mail"));
+        let until = soon(0);
+        let result = poll(until, soon(1000), || "incomplete", live, authorize, found);
+        assert_eq!(result, Err("cancelled"));
     }
 
     #[test]

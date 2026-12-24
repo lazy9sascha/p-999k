@@ -359,6 +359,8 @@ fn call_grok_tool(
             let found = open_mail::poll(
                 until,
                 deadline,
+                || (503, "check_incomplete"),
+                || state.check_open(active, deadline),
                 || state.scope(authorization, policy::GrokOperation::Wait, active, deadline),
                 |scope| {
                     p_999k::grok_mailbox::check(&state.db, scope, original, deadline)

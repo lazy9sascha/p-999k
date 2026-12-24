@@ -310,6 +310,8 @@ fn call_muse_tool(
             let found = open_mail::poll(
                 until,
                 deadline,
+                || (503, "check_incomplete"),
+                || state.check_open(active, deadline),
                 || state.scope(authorization, auth::MuseOperation::Wait, active, deadline),
                 |scope| {
                     muse_mailbox::check(&state.db, scope, original, deadline).map_err(muse_fault)

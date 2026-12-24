@@ -90,8 +90,16 @@ impl Profile {
         registration::validate_registration(&self.registration, sender, self.mailbox())
     }
     fn owner(&self, authorization: &[Vec<u8>]) -> Result<Principal, Fault> {
+        self.owner_until(authorization, Instant::now() + Duration::from_secs(2))
+    }
+    /// [`Self::owner`] whose lock waits end at `deadline`.
+    fn owner_until(
+        &self,
+        authorization: &[Vec<u8>],
+        deadline: Instant,
+    ) -> Result<Principal, Fault> {
         self.route()?;
-        self.check_generation()?;
+        self.check_generation(deadline)?;
         let p = if let Some(hosted) = &self.hosted {
             hosted.authorize(authorization)?;
             auth::active_hosted_cue_policy(&self.policy)?
@@ -99,14 +107,18 @@ impl Profile {
             auth::authenticate_private(&self.policy, authorization)?
         };
         p.identity(self.mailbox())?;
-        self.check_generation()?;
+        self.check_generation(deadline)?;
         registration::validate_registration(&self.registration, self.mailbox(), self.mailbox())?;
         Ok(p)
     }
-    fn check_generation(&self) -> Result<(), Fault> {
+    fn check_generation(&self, deadline: Instant) -> Result<(), Fault> {
         if let Identity::Local(local) = &self.identity {
-            let storage = p_999k::mailbox_generation::active_storage(&self.db, self.mailbox())
-                .map_err(|_| (503, "mailbox_generation_unavailable"))?;
+            let storage = p_999k::mailbox_generation::active_storage_until(
+                &self.db,
+                self.mailbox(),
+                deadline,
+            )
+            .map_err(|_| (503, "mailbox_generation_unavailable"))?;
             if storage.as_deref() != Some(local.generation()) {
                 return Err((403, "mailbox_generation_retired"));
             }
@@ -266,13 +278,17 @@ impl Profile {
                 let found = open_mail::poll(
                     until,
                     deadline,
+                    || (503, "check_incomplete"),
+                    check_open,
                     || {
                         check_open()?;
-                        self.mailbox_authority(headers, Operation::Wait)?;
+                        let principal = self.owner_until(headers, deadline)?;
+                        principal.operation(Operation::Wait)?;
+                        principal.mailbox(self.mailbox())?;
                         self.known_peers()
                     },
                     |senders| {
-                        Queue::open_existing(&self.db)
+                        Queue::open_existing_until(&self.db, deadline)
                             .map_err(mapped)?
                             .open_mail(self.mailbox(), senders, select, deadline)
                             .map_err(|fault| (503, fault.reason()))

@@ -12,7 +12,7 @@ use std::{
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The catalog table and its two indexes in a queue of this schema version.
@@ -198,11 +198,21 @@ pub fn supports(path: &Path) -> Result<bool> {
 
 /// Inspect the active storage identity using an existing queue only.
 pub fn active_storage(path: &Path, mailbox: &str) -> Result<Option<String>> {
+    active_storage_until(path, mailbox, Instant::now() + Duration::from_secs(2))
+}
+
+/// [`active_storage`] whose lock waits end at `deadline`, and after 2 seconds at most.
+pub fn active_storage_until(
+    path: &Path,
+    mailbox: &str,
+    deadline: Instant,
+) -> Result<Option<String>> {
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    connection.busy_timeout(Duration::from_secs(2))?;
+    let limit = Duration::from_secs(2);
+    connection.busy_timeout(crate::open_mail::lock_budget(deadline, limit))?;
     validate_schema(&connection)?;
     Ok(current_storage(&connection, mailbox)?)
 }

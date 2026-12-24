@@ -234,7 +234,7 @@ impl Mailbox {
         if !current.allowed_senders().contains(&m.sender) {
             return Err(Fault::new(-32004, "message_not_available"));
         }
-        self.projected(&m, reply)
+        self.projected(&m, reply, context.deadline)
     }
     pub fn inbox(
         &self,
@@ -323,10 +323,9 @@ impl Mailbox {
         }
         serde_json::to_value(page?).map_err(|_| fault("internal_error"))
     }
-    fn projected(&self, m: &Message, reply: Option<String>) -> Result<Value> {
-        let c = self
-            .connect(false, Duration::from_millis(50))
-            .map_err(storage)?;
+    fn projected(&self, m: &Message, reply: Option<String>, deadline: Instant) -> Result<Value> {
+        let budget = open_mail::lock_budget(deadline, Duration::from_millis(50));
+        let c = self.connect(false, budget).map_err(storage)?;
         let mut observed = m.observed(reply);
         if let Some(participation) =
             crate::conversation::load(&c, &m.id).map_err(|error| match error {
@@ -409,7 +408,8 @@ impl Mailbox {
             identifier(id, 128)?;
         }
         let check = |policy: &DotPolicy| -> Result<Option<Value>> {
-            let mut c = self.connect(false, LOCK_BUDGET).map_err(storage)?;
+            let budget = open_mail::lock_budget(context.deadline, LOCK_BUDGET);
+            let mut c = self.connect(false, budget).map_err(storage)?;
             Self::schema(&c)?;
             let after = match cursor {
                 Some(id) => {
@@ -437,7 +437,7 @@ impl Mailbox {
                 open_mail::Fault::Damaged => fault("storage_unavailable"),
                 error => Fault::new(-32603, error.reason()),
             })?
-            .map(|message| self.projected(&message.into(), None))
+            .map(|message| self.projected(&message.into(), None, context.deadline))
             .transpose()
         };
         let until = Instant::now() + Duration::from_millis(timeout_ms);
@@ -447,6 +447,11 @@ impl Mailbox {
         let found = open_mail::poll(
             until,
             context.deadline,
+            || Fault::new(-32603, "check_incomplete"),
+            || match context.cancelled() {
+                true => Err(Fault::new(-32021, "wait_cancelled")),
+                false => Ok(()),
+            },
             || self.access(owner, bearer, context),
             |policy| match check(policy) {
                 Err(error) if error.reason == "storage_busy" => {

@@ -86,7 +86,14 @@ fn schema(c: &Connection) -> Result<()> {
     })
 }
 
+/// The longest lock wait of one operation.
+const LOCK_LIMIT: Duration = Duration::from_secs(2);
+
 fn connect(p: impl AsRef<Path>, ro: bool) -> Result<Connection> {
+    connect_waiting(p, ro, LOCK_LIMIT)
+}
+
+fn connect_waiting(p: impl AsRef<Path>, ro: bool, lock_wait: Duration) -> Result<Connection> {
     let flags = if ro {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
@@ -95,7 +102,7 @@ fn connect(p: impl AsRef<Path>, ro: bool) -> Result<Connection> {
     let c = Connection::open_with_flags(p, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     // Host checks cancellation between pages and before commit.
     // This timeout limits lock waits only; SQL execution is not interrupted.
-    c.busy_timeout(Duration::from_secs(2))?;
+    c.busy_timeout(lock_wait)?;
     schema(&c)?;
     crate::mailbox_generation::scope_connection(&c)?;
     if ro {
@@ -328,7 +335,7 @@ impl Mailbox {
         deadline: Instant,
     ) -> Result<Option<ObservedMessage>> {
         self.scope_valid(s)?;
-        let mut c = connect(p, true)?;
+        let mut c = connect_waiting(p, true, open_mail::lock_budget(deadline, LOCK_LIMIT))?;
         self.require_prepared(&c)?;
         let select = match original {
             Some(original) => {

@@ -145,6 +145,7 @@ impl<B: Backend> Host<B> {
                         .map_err(|fault| {
                             let failure = match fault.reason {
                                 "storage_busy" => (503, "storage_busy"),
+                                "check_incomplete" => (503, "check_incomplete"),
                                 "setup_or_storage_error" | "storage_unavailable" => {
                                     (503, "storage_unavailable")
                                 }
@@ -156,7 +157,10 @@ impl<B: Backend> Host<B> {
                         })
                 }) {
                     Ok(value) => Ok(Ok(mcp_sdk::successful_tool(value))),
-                    Err((503, reason @ ("storage_busy" | "storage_unavailable"))) => {
+                    Err((
+                        503,
+                        reason @ ("storage_busy" | "storage_unavailable" | "check_incomplete"),
+                    )) => {
                         storage_failed = true;
                         Ok(Err(ErrorData::internal_error(
                             reason,
