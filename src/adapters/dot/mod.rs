@@ -159,8 +159,7 @@ impl Backend for DotBackend {
             "p-999k_wait" => self.mailbox.wait(
                 owner,
                 bearer,
-                args["timeout_ms"]
-                    .as_u64()
+                crate::mcp_request::wait_milliseconds(&args["timeout_ms"])
                     .ok_or(Fault::new(-32602, "invalid_wait_timeout"))?,
                 (
                     args.get("cursor").and_then(Value::as_str),

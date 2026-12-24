@@ -345,14 +345,19 @@ fn call_grok_tool(
         "p-999k_wait" => {
             let (timeout, original) = registered_wait(arguments)?;
             state.scope(authorization, policy::GrokOperation::Wait, active, deadline)?;
-            if state
+            // A check with no wait does not hold the route, so it never meets a
+            // blocking wait.
+            let _waiting = if timeout == 0 {
+                None
+            } else if state
                 .waiting
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
                 return Err((409, "wait_busy"));
-            }
-            let _waiting = GrokWaitGuard(&state.waiting);
+            } else {
+                Some(GrokWaitGuard(&state.waiting))
+            };
             // Requests take priority so an unconfirmed answer cannot hide one.
             // Observation does not ACK, and no position is kept between calls.
             let until = Instant::now() + Duration::from_millis(timeout);

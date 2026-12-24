@@ -14,6 +14,7 @@ use std::{
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -277,7 +278,10 @@ impl Hub {
     }
 
     fn call(&self, profile: &HttpProfile, tool: &str, arguments: &Value) -> Reply {
-        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        // Muse and GrokBot refuse a second request with the ID of one that is in work.
+        static ID: AtomicU64 = AtomicU64::new(1);
+        let id = ID.fetch_add(1, Ordering::Relaxed);
+        let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
             "params":{"name":format!("p-999k_{tool}"),"arguments":arguments}})
         .to_string();
         let host = if profile.private_only {
@@ -1026,4 +1030,56 @@ fn the_dot_cursor_skips_the_answers_up_to_it() {
         );
     }
     failures.finish();
+}
+
+/// `1.0` is a permitted value of a JSON Schema integer.
+#[test]
+fn every_route_accepts_a_whole_number_of_milliseconds() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        for timeout in [json!(0.0), json!(1.0), json!(100.0)] {
+            failures.expect(
+                &format!("{} / {timeout} ms", profile.id),
+                "empty",
+                &hub.call(profile, "wait", &json!({"timeout_ms":timeout})),
+            );
+        }
+        for timeout in [json!(1.5), json!(-1), json!(10001.0), json!("1")] {
+            if hub
+                .call(profile, "wait", &json!({"timeout_ms":timeout}))
+                .value
+                .is_ok()
+            {
+                failures
+                    .0
+                    .push(format!("{} / {timeout} ms: accepted", profile.id));
+            }
+        }
+    })
+    .finish();
+}
+
+/// A check with no wait never meets the wait that holds its route.
+#[test]
+fn a_zero_check_works_during_a_blocking_wait() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        if !plain_wait_returns_answers(profile) {
+            return;
+        }
+        thread::scope(|scope| {
+            let blocking = scope.spawn(|| hub.call(profile, "wait", &json!({"timeout_ms":2000})));
+            thread::sleep(Duration::from_millis(500));
+            for timeout in [json!(0), json!(0.0)] {
+                failures.expect(
+                    &format!("{} / {timeout} ms during a wait", profile.id),
+                    "empty",
+                    &hub.call(profile, "wait", &json!({"timeout_ms":timeout})),
+                );
+            }
+            let cell = format!("{} / blocking wait", profile.id);
+            failures.expect(&cell, "empty", &blocking.join().unwrap());
+        });
+    })
+    .finish();
 }

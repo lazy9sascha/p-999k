@@ -127,7 +127,9 @@ impl<B: Backend> Host<B> {
                 if let Err(fault) = validate_tool(&value["params"]) {
                     return operation_fault(fault);
                 }
-                let _guard = if name == "p-999k_wait" {
+                // A check with no wait does not hold the route, so it never meets a
+                // blocking wait.
+                let _guard = if name == "p-999k_wait" && args["timeout_ms"].as_f64() != Some(0.0) {
                     match self.wait.try_lock() {
                         Ok(guard) => Some(guard),
                         Err(_) => {
@@ -295,7 +297,7 @@ fn validate_tool(params: &Value) -> Result<()> {
         }
         Some("p-999k_wait") => {
             fields(args, &["timeout_ms"], &["cursor", "in_reply_to"])?;
-            if !args["timeout_ms"].as_u64().is_some_and(|n| n <= 10000) {
+            if crate::mcp_request::wait_milliseconds(&args["timeout_ms"]).is_none() {
                 return Err(invalid("invalid_wait_timeout"));
             }
             for key in ["cursor", "in_reply_to"] {

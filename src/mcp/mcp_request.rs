@@ -180,13 +180,19 @@ pub fn registered_mailbox_fields<'a>(
     Ok(object)
 }
 
+/// The wait time of `p-999k_wait`, a whole number from 0 through 10000. In a JSON Schema
+/// integer, `1.0` is the same number as `1`.
+pub(crate) fn wait_milliseconds(value: &Value) -> Option<u64> {
+    value
+        .as_f64()
+        .filter(|ms| ms.fract() == 0.0 && (0.0..=10000.0).contains(ms))
+        .map(|ms| ms as u64)
+}
+
 /// Parse the wait contract shared by the registered Muse and Grok routes.
 pub fn registered_wait(arguments: &Value) -> std::result::Result<(u64, Option<&str>), HttpFault> {
     let args = registered_mailbox_fields(arguments, &["timeout_ms"], &["in_reply_to"])?;
-    let timeout = args["timeout_ms"]
-        .as_u64()
-        .filter(|value| *value <= 10000)
-        .ok_or((400, "invalid_timeout"))?;
+    let timeout = wait_milliseconds(&args["timeout_ms"]).ok_or((400, "invalid_timeout"))?;
     let original = args
         .get("in_reply_to")
         .map(|value| {
