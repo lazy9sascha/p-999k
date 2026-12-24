@@ -310,7 +310,9 @@ impl Hub {
             stream.read_to_string(&mut text).unwrap();
         }
         let took = started.elapsed();
-        let (_, body) = text.split_once("\r\n\r\n").unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        // A busy hub answers with a status and no body.
+        let status = head.split(' ').nth(1).unwrap_or("?");
         let response: Value = serde_json::from_str(body).unwrap_or_else(|_| json!(body));
         let value = response["result"]["content"][0]["text"]
             .as_str()
@@ -319,8 +321,8 @@ impl Hub {
         Reply {
             took,
             value: match value {
-                Some(value) if !failed => Ok(value),
-                _ => Err(response.to_string()),
+                Some(value) if status == "200" && !failed => Ok(value),
+                _ => Err(format!("HTTP {status} {response}")),
             },
         }
     }
@@ -368,7 +370,8 @@ impl Failures {
     }
 }
 
-/// Run `check` for each route at the same time, on one hub.
+/// Run `check` for each route at the same time, on one hub. Each route has one call at a
+/// time, so the 8 routes stay below the 16 HTTP workers of the hub.
 fn on_every_route(check: impl Fn(&'static HttpProfile, &mut Failures) + Sync) -> Failures {
     let mut all = Failures::default();
     thread::scope(|scope| {

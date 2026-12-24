@@ -283,10 +283,13 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 `p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender.
 
-- With `in_reply_to`, it returns only the answer to that question.
+- With `in_reply_to`, it returns only the answer to that question. The question
+  has the same limits as for `p-999k_read`.
 - Without it, it returns the oldest open request. For Muse, Grok Bot and Dot, it returns the oldest unconfirmed answer when no request is open.
+- For Muse and Grok Bot, an answer must come after its question in the queue.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
-- It skips a row with a damaged value. `999k doctor` counts these rows.
+- A check with `timeout_ms: 0` does not wait for a blocking wait of the same mailbox.
+- It skips a row with a damaged value. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.
 
 `p-999k_inbox` defaults to received mail (`scope: inbox`) in newest-first queue order. Use `scope: all` for sent and received mail together, or `order: oldest` to reverse the order. Optional `query` matches a literal substring of 1–256 characters in the message body, ignoring ASCII letter case. Results contain metadata. Use `p-999k_read` with a received message ID or `p-999k_read_thread` with its `conversation_id` to read bodies.
 

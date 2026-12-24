@@ -80,6 +80,18 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
+#### Mailbox changes after 0.3.19
+
+Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
+
+- Dot `p-999k_wait` keeps no read position. It gives the same unconfirmed
+  answer on each call. Call `p-999k_confirm_terminal` for each answer, or pass
+  `cursor` to skip it. Before, a saved task could call `p-999k_wait` again to
+  get the next answer. Update that task, or it repeats one answer.
+- Dot `p-999k_wait` gives an open request before an older unconfirmed answer.
+  Before, the answer hid the request.
+- Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
+
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 
 ## Local MCP on macOS

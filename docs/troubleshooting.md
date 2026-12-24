@@ -88,7 +88,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
-| `check_incomplete` | The request ended before the mail check was complete. This is not an empty mailbox. Call the tool again. |
+| `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. |
 | `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 
 ## Through the tunnel

@@ -13,6 +13,18 @@ share any previous verdicts. Assign each role to a different reviewer.
 | E · Distribution | Inspect the package, versions, permissions and hashes. For a release, use the exact assets in the staging directory. |
 | F · Reproduction | Start from the named commit and independently repeat the highest-risk check. Report the command and observed result. |
 
+The reviewers come from a minimum of two vendors, and not from the vendor of
+the author.
+
+## Mailbox changes
+
+Run a change to mailbox behavior on each route with an old and deep queue: old
+handled mail, unconfirmed answers, damaged rows and more open mail than one
+page of 100 rows.
+
+A permitted input that gives an error is a defect. A document that tells how to
+avoid the error is not a sufficient fix.
+
 For changes confined to root Markdown files and Markdown under `docs/`,
 keep A and F and remove the other rows. For every other change, complete
 all six rows. Adapt the checks to the change. For example, for a CI policy,
