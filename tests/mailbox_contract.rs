@@ -1,0 +1,645 @@
+//! The wait contract, as one table. Each case runs on every mailbox route of the packaged
+//! profile list, so a new profile gets every case without new test code.
+use p_999k::{
+    Queue,
+    mailbox_catalog::{Adapter, HttpProfile, http_profiles},
+};
+use rusqlite::{Connection, params_from_iter, types::Value as Sql};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const TIMEOUTS: [u64; 3] = [0, 1, 1000];
+/// Time for one request on a busy test computer, on top of the wait itself.
+const OVERHEAD: Duration = Duration::from_millis(1500);
+
+fn routes() -> impl Iterator<Item = &'static HttpProfile> {
+    http_profiles()
+        .iter()
+        .filter(|profile| profile.adapter != Adapter::Receiver)
+}
+
+/// Phase 1 keeps this difference. On the other routes a plain wait returns requests only.
+fn plain_wait_returns_answers(profile: &HttpProfile) -> bool {
+    matches!(
+        profile.adapter,
+        Adapter::Muse | Adapter::Dot | Adapter::Grok
+    )
+}
+
+fn private(path: &Path, payload: &Value) {
+    fs::write(path, payload.to_string()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+struct Row(Vec<(&'static str, Sql)>);
+impl Row {
+    fn new(id: impl Into<String>, sender: &str, recipient: &str) -> Self {
+        let id = id.into();
+        Self(vec![
+            ("id", id.clone().into()),
+            ("conversation_id", id.into()),
+            ("sender", sender.to_owned().into()),
+            ("recipient", recipient.to_owned().into()),
+            ("body", "synthetic".to_owned().into()),
+            ("created_at_ms", 1_700_000_000_000_i64.into()),
+        ])
+    }
+    fn set(mut self, column: &'static str, value: impl Into<Sql>) -> Self {
+        self.0.retain(|(name, _)| *name != column);
+        self.0.push((column, value.into()));
+        self
+    }
+    fn handled(self) -> Self {
+        self.set("receipt", "done".to_owned())
+            .set("attempts", 1_i64)
+            .set("acknowledged_at_ms", 1_700_000_000_001_i64)
+    }
+}
+
+/// Rows that no wait returns. With only these rows a wait is empty. With one good request
+/// after them, a wait returns that request.
+struct Case {
+    name: &'static str,
+    counts: &'static [usize],
+    row: fn(String, &HttpProfile) -> Row,
+}
+
+/// Each side of a page of 100 rows, and more than two pages.
+const MANY: &[usize] = &[99, 100, 101, 250];
+const ONE: &[usize] = &[1];
+
+fn good(p: &HttpProfile) -> Row {
+    Row::new(format!("good-{}", p.id), "peer", p.id)
+}
+
+const CASES: &[Case] = &[
+    Case {
+        name: "rows of another mailbox",
+        counts: &[0, 99, 100, 101, 250],
+        row: |id, _| Row::new(id, "peer", "other"),
+    },
+    Case {
+        name: "handled requests",
+        counts: MANY,
+        row: |id, p| Row::new(id, "peer", p.id).handled(),
+    },
+    Case {
+        name: "rows of an unregistered sender",
+        counts: MANY,
+        row: |id, p| Row::new(id, "stranger", p.id),
+    },
+    Case {
+        name: "rows of a revoked sender",
+        counts: &[250],
+        row: |id, p| Row::new(id, "revoked", p.id),
+    },
+    Case {
+        name: "answers to nothing",
+        counts: MANY,
+        row: |id, p| {
+            Row::new(id, "peer", p.id)
+                .set("in_reply_to", "missing".to_owned())
+                .set("correlation_id", "missing".to_owned())
+        },
+    },
+    Case {
+        name: "claimed requests",
+        counts: ONE,
+        row: |id, p| {
+            Row::new(id, "peer", p.id)
+                .set("receipt", "held".to_owned())
+                .set("attempts", 1_i64)
+                .set("lease_until_ms", i64::MAX)
+        },
+    },
+    Case {
+        name: "dead letters",
+        counts: ONE,
+        row: |id, p| Row::new(id, "peer", p.id).set("dead_lettered_at_ms", 1_i64),
+    },
+    Case {
+        name: "binary bodies",
+        counts: &[1, 99, 100, 101, 250],
+        row: |id, p| Row::new(id, "peer", p.id).set("body", vec![0xff_u8, 0]),
+    },
+    Case {
+        name: "binary senders",
+        counts: ONE,
+        row: |id, p| Row::new(id, "peer", p.id).set("sender", vec![0xff_u8, 0]),
+    },
+    Case {
+        name: "text timestamps",
+        counts: ONE,
+        row: |id, p| Row::new(id, "peer", p.id).set("created_at_ms", "damaged".to_owned()),
+    },
+    Case {
+        name: "oversize bodies",
+        counts: ONE,
+        row: |id, p| Row::new(id, "peer", p.id).set("body", "x".repeat(70_000)),
+    },
+];
+
+struct Hub {
+    child: Child,
+    port: u16,
+    home: tempfile::TempDir,
+    db: PathBuf,
+}
+impl Drop for Hub {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Hub {
+    /// One hub with every mailbox route. The routes that no HTTP client may use are on
+    /// its private socket.
+    fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let db = home.path().join("999k-cloud-queue.sqlite3");
+        drop(Queue::open(&db).unwrap());
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = home.path().join("999k-cloud-registration.json");
+        let registrations: serde_json::Map<String, Value> = http_profiles()
+            .iter()
+            .map(|profile| (profile.id, false))
+            .chain([("peer", false), ("other", false), ("revoked", true)])
+            .map(|(id, revoked)| (id.into(), json!({"mailbox":id,"revoked":revoked})))
+            .collect();
+        private(&registry, &Value::Object(registrations));
+        let operations = json!(["read", "wait", "reply", "send"]);
+        let mut entries = Vec::new();
+        for profile in routes() {
+            let digest: String = Sha256::digest(token(profile))
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let policy = match profile.adapter {
+                Adapter::SharedMailbox => json!({"principals":[{"id":profile.id,
+                    "token_sha256":digest,"operations":operations,"send_to":[],
+                    "mailboxes":[profile.id],"revoked":false}]}),
+                Adapter::Dot => json!({"principal":"999k-cloud-dot","mailbox":"dot",
+                    "token_sha256":digest,"enabled":true,"registration":registry}),
+                _ => json!({"principal":profile.id,"mailbox":profile.id,
+                    "token_sha256":digest,"operations":operations,"enabled":true,
+                    "expires_at_ms":u64::MAX,"registration":registry}),
+            };
+            let policy_path = home.path().join(profile.policy_file);
+            private(&policy_path, &policy);
+            entries.push(json!({"adapter":profile.id,"route":profile.route,
+                "policy":profile.policy_file}));
+            match profile.adapter {
+                Adapter::Muse => p_999k::muse_mailbox::prepare(&db).unwrap(),
+                Adapter::Grok => p_999k::grok_mailbox::prepare(&db).unwrap(),
+                Adapter::Dot => p_999k::dot_profile::check(&db, &policy_path, true).unwrap(),
+                Adapter::SharedMailbox | Adapter::Receiver => {}
+            }
+        }
+        let manifest = home.path().join("profiles.json");
+        private(&manifest, &json!({"profiles":entries}));
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_999k"))
+            .env_clear()
+            .args(["serve-hub", "--queue"])
+            .arg(&db)
+            .args(["--port", &port.to_string(), "--seconds", "300"])
+            .arg("--profiles-file")
+            .arg(&manifest)
+            .arg("--stdio-socket")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let hub = Self {
+            child,
+            port,
+            home,
+            db,
+        };
+        assert!(!ready.is_empty(), "the synthetic hub did not start");
+        hub
+    }
+
+    fn insert(&self, rows: Vec<Row>) {
+        let mut db = Connection::open(&self.db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let tx = db.transaction().unwrap();
+        for Row(columns) in rows {
+            let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
+            let marks = vec!["?"; names.len()].join(",");
+            tx.execute(
+                &format!("INSERT INTO messages({}) VALUES({marks})", names.join(",")),
+                params_from_iter(columns.into_iter().map(|(_, value)| value)),
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    fn clear(&self) {
+        let db = Connection::open(&self.db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute_batch(
+            "DELETE FROM muse_mailbox_replies; DELETE FROM grok_mailbox_replies;
+             DELETE FROM dot_event_replies; DELETE FROM messages;",
+        )
+        .unwrap();
+    }
+
+    /// Each value that a delivery can change.
+    fn delivery_state(&self) -> Vec<String> {
+        let db = Connection::open(&self.db).unwrap();
+        let mut rows = db
+            .prepare(
+                "SELECT quote(id)||quote(receipt)||quote(attempts)||quote(lease_until_ms)
+                 ||quote(acknowledged_at_ms)||quote(dead_lettered_at_ms) FROM messages ORDER BY seq",
+            )
+            .unwrap();
+        rows.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn call(&self, profile: &HttpProfile, tool: &str, arguments: &Value) -> Reply {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":format!("p-999k_{tool}"),"arguments":arguments}})
+        .to_string();
+        let host = if profile.private_only {
+            "127.0.0.1".into()
+        } else {
+            format!("127.0.0.1:{}", self.port)
+        };
+        let request = format!(
+            "POST {} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\np999k-tool-names: 1\r\nContent-Length: {}\r\n\r\n{body}",
+            profile.route,
+            token(profile),
+            body.len()
+        );
+        let limit = Some(Duration::from_secs(25));
+        let started = Instant::now();
+        let mut text = String::new();
+        if profile.private_only {
+            let mut stream = UnixStream::connect(self.home.path().join("mcp.sock")).unwrap();
+            stream.set_read_timeout(limit).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            stream.read_to_string(&mut text).unwrap();
+        } else {
+            let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+            stream.set_read_timeout(limit).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            stream.read_to_string(&mut text).unwrap();
+        }
+        let took = started.elapsed();
+        let (_, body) = text.split_once("\r\n\r\n").unwrap();
+        let response: Value = serde_json::from_str(body).unwrap_or_else(|_| json!(body));
+        let value = response["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let failed = response["result"]["isError"] == true;
+        Reply {
+            took,
+            value: match value {
+                Some(value) if !failed => Ok(value),
+                _ => Err(response.to_string()),
+            },
+        }
+    }
+}
+
+fn token(profile: &HttpProfile) -> String {
+    format!("test-{}", profile.id)
+}
+
+struct Reply {
+    took: Duration,
+    value: Result<Value, String>,
+}
+impl Reply {
+    /// The message ID, `empty`, or the failure.
+    fn outcome(&self) -> String {
+        match &self.value {
+            Ok(value) => match value.get("message") {
+                Some(Value::Null) => "empty".into(),
+                Some(message) => message["id"].as_str().unwrap_or("no id").into(),
+                None => format!("no message key: {value}"),
+            },
+            Err(error) => format!("failed: {error}"),
+        }
+    }
+}
+
+/// Every broken cell of the table, so that one failure does not hide the others.
+#[derive(Default)]
+struct Failures(Vec<String>);
+impl Failures {
+    fn expect(&mut self, cell: &str, wanted: &str, reply: &Reply) {
+        let got = reply.outcome();
+        if got != wanted {
+            self.0.push(format!("{cell}: wanted {wanted}, got {got}"));
+        }
+    }
+    fn finish(self) {
+        assert!(
+            self.0.is_empty(),
+            "{} broken cells\n{}",
+            self.0.len(),
+            self.0.join("\n")
+        );
+    }
+}
+
+/// Run `check` for each route at the same time, on one hub.
+fn on_every_route(check: impl Fn(&'static HttpProfile, &mut Failures) + Sync) -> Failures {
+    let mut all = Failures::default();
+    thread::scope(|scope| {
+        let check = &check;
+        let running: Vec<_> = routes()
+            .map(|profile| {
+                scope.spawn(move || {
+                    let mut failures = Failures::default();
+                    check(profile, &mut failures);
+                    failures.0
+                })
+            })
+            .collect();
+        for route in running {
+            all.0.extend(route.join().unwrap());
+        }
+    });
+    all
+}
+
+/// Check one state of the queue on every route.
+fn plain_waits(
+    hub: &Hub,
+    name: &str,
+    timeouts: &[u64],
+    wanted: impl Fn(&HttpProfile) -> String + Sync,
+) -> Failures {
+    let before = hub.delivery_state();
+    let mut failures = on_every_route(|profile, failures| {
+        let wanted = wanted(profile);
+        // The last call repeats the first. No read position stays in memory.
+        for timeout in timeouts.iter().copied().chain([0]) {
+            let cell = format!("{} / {name} / {timeout} ms", profile.id);
+            let reply = hub.call(profile, "wait", &json!({"timeout_ms":timeout}));
+            failures.expect(&cell, &wanted, &reply);
+            if reply.took > Duration::from_millis(timeout) + OVERHEAD {
+                failures.0.push(format!("{cell}: took {:?}", reply.took));
+            }
+        }
+    });
+    if hub.delivery_state() != before {
+        failures
+            .0
+            .push(format!("{name}: a wait changed delivery state"));
+    }
+    failures
+}
+
+#[test]
+fn a_plain_wait_finds_the_open_request_on_every_route() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for case in CASES {
+        for count in case.counts {
+            hub.insert(
+                routes()
+                    .flat_map(|p| {
+                        (0..*count).map(|index| (case.row)(format!("row-{}-{index}", p.id), p))
+                    })
+                    .collect(),
+            );
+            let name = format!("{count} {}", case.name);
+            // An empty wait uses its full time, so only the last count has the long one.
+            let last = case.counts.last() == Some(count);
+            let timeouts = if last { &TIMEOUTS[..] } else { &TIMEOUTS[..2] };
+            failures
+                .0
+                .extend(plain_waits(&hub, &name, timeouts, |_| "empty".into()).0);
+            hub.insert(routes().map(good).collect());
+            let name = format!("{name}, then a request");
+            failures
+                .0
+                .extend(plain_waits(&hub, &name, &TIMEOUTS, |p| format!("good-{}", p.id)).0);
+            hub.clear();
+        }
+    }
+    failures.finish();
+}
+
+#[test]
+fn a_plain_wait_gives_the_oldest_request_on_every_route() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for count in MANY {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    (0..*count).map(|index| Row::new(format!("row-{}-{index}", p.id), "peer", p.id))
+                })
+                .collect(),
+        );
+        let name = format!("{count} open requests");
+        failures
+            .0
+            .extend(plain_waits(&hub, &name, &TIMEOUTS, |p| format!("row-{}-0", p.id)).0);
+        hub.clear();
+    }
+    // Every unconfirmed answer here is older than the request.
+    for count in MANY {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    (0..*count)
+                        .flat_map(|index| question_and_answer(p, &index.to_string()))
+                        .chain([good(p)])
+                })
+                .collect(),
+        );
+        let name = format!("{count} older answers, then a request");
+        failures
+            .0
+            .extend(plain_waits(&hub, &name, &TIMEOUTS, |p| format!("good-{}", p.id)).0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// A question that `profile` sent, handled by the peer, and its answer.
+fn question_and_answer(profile: &HttpProfile, name: &str) -> [Row; 2] {
+    let original = format!("{name}-question-{}", profile.id);
+    [
+        Row::new(original.clone(), profile.id, "peer").handled(),
+        Row::new(format!("{name}-answer-{}", profile.id), "peer", profile.id)
+            .set("conversation_id", original.clone())
+            .set("correlation_id", original.clone())
+            .set("in_reply_to", original),
+    ]
+}
+
+#[test]
+fn a_filtered_wait_finds_only_its_answer_on_every_route() {
+    let hub = Hub::start();
+    let mut rows = Vec::new();
+    for profile in routes() {
+        rows.push(Row::new(
+            format!("open-question-{}", profile.id),
+            profile.id,
+            "peer",
+        ));
+        // Older mail of each kind stands before the answer.
+        rows.extend(
+            (0..150)
+                .map(|index| Row::new(format!("old-{}-{index}", profile.id), "peer", profile.id)),
+        );
+        rows.push(
+            Row::new(format!("damaged-{}", profile.id), "peer", profile.id)
+                .set("body", vec![0xff_u8, 0]),
+        );
+        rows.extend(question_and_answer(profile, "first"));
+        rows.extend(question_and_answer(profile, "second"));
+    }
+    hub.insert(rows);
+    let before = hub.delivery_state();
+    let mut failures = on_every_route(|profile, failures| {
+        for (question, wanted) in [
+            ("second-question", format!("second-answer-{}", profile.id)),
+            ("first-question", format!("first-answer-{}", profile.id)),
+            ("open-question", "empty".into()),
+        ] {
+            for timeout in TIMEOUTS {
+                let arguments = json!({"timeout_ms":timeout,
+                    "in_reply_to":format!("{question}-{}", profile.id)});
+                failures.expect(
+                    &format!("{} / {question} / {timeout} ms", profile.id),
+                    &wanted,
+                    &hub.call(profile, "wait", &arguments),
+                );
+            }
+        }
+    });
+    if hub.delivery_state() != before {
+        failures
+            .0
+            .push("a filtered wait changed delivery state".into());
+    }
+    failures.finish();
+}
+
+#[test]
+fn requests_come_before_unconfirmed_answers_on_every_route() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|profile| {
+                question_and_answer(profile, "first")
+                    .into_iter()
+                    .chain(question_and_answer(profile, "second"))
+                    .chain([good(profile)])
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        let cell = |step: &str| format!("{} / {step}", profile.id);
+        let wait = || hub.call(profile, "wait", &json!({"timeout_ms":0}));
+        failures.expect(&cell("request"), &format!("good-{}", profile.id), &wait());
+        let replied = hub.call(
+            profile,
+            "reply",
+            &json!({"message_id":format!("good-{}", profile.id),"body":"done"}),
+        );
+        if let Err(error) = replied.value {
+            failures.0.push(format!("{}: {error}", cell("reply")));
+        }
+        for name in ["first", "second"] {
+            let answer = format!("{name}-answer-{}", profile.id);
+            let wanted = if plain_wait_returns_answers(profile) {
+                &answer
+            } else {
+                "empty"
+            };
+            failures.expect(&cell(name), wanted, &wait());
+            failures.expect(&cell(&format!("{name}, again")), wanted, &wait());
+            let confirmed = hub.call(
+                profile,
+                "confirm_terminal",
+                &json!({"message_id":answer.as_str()}),
+            );
+            if let Err(error) = confirmed.value {
+                failures.0.push(format!("{}: {error}", cell("confirm")));
+            }
+        }
+        failures.expect(&cell("drained"), "empty", &wait());
+    })
+    .finish();
+}
+
+#[test]
+fn a_wait_sees_new_mail_and_keeps_its_time_on_every_route() {
+    let hub = Hub::start();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(700));
+            hub.insert(routes().map(good).collect());
+        });
+        on_every_route(|profile, failures| {
+            let reply = hub.call(profile, "wait", &json!({"timeout_ms":8000}));
+            let cell = format!("{} / new mail", profile.id);
+            failures.expect(&cell, &format!("good-{}", profile.id), &reply);
+            if reply.took > Duration::from_secs(4) {
+                failures.0.push(format!("{cell}: took {:?}", reply.took));
+            }
+            // The limit of each route stays the same.
+            let long = hub.call(profile, "wait", &json!({"timeout_ms":10001}));
+            if long.value.is_ok() {
+                failures
+                    .0
+                    .push(format!("{} / 10001 ms: accepted", profile.id));
+            }
+        })
+        .finish();
+    });
+}
+
+#[test]
+fn no_mailbox_is_its_own_recipient() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        let reply = hub.call(profile, "recipients", &json!({}));
+        let listed = reply
+            .value
+            .as_ref()
+            .map(|value| value["recipients"].clone());
+        match listed {
+            Ok(Value::Array(listed)) => {
+                if listed.contains(&json!(profile.id)) || !listed.contains(&json!("peer")) {
+                    failures.0.push(format!("{}: {listed:?}", profile.id));
+                }
+            }
+            other => failures.0.push(format!("{}: {other:?}", profile.id)),
+        }
+    })
+    .finish();
+}
