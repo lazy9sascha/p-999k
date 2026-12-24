@@ -23,6 +23,7 @@ src/
   main.rs                 CLI (clap) entry point
   bin/                    999k-codex-receiver, 999k-dot-resolve
   lib.rs                  SQLite queue, leases, atomic reply + ACK
+  open_mail.rs            The one open-mail check for every wait and doctor
   mailbox/                Shared reply + ACK completion engine
   local_http.rs           Loopback HTTP hub and per-route dispatch
   local_http/transport.rs Loopback HTTP transport

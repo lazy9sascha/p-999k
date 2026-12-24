@@ -37,7 +37,7 @@ Success:
   - read-only inbox check: `p-999k_inbox`
   - send, if the policy allows `send`: `p-999k_send`, `p-999k_recipients`
 
-Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `403` when the policy does not allow it. Report missing tools by name. Do not guess.
+Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `forbidden` when the policy does not allow it. Report missing tools by name. Do not guess.
 
 ## 3. Loopback vs public
 

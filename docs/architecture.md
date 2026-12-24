@@ -281,6 +281,13 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 
 The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999k_wait`, `p-999k_inbox`, `p-999k_reply`, `p-999k_recipients`, and `p-999k_confirm_terminal` (`src/mcp/mailbox_tools.rs`). `p-999k_send` also accepts `continue_from_message_id`. The policy decides which calls succeed.
 
+`p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender.
+
+- With `in_reply_to`, it returns only the answer to that question.
+- Without it, it returns the oldest open request. For Muse, Grok Bot and Dot, it returns the oldest unconfirmed answer when no request is open.
+- An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
+- It skips a row with a damaged value. `999k doctor` counts these rows.
+
 `p-999k_inbox` defaults to received mail (`scope: inbox`) in newest-first queue order. Use `scope: all` for sent and received mail together, or `order: oldest` to reverse the order. Optional `query` matches a literal substring of 1–256 characters in the message body, ignoring ASCII letter case. Results contain metadata. Use `p-999k_read` with a received message ID or `p-999k_read_thread` with its `conversation_id` to read bodies.
 
 | View | `p-999k_inbox` arguments |
@@ -397,7 +404,7 @@ can be hosted or under your control. [HTTPS ingress and TLS](tunnels.md#use-your
 | Situation | Result |
 | --- | --- |
 | Same reply sent again for the same original | The queue returns the existing reply. |
-| Different reply for an already answered original | The hub returns `reply_conflict`. |
+| Different reply for an already answered original | The hub returns `reply_conflict`. Codex, Cue, Instinct and the local senders get `conflict`. |
 | Transaction fails mid-way | Nothing is stored. Retry is safe. |
 | Hub restarts | Replies and ACKs survive. Delivery skips answered requests. |
 | Send repeated with the same idempotency key | Stored once. |

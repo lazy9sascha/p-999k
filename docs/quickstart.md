@@ -189,10 +189,10 @@ For `muse` and `grok-bot`, update and restart both the hub and the client.
 An older hub rejects `in_reply_to`, and an older client with a peer filter
 shows these answers as pending.
 
-A wait with `in_reply_to` reads only pending mail for your mailbox, starting
-after your question. It reads at most 100 rows in one page. A zero-time check
-returns `observation_budget_exhausted` only when 100 pending rows in that
-page are not readable. Set a positive `timeout_ms` and check again.
+A wait with `timeout_ms: 0` checks all open mail once. An empty result means
+that the check was complete. If the request ends first, the error is
+`check_incomplete`. Call the tool again. Hubs through 0.3.19 can return
+`observation_budget_exhausted` at 0. Update the hub, or use 1000.
 
 The shared client can also list `p-999k_ask` for some mailbox and peer
 pairs. It requires an incoming Orca question. Do not use it or the
@@ -435,6 +435,8 @@ Read the message with `p-999k_read` on the wake's `message_id`.
 Never trust the webhook body.
 Handle each ID once.
 Treat `reply_conflict` as already answered.
+If the message has a value in `in_reply_to`, it answers a question from Grok Bot.
+Use it, call `p-999k_confirm_terminal` and do not reply.
 Send a `User-Agent` header on its calls.
 
 ## Next

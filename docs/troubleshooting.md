@@ -9,6 +9,7 @@ Read these fields together.
 - `healthy` reports whether the local hub and its required components are ready, including managed peer routes.
 - `peers.disabled_routes` lists managed routes whose policies failed to load on macOS. Any entry makes `healthy` false, even when the hub can serve other peers. Repair the listed policy and restart the managed hub.
 - `peers.by_peer` shows wake status, unclaimed backlog, and recent acknowledgment age where doctor can assess them. Top-level `warnings` gives recovery hints for peer liveness, unreadable diagnostic files, and retired files from earlier releases. These warnings alone do not change `healthy`. If the queue cannot be inspected, doctor omits peer liveness reports and adds a queue warning.
+- `peers.storage_checks` shows a read-only check of the stored mail for each registered mailbox. [Read the storage checks](#read-the-storage-checks).
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
@@ -79,14 +80,16 @@ If it reports `2`, do not edit the version number. This release has no supported
 | Status / error | Meaning |
 | --- | --- |
 | `401` | Missing or wrong Bearer token, or token revoked |
-| `403` | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For a protected Dot or Codex route, also verify the Cloudflare Access assertion and binding. |
+| `403` | The route refused the request before the tool ran. For a protected Dot or Codex route, also verify the Cloudflare Access assertion and binding. |
 | `404 profile_disabled` | That app's policy file isn't loaded. Restart `run` after adding it. |
 | `404 route_not_found` | Wrong path. Use the selected profile's `/muse/mcp`, `/grok/mcp`, `/dot/mcp`, or `/codex/mcp`. |
 | `405 post_required` | Only POST is accepted (a browser GET gets this) |
 | `406` on a Streamable HTTP endpoint | Send `Accept: application/json, text/event-stream`. |
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
-| `reply_conflict` | Already answered with a different reply. Don't reply again. |
+| `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
+| `check_incomplete` | The request ended before the mail check was complete. This is not an empty mailbox. Call the tool again. |
+| `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 
 ## Through the tunnel
 
@@ -281,6 +284,19 @@ unsubscribe starts a new interval. Older callback records stay in the queue.
 If `invalid_active_cutoffs` is positive, the hub cannot verify the start of
 one or more active Watches. It blocks those callbacks and excludes them
 from the counts. Reconnect the Watch and check Dot's mailbox for missed requests.
+
+## Read the storage checks
+
+`peers.storage_checks.by_mailbox` has one entry for each registered mailbox.
+It runs the same check as `p-999k_wait`, and it changes nothing. It proves
+that the stored mail can be read. It does not prove that a peer can call the
+hub. The output has counts only, and it does not change `healthy`.
+
+| Field | Meaning | Action |
+| --- | --- | --- |
+| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. | Check the queue database. Run doctor again. |
+| `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
+| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to empty its mailbox and to call `p-999k_confirm_terminal` for each answer. |
 
 ## External platform limits
 

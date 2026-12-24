@@ -40,7 +40,7 @@ Success:
   - read-only inbox check: `p-999k_inbox`
   - send, if the policy allows `send`: `p-999k_send`, `p-999k_recipients`
 
-Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `403` when the policy does not allow it. Report missing tools by name. Do not guess.
+Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `forbidden` when the policy does not allow it. Report missing tools by name. Do not guess.
 
 ## 3. Compare the hub and the app
 
@@ -53,7 +53,8 @@ Hub errors are JSON with an `error` code. An HTML page or a Cloudflare error pag
 | Response | Meaning |
 | --- | --- |
 | `401` | Missing, wrong, or revoked token. |
-| `403` JSON | Token is valid, but the operation, sender, or mailbox is not allowed. `p-999k_recipients` needs `send`. |
+| `406` | Include `Accept: application/json, text/event-stream`. |
+| JSON-RPC `error` | HTTP status is 200. Read `error.data.reason`. `recipient_not_authorized` means that the peer is unknown or revoked. |
 | `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts `run`. |
 | `404 route_not_found` | Wrong path. Use `/dot/mcp`. |
 | `405 post_required` | Only POST works. |
