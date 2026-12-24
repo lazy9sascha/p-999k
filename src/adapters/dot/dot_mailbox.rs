@@ -6,16 +6,18 @@ use crate::{
     dot_mcp_host::{Context, Fault},
     dot_service_preflight::DotPolicy,
     mailbox_tools::correlation_is_readable,
+    open_mail::{self, Select},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Fault>;
 const PLAIN: &str = "(m.in_reply_to IS NULL OR EXISTS (SELECT 1 FROM messages parent WHERE parent.id=m.in_reply_to AND parent.sender='dot' AND parent.recipient=m.sender AND parent.in_reply_to IS NULL AND m.correlation_id=COALESCE(parent.correlation_id,parent.id) AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=parent.id))) AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)";
+/// A check waits this long for a lock, so that a short write of another peer is not an error.
+const LOCK_BUDGET: Duration = Duration::from_millis(250);
 const COLUMNS: &str = "m.seq,m.id,m.sender,m.body,m.correlation_id,m.in_reply_to,m.acknowledged_at_ms,m.lease_until_ms,m.attempts,m.conversation_id";
 fn fault(reason: &'static str) -> Fault {
     Fault::new(-32602, reason)
@@ -64,7 +66,27 @@ fn now() -> Result<i64> {
         .and_then(|v| i64::try_from(v.as_millis()).ok())
         .ok_or_else(|| fault("setup_or_storage_error"))
 }
-#[derive(Clone)]
+fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<()> {
+    let limit = if links[1].is_some() {
+        16384
+    } else {
+        MAX_ORDINARY_REQUEST_BYTES
+    };
+    body(text, limit)?;
+    ids.into_iter()
+        .chain(links.into_iter().flatten().map(String::as_str))
+        .try_for_each(|value| identifier(value, 1024))
+}
+/// The rule that `read` applies to a stored message.
+pub(crate) fn readable(message: &crate::Message) -> bool {
+    let e = &message.envelope;
+    validate(
+        [&message.id, &e.sender],
+        [&e.correlation_id, &e.in_reply_to],
+        &e.body,
+    )
+    .is_ok()
+}
 struct Message {
     seq: i64,
     id: String,
@@ -76,6 +98,24 @@ struct Message {
     ack: Option<i64>,
     lease: Option<i64>,
     attempts: i64,
+}
+/// Open mail has no ACK, claim or lease. Its queue position is not used.
+impl From<crate::Message> for Message {
+    fn from(message: crate::Message) -> Self {
+        let e = message.envelope;
+        Self {
+            seq: 0,
+            id: message.id,
+            conversation_id: message.conversation_id,
+            sender: e.sender,
+            body: e.body,
+            correlation: e.correlation_id,
+            parent: e.in_reply_to,
+            ack: None,
+            lease: None,
+            attempts: 0,
+        }
+    }
 }
 impl Message {
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -93,26 +133,11 @@ impl Message {
         })
     }
     fn validate(&self) -> Result<()> {
-        body(
+        validate(
+            [&self.id, &self.sender],
+            [&self.correlation, &self.parent],
             &self.body,
-            if self.parent.is_some() {
-                16384
-            } else {
-                MAX_ORDINARY_REQUEST_BYTES
-            },
-        )?;
-        for v in [
-            Some(&self.id),
-            Some(&self.sender),
-            self.correlation.as_ref(),
-            self.parent.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            identifier(v, 1024)?;
-        }
-        Ok(())
+        )
     }
     fn observed(&self, reply: Option<String>) -> Value {
         let mut v = json!({"id":self.id,"message_id":self.id,"conversation_id":self.conversation_id,"sender":self.sender,"recipient":"dot","body":self.body,"correlation_id":self.correlation.as_deref().unwrap_or(&self.id),"state":if reply.is_some(){"replied"}else{"pending"},"reply_id":reply});
@@ -123,25 +148,13 @@ impl Message {
         v
     }
 }
-// In-memory traversal only. It is neither a public cursor nor handoff evidence.
-struct WaitProgress {
-    owner: String,
-    terminal_cursor: Option<String>,
-    senders: Vec<String>,
-    sweep: Option<crate::queue_progress::Sweep>,
-}
 pub struct Mailbox {
     db: PathBuf,
     policy: PathBuf,
-    wait: Mutex<Option<WaitProgress>>,
 }
 impl Mailbox {
     pub fn new(db: PathBuf, policy: PathBuf) -> Self {
-        Self {
-            db,
-            policy,
-            wait: Mutex::new(None),
-        }
+        Self { db, policy }
     }
     fn access(&self, owner: &str, bearer: &str, context: &Context<'_>) -> Result<DotPolicy> {
         if context.cancelled() {
@@ -377,277 +390,82 @@ impl Mailbox {
         crate::trace_terminal_commit(message_id, duplicate);
         Ok(json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate}))
     }
+    /// One wait. It keeps no position between calls. Without `in_reply_to`, requests come
+    /// before answers, and `cursor` skips the answers up to that one.
     pub fn wait(
         &self,
         owner: &str,
         bearer: &str,
         timeout_ms: u64,
-        cursor: Option<&str>,
-        context: &Context<'_>,
-    ) -> Result<Value> {
-        self.wait_common(owner, bearer, timeout_ms, cursor, context)
-    }
-    /// Existing default wait projected through bounded common observation.
-    fn wait_common(
-        &self,
-        owner: &str,
-        bearer: &str,
-        timeout_ms: u64,
-        cursor: Option<&str>,
+        (cursor, in_reply_to): (Option<&str>, Option<&str>),
         context: &Context<'_>,
     ) -> Result<Value> {
         if timeout_ms > 10000 {
             return Err(fault("invalid_wait_timeout"));
         }
-        if let Some(c) = cursor {
-            identifier(c, 128)?;
-        }
-        let mut guard = self
-            .wait
-            .try_lock()
-            .map_err(|_| Fault::new(-32020, "wait_already_active"))?;
-        let deadline = (Instant::now() + Duration::from_millis(timeout_ms)).min(context.deadline);
-        let query = crate::queue_progress::ObservationQuery::FirstDelivery;
-        let initial = self.access(owner, bearer, context)?;
-        if guard.as_ref().is_none_or(|p| {
-            p.owner != owner
-                || p.terminal_cursor.as_deref() != cursor
-                || p.senders != initial.allowed_senders()
-        }) {
-            *guard = Some(WaitProgress {
-                owner: owner.into(),
-                terminal_cursor: cursor.map(str::to_owned),
-                senders: initial.allowed_senders().to_vec(),
-                sweep: None,
-            });
-        }
-        let progress = guard.as_mut().unwrap();
-        let mut sweep = progress.sweep.clone();
-        let mut senders = progress.senders.clone();
-
-        loop {
-            let policy = self.access(owner, bearer, context)?;
-            if senders != policy.allowed_senders() {
-                senders = policy.allowed_senders().to_vec();
-                sweep = None;
-            }
-            // Do not wait on SQLite locks inside a bounded observation.
-            let scan = (|| -> Result<_> {
-                let c = self.connect(false, Duration::ZERO).map_err(storage)?;
-                Self::schema(&c)?;
-                let after = if let Some(id) = cursor {
-                    let m = Self::message(&c, id, &policy)?;
-                    if m.parent.is_none() {
-                        return Err(fault("cursor_requires_terminal_answer"));
-                    }
-                    m.seq
-                } else {
-                    0
-                };
-                let queue = crate::Queue { connection: c };
-                let authority_error = std::cell::RefCell::new(None);
-                let authorize = || match self.access(owner, bearer, context) {
-                    Ok(_) => Ok(()),
-                    Err(error) => {
-                        *authority_error.borrow_mut() = Some(error);
-                        Err(crate::Error::Invalid("observation_authority_changed"))
-                    }
-                };
-                let map_error = |error| {
-                    if let Some(error) = authority_error.borrow_mut().take() {
-                        return error;
-                    }
-                    match error {
-                        crate::Error::Database(error) => storage(error),
-                        crate::Error::NotFound => Fault::new(-32004, "message_not_available"),
-                        _ => fault("observation_failed"),
-                    }
-                };
-                if sweep.is_none() {
-                    sweep = Some(
-                        queue
-                            .start_sweep("dot", query.clone(), authorize)
-                            .map_err(map_error)?,
-                    );
-                }
-                let page = queue
-                    .observe_page("dot", &query, sweep.as_ref().unwrap(), 100, authorize)
-                    .map_err(map_error)?;
-                let mut rows = Vec::new();
-                let observed_at = now()?;
-                for (seq, message) in page.messages {
-                    if !policy.allowed_senders().contains(&message.envelope.sender) {
-                        continue;
-                    }
-                    // Profile disclosure/relationship bounds remain separate from common validity.
-                    // Stored fields use the profile 1KiB bound, not the 128-byte tool-argument bound.
-                    let row = queue.connection.query_row(
-                        &format!("SELECT {COLUMNS} FROM messages m WHERE m.seq=?1 AND m.recipient='dot' AND m.dead_lettered_at_ms IS NULL AND {PLAIN}"),
-                        [seq], Message::row).optional().map_err(storage)?;
-                    let Some(m) = row else {
-                        continue;
-                    };
-                    if m.ack.is_none()
-                        && m.attempts == 0
-                        && m.lease.is_none_or(|until| until <= observed_at)
-                        && (m.parent.is_none() || seq > after)
-                    {
-                        let replied: bool = queue.connection.query_row("SELECT EXISTS(SELECT 1 FROM dot_event_replies WHERE message_id=?1)", [&m.id], |r| r.get(0)).map_err(storage)?;
-                        if !replied {
-                            rows.push((seq, Some(m)));
-                        }
-                    }
-                }
-                sweep = Some(page.continuation);
-                Ok((rows, page.exhausted))
-            })();
-            let (rows, exhausted) = scan?;
-            let current = self.access(owner, bearer, context)?;
-            if current.allowed_senders() != senders {
-                continue;
-            }
-            for (seq, row) in &rows {
-                let current = self.access(owner, bearer, context)?;
-                if current.allowed_senders() != senders {
-                    sweep = None;
-                    break;
-                }
-                if let Some(m) = row
-                    && current.allowed_senders().contains(&m.sender)
-                    && m.validate().is_ok()
-                {
-                    let message = self.projected(m, None)?;
-                    // Returned rows do not pin the sweep. Revisit pending work in the next sweep.
-                    let scanned = sweep.as_ref().unwrap();
-                    progress.sweep = if exhausted && *seq == scanned.after() {
-                        None
-                    } else {
-                        Some(
-                            scanned
-                                .after_observed(*seq)
-                                .map_err(|_| fault("observation_failed"))?,
-                        )
-                    };
-                    progress.senders = senders;
-                    return Ok(json!({"state":"message","message":message}));
-                }
-            }
-            progress.senders = senders.clone();
-            progress.sweep = if exhausted { None } else { sweep.clone() };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(json!({"state":"timeout","message":null}));
-            }
-            if exhausted {
-                sweep = None;
-                std::thread::sleep(remaining.min(Duration::from_millis(100)));
-            }
-        }
-    }
-    pub fn wait_filtered(
-        &self,
-        owner: &str,
-        bearer: &str,
-        timeout_ms: u64,
-        filter: (Option<&str>, Option<&str>),
-        context: &Context<'_>,
-    ) -> Result<Value> {
-        let (cursor, in_reply_to) = filter;
-        if in_reply_to.is_none() {
-            return self.wait_common(owner, bearer, timeout_ms, cursor, context);
-        }
-        if let Some(id) = in_reply_to {
+        for id in [cursor, in_reply_to].into_iter().flatten() {
             identifier(id, 128)?;
         }
-        if timeout_ms > 10000 {
-            return Err(fault("invalid_wait_timeout"));
-        }
-        if let Some(c) = cursor {
-            identifier(c, 128)?;
-        }
-        let _guard = self
-            .wait
-            .try_lock()
-            .map_err(|_| Fault::new(-32020, "wait_already_active"))?;
-        let deadline = (Instant::now() + Duration::from_millis(timeout_ms)).min(context.deadline);
-        let mut skipped = 0;
-        let mut senders = Vec::new();
-        loop {
-            let policy = self.access(owner, bearer, context)?;
-            if senders != policy.allowed_senders() {
-                senders = policy.allowed_senders().to_vec();
-                skipped = 0;
-            }
-            // Retry outside SQLite so separate statements cannot each consume
-            // the remaining deadline as an independent busy timeout.
-            let scan = (|| -> Result<Vec<(i64, Option<Message>)>> {
-                let c = self.connect(false, Duration::ZERO).map_err(storage)?;
-                Self::schema(&c)?;
-                let after = if let Some(id) = cursor {
-                    let m = Self::message(&c, id, &policy)?;
+        let check = |policy: &DotPolicy| -> Result<Option<Value>> {
+            let mut c = self.connect(false, LOCK_BUDGET).map_err(storage)?;
+            Self::schema(&c)?;
+            let after = match cursor {
+                Some(id) => {
+                    let m = Self::message(&c, id, policy)?;
                     if m.parent.is_none() {
                         return Err(fault("cursor_requires_terminal_answer"));
                     }
                     m.seq
-                } else {
-                    0
-                };
-                let mut statement=c.prepare(&format!("SELECT {COLUMNS} FROM messages m WHERE m.recipient='dot' AND m.seq>?1 AND (m.in_reply_to IS NULL OR m.seq>?2) AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL AND m.attempts=0 AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=?3) AND m.sender IN (SELECT value FROM json_each(?4)) AND {PLAIN} AND (?5 IS NULL OR m.in_reply_to=?5) AND NOT EXISTS(SELECT 1 FROM dot_event_replies d WHERE d.message_id=m.id) ORDER BY m.seq LIMIT 100")).map_err(storage)?;
-                let rows = statement
-                    .query_map(
-                        params![
-                            skipped,
-                            after,
-                            now()?,
-                            serde_json::to_string(&senders)
-                                .map_err(|_| fault("setup_or_storage_error"))?,
-                            in_reply_to
-                        ],
-                        |r| Ok((r.get::<_, i64>(0)?, Message::row(r).ok())),
-                    )
-                    .map_err(storage)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
-            })();
-            let rows = match scan {
-                Ok(rows) => rows,
-                Err(e) if e.reason == "storage_busy" => {
-                    self.access(owner, bearer, context)?;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(e);
-                    }
-                    std::thread::sleep(remaining.min(Duration::from_millis(100)));
-                    continue;
                 }
-                Err(e) => return Err(e),
+                None => 0,
             };
-            let current = self.access(owner, bearer, context)?;
-            if current.allowed_senders() != senders {
-                continue;
-            }
-            for (seq, row) in &rows {
-                let current = self.access(owner, bearer, context)?;
-                if current.allowed_senders() != senders {
-                    skipped = 0;
-                    break;
+            let select = match in_reply_to {
+                Some(original) => Select::AnswerTo { original, after },
+                None => Select::RequestsThenAnswers { after },
+            };
+            open_mail::first(
+                &mut c,
+                "dot",
+                policy.allowed_senders(),
+                select,
+                context.deadline,
+            )
+            .map_err(|error| match error {
+                open_mail::Fault::Storage(error) => storage(error),
+                open_mail::Fault::Damaged => fault("storage_unavailable"),
+                error => Fault::new(-32603, error.reason()),
+            })?
+            .map(|message| self.projected(&message.into(), None))
+            .transpose()
+        };
+        let until = Instant::now() + Duration::from_millis(timeout_ms);
+        // Retry a longer lock outside SQLite, so that no statement can use the wait on its own.
+        // A check that never got the lock is an error, not an empty mailbox.
+        let mut busy = None;
+        let found = open_mail::poll(
+            until,
+            context.deadline,
+            || self.access(owner, bearer, context),
+            |policy| match check(policy) {
+                Err(error) if error.reason == "storage_busy" => {
+                    busy = Some(error);
+                    Ok(None)
                 }
-                if let Some(m) = row
-                    && current.allowed_senders().contains(&m.sender)
-                    && m.validate().is_ok()
-                {
-                    return Ok(json!({"state":"message","message":self.projected(m, None)?}));
+                result => {
+                    busy = None;
+                    result
                 }
-                skipped = *seq;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(json!({"state":"timeout","message":null}));
-            }
-            if rows.len() < 100 || rows.last().is_some_and(|r| skipped < r.0) {
-                skipped = 0;
-                std::thread::sleep(remaining.min(Duration::from_millis(100)));
-            }
+            },
+        )?;
+        if let Some(error) = busy {
+            return Err(error);
         }
+        let state = if found.is_some() {
+            "message"
+        } else {
+            "timeout"
+        };
+        Ok(json!({"state":state,"message":found}))
     }
     /// Registered send targets only; presence is not inferred from registration.
     pub fn recipients(&self, owner: &str, bearer: &str, context: &Context<'_>) -> Result<Value> {

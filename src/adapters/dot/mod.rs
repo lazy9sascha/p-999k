@@ -156,7 +156,7 @@ impl Backend for DotBackend {
                 string("body")?,
                 context,
             ),
-            "p-999k_wait" => self.mailbox.wait_filtered(
+            "p-999k_wait" => self.mailbox.wait(
                 owner,
                 bearer,
                 args["timeout_ms"]

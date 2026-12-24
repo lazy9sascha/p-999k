@@ -8,6 +8,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+#[derive(PartialEq, Eq)]
 pub struct DotPolicy {
     principal: String,
     digest: String,

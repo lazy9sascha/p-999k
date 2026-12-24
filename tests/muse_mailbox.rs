@@ -3,7 +3,10 @@ use p_999k::{
     muse_mailbox::{self as m, MailboxError, MuseScope},
 };
 use rusqlite::{Connection, params};
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 struct Fixture {
     _dir: tempfile::TempDir,
     path: PathBuf,
@@ -13,6 +16,9 @@ fn scope() -> MuseScope {
     MuseScope {
         allowed_senders: vec!["alice".into()],
     }
+}
+fn check(path: &Path, scope: &MuseScope) -> m::Result<Option<m::ObservedMessage>> {
+    m::check(path, scope, None, Instant::now() + Duration::from_secs(5))
 }
 impl Fixture {
     fn new() -> Self {
@@ -80,7 +86,7 @@ fn observation_never_advances_or_claims() {
     let first = f.request();
     let second = f.request();
     for _ in 0..2 {
-        assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().id, first);
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, first);
     }
     assert_eq!(
         m::read(&f.path, &second, &scope()).unwrap().state,
@@ -89,7 +95,7 @@ fn observation_never_advances_or_claims() {
     f.untouched(&first);
     f.untouched(&second);
     f.reply(&first, "answer").unwrap();
-    assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().id, second);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, second);
 }
 #[test]
 fn atomic_reply_exact_replay_and_conflict() {
@@ -137,7 +143,7 @@ fn rpc_sender_mailbox_and_unrelated_replies_are_excluded() {
         );
         f.untouched(&id);
     }
-    assert!(m::scan(&f.path, &scope()).unwrap().is_none());
+    assert!(check(&f.path, &scope()).unwrap().is_none());
 }
 #[test]
 fn terminal_observation_does_not_ack_or_reply() {
@@ -148,7 +154,7 @@ fn terminal_observation_does_not_ack_or_reply() {
         m::read(&f.path, &id, &scope()).unwrap().state,
         "reply_received"
     );
-    assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().id, id);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, id);
     assert_eq!(
         f.reply(&id, "answer").unwrap_err().reason,
         "reply_is_terminal"
@@ -166,7 +172,7 @@ fn expired_claims_and_orphan_receipts_require_reconciliation() {
         let id = f.request();
         f.db.execute(&format!("UPDATE messages SET {mutation} WHERE id=?"), [&id])
             .unwrap();
-        assert!(m::scan(&f.path, &scope()).unwrap().is_none());
+        assert!(check(&f.path, &scope()).unwrap().is_none());
         assert_eq!(
             m::read(&f.path, &id, &scope()).unwrap().state,
             "reconciliation_required"
@@ -261,7 +267,7 @@ fn input_and_scope_bounds_are_enforced() {
             allowed_senders: vec!["bad sender".into()],
         },
     ] {
-        assert_eq!(m::scan(&f.path, &scope).unwrap_err().reason, "forbidden");
+        assert_eq!(check(&f.path, &scope).unwrap_err().reason, "forbidden");
     }
     assert_eq!(
         m::read(&f.path, "bad id", &scope()).unwrap_err().reason,
@@ -272,7 +278,7 @@ fn input_and_scope_bounds_are_enforced() {
         params!["é".repeat(8193), id],
     )
     .unwrap();
-    assert!(m::scan(&f.path, &scope()).unwrap().is_none());
+    assert!(check(&f.path, &scope()).unwrap().is_none());
     f.untouched(&id);
 }
 #[test]
@@ -297,32 +303,37 @@ fn prepare_requires_existing_marked_queue() {
 }
 
 #[test]
-fn bounded_pages_skip_malformed_rows_without_hiding_pending_requests() {
+fn malformed_rows_do_not_hide_pending_requests() {
     let f = Fixture::new();
     for _ in 0..101 {
         let id = f.request();
         f.db.execute("UPDATE messages SET body='' WHERE id=?", [id])
             .unwrap();
     }
+    assert!(check(&f.path, &scope()).unwrap().is_none());
     let good = f.request();
-    let first = m::scan_page(&f.path, &scope(), 0, false).unwrap();
-    assert_eq!(first.scanned, m::SCAN_PAGE_SIZE);
-    assert!(first.message.is_none());
-    let second = m::scan_page(&f.path, &scope(), first.next_seq, false).unwrap();
-    assert_eq!(second.scanned, 2);
-    assert_eq!(second.message.unwrap().id, good);
+    for _ in 0..2 {
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, good);
+    }
     f.untouched(&good);
-    // Each new observation starts over, rather than accepting previous progress.
-    let again = m::scan_page(&f.path, &scope(), 0, false).unwrap();
-    assert_eq!(again.next_seq, first.next_seq);
-    assert_eq!(again.scanned, 100);
-    assert!(m::scan(&f.path, &scope()).unwrap().is_none());
-    assert_eq!(
-        m::scan_page(&f.path, &scope(), -1, false)
-            .unwrap_err()
-            .reason,
-        "invalid_scan_position"
-    );
+}
+
+#[test]
+fn a_check_that_the_deadline_stops_is_never_an_empty_result() {
+    let mut f = Fixture::new();
+    let tx = f.db.transaction().unwrap();
+    for i in 0..2000 {
+        tx.execute(
+            "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+             VALUES (?1,?1,'alice','elsewhere','old',1)",
+            [i.to_string()],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let stopped = m::check(&f.path, &scope(), None, Instant::now());
+    assert_eq!(stopped.unwrap_err().reason, "check_incomplete");
+    assert!(check(&f.path, &scope()).unwrap().is_none());
 }
 
 #[test]
@@ -331,26 +342,10 @@ fn pending_request_precedes_older_terminal_and_terminal_repeats_without_ack() {
     let parent = f.send("muse", "alice", None, None, false);
     let terminal = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
     let pending = f.request();
-    assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().id, pending);
-    assert_eq!(
-        m::scan_page(&f.path, &scope(), 0, false)
-            .unwrap()
-            .message
-            .unwrap()
-            .id,
-        pending
-    );
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, pending);
     f.reply(&pending, "answer").unwrap();
     for _ in 0..2 {
-        assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().id, terminal);
-        assert_eq!(
-            m::scan_page(&f.path, &scope(), 0, true)
-                .unwrap()
-                .message
-                .unwrap()
-                .id,
-            terminal
-        );
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, terminal);
         f.untouched(&terminal);
     }
 }
@@ -369,27 +364,17 @@ fn old_rows(f: &Fixture) {
 }
 
 #[test]
-fn mailbox_and_protocol_filters_apply_before_page_bound() {
+fn old_mail_does_not_hide_a_pending_request() {
     let f = Fixture::new();
     old_rows(&f);
+    assert!(check(&f.path, &scope()).unwrap().is_none());
     let pending = f.request();
-    let page = m::scan_page(&f.path, &scope(), 0, false).unwrap();
-    assert_eq!(page.scanned, 1);
-    assert_eq!(page.message.unwrap().id, pending);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, pending);
     f.untouched(&pending);
 }
 
 #[test]
-fn filtered_old_rows_produce_an_empty_page() {
-    let f = Fixture::new();
-    old_rows(&f);
-    let page = m::scan_page(&f.path, &scope(), 0, false).unwrap();
-    assert_eq!(page.scanned, 0);
-    assert!(page.message.is_none());
-}
-
-#[test]
-fn reply_scan_filters_old_requests_before_page_bound() {
+fn old_requests_do_not_hide_an_answer() {
     let f = Fixture::new();
     let original = f.send("muse", "alice", None, None, false);
     for _ in 0..150 {
@@ -402,9 +387,9 @@ fn reply_scan_filters_old_requests_before_page_bound() {
         Some(original.clone()),
         false,
     );
-    let page = m::scan_replies_page(&f.path, &scope(), 0, &original).unwrap();
-    assert_eq!(page.scanned, 1);
-    assert_eq!(page.message.unwrap().id, answer);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let found = m::check(&f.path, &scope(), Some(&original), deadline).unwrap();
+    assert_eq!(found.unwrap().id, answer);
     f.untouched(&answer);
 }
 
@@ -477,7 +462,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     )
     .unwrap();
     assert_eq!(m::read(&f.path, &request, &scope()).unwrap().body, answer);
-    assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().body, answer);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().body, answer);
     f.untouched(&request);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -492,7 +477,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
 }
 
 #[test]
-fn terminal_read_and_scan_accept_16384_utf8_bytes_without_ack() {
+fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     let f = Fixture::new();
     let parent = f.send("muse", "alice", None, None, false);
     let terminal = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
@@ -503,7 +488,7 @@ fn terminal_read_and_scan_accept_16384_utf8_bytes_without_ack() {
     )
     .unwrap();
     assert_eq!(m::read(&f.path, &terminal, &scope()).unwrap().body, answer);
-    assert_eq!(m::scan(&f.path, &scope()).unwrap().unwrap().body, answer);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().body, answer);
     f.untouched(&terminal);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -524,17 +509,17 @@ fn empty_and_large_peer_sets_preserve_sender_isolation() {
     let mut scope = MuseScope {
         allowed_senders: vec![],
     };
-    assert!(m::scan(&f.path, &scope).unwrap().is_none());
+    assert!(check(&f.path, &scope).unwrap().is_none());
     assert_eq!(
         m::read(&f.path, &id, &scope).unwrap_err().reason,
         "message_not_available"
     );
     assert!(m::reply(&f.path, &id, "answer", || Ok(scope.clone())).is_err());
     scope.allowed_senders = (0..33).map(|i| format!("peer-{i}")).collect();
-    assert!(m::scan(&f.path, &scope).unwrap().is_none());
+    assert!(check(&f.path, &scope).unwrap().is_none());
     scope.allowed_senders.push("alice".into());
     assert_eq!(m::read(&f.path, &id, &scope).unwrap().id, id);
-    assert_eq!(m::scan(&f.path, &scope).unwrap().unwrap().id, id);
+    assert_eq!(check(&f.path, &scope).unwrap().unwrap().id, id);
     let first = m::reply(&f.path, &id, "answer", || Ok(scope.clone())).unwrap();
     scope.allowed_senders.retain(|peer| peer != "alice");
     assert_eq!(

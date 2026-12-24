@@ -1,11 +1,20 @@
 use p_999k::{Envelope, Queue, grok_mailbox as m};
 use rusqlite::{Connection, params};
-use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+use std::{
+    fs::Permissions,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn scope() -> m::GrokScope {
     m::GrokScope {
         allowed_senders: vec!["alice".into()],
     }
+}
+
+fn check(path: &Path, scope: &m::GrokScope) -> m::Result<Option<m::ObservedMessage>> {
+    m::check(path, scope, None, Instant::now() + Duration::from_secs(5))
 }
 
 fn envelope(sender: &str, recipient: &str) -> Envelope {
@@ -40,7 +49,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
         .message
         .id;
     assert_eq!(m::read(&path, &id, &scope()).unwrap().body, body);
-    assert_eq!(m::scan(&path, &scope()).unwrap().unwrap().body, body);
+    assert_eq!(check(&path, &scope()).unwrap().unwrap().body, body);
     let db = Connection::open(&path).unwrap();
     let oversized = format!("{body}x");
     db.execute(
@@ -75,7 +84,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
 }
 
 #[test]
-fn mailbox_and_protocol_filters_apply_before_page_bound() {
+fn old_mail_does_not_hide_a_pending_request() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("queue.db");
     let mut queue = Queue::open(&path).unwrap();
@@ -99,9 +108,7 @@ fn mailbox_and_protocol_filters_apply_before_page_bound() {
         .unwrap()
         .message
         .id;
-    let page = m::scan_page(&path, &scope(), 0, false).unwrap();
-    assert_eq!(page.scanned, 1);
-    assert_eq!(page.message.unwrap().id, pending);
+    assert_eq!(check(&path, &scope()).unwrap().unwrap().id, pending);
     let untouched: (i64, Option<String>, Option<i64>) = Connection::open(&path)
         .unwrap()
         .query_row(

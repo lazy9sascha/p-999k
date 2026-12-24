@@ -11,7 +11,7 @@ use crate::{auth, mcp_sdk};
 use p_999k::Envelope;
 use p_999k::mailbox_catalog as catalog;
 use p_999k::muse_mailbox::{self, MailboxError, MuseScope};
-use p_999k::{Error, Queue, inbox_page};
+use p_999k::{Error, Queue, inbox_page, open_mail};
 use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
@@ -30,7 +30,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
 };
 use std::{
     io,
@@ -149,7 +148,7 @@ fn muse_fault(error: MailboxError) -> Fault {
         | "reply_conflict"
         | "reconciliation_required"
         | "existing_claim_requires_reconciliation" => 409,
-        "storage_unavailable" | "auth_unavailable" => 503,
+        "check_incomplete" | "storage_unavailable" | "auth_unavailable" => 503,
         _ => 400,
     };
     (status, error.reason)
@@ -305,60 +304,23 @@ fn call_muse_tool(
                 return Err((409, "wait_busy"));
             }
             let _waiting = MuseWaitGuard(&state.waiting);
-            let until = deadline.min(Instant::now() + Duration::from_millis(timeout));
-            // Internal raw-page position only. It is never accepted from
-            // clients, persisted, returned as a cursor, or treated as ACK.
-            // Requests take priority so a repeated terminal answer cannot
-            // hide a pending request. Terminal observation still does not ACK.
-            // A wait for one original reads only terminal pages.
-            let mut after_seq = 0;
-            let mut terminal = original.is_some();
-            loop {
-                let scope =
-                    state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
-                if timeout != 0 && Instant::now() >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                let page = match original {
-                    Some(original) => {
-                        muse_mailbox::scan_replies_page(&state.db, &scope, after_seq, original)
-                    }
-                    None => muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal),
-                }
-                .map_err(muse_fault)?;
-                let current =
-                    state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
-                if timeout != 0 && Instant::now() >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                if let Some(observed) = page.message {
-                    if !current.allowed_senders.contains(&observed.sender) {
-                        return Err((403, "forbidden"));
-                    }
-                    break json!({"state":"message","message":observed});
-                }
-                if page.scanned == muse_mailbox::SCAN_PAGE_SIZE {
-                    if timeout == 0 {
-                        // Do not misreport an incomplete zero-wait scan as
-                        // an empty mailbox. Use a bounded wait or read by ID.
-                        return Err((503, "observation_budget_exhausted"));
-                    }
-                    after_seq = page.next_seq;
-                    continue;
-                }
-                if !terminal {
-                    terminal = true;
-                    after_seq = 0;
-                    continue;
-                }
-                let now = Instant::now();
-                if timeout == 0 || now >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                after_seq = 0;
-                terminal = original.is_some();
-                thread::sleep((until - now).min(Duration::from_millis(100)));
-            }
+            // Requests take priority so an unconfirmed answer cannot hide one.
+            // Observation does not ACK, and no position is kept between calls.
+            let until = Instant::now() + Duration::from_millis(timeout);
+            let found = open_mail::poll(
+                until,
+                deadline,
+                || state.scope(authorization, auth::MuseOperation::Wait, active, deadline),
+                |scope| {
+                    muse_mailbox::check(&state.db, scope, original, deadline).map_err(muse_fault)
+                },
+            )?;
+            let state = if found.is_some() {
+                "message"
+            } else {
+                "timeout"
+            };
+            json!({"state":state,"message":found})
         }
         "p-999k_reply" => {
             let args = registered_mailbox_fields(arguments, &["message_id", "body"], &[])?;

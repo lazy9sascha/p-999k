@@ -1,11 +1,11 @@
 //! Per-agent compatibility surface for the shared deferred mailbox engine.
 use crate::deferred_mailbox::{self as engine, Mailbox};
 use serde::Serialize;
-use std::path::Path;
+use std::{path::Path, time::Instant};
 pub const MAX_TEXT: usize = 16384;
 /// Host checks authenticated principal, mailbox and operation before constructing this.
 /// Deliberately not deserializable from client JSON.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrokScope {
     pub allowed_senders: Vec<String>,
 }
@@ -44,15 +44,6 @@ pub struct Completion {
     pub reply_id: String,
     pub duplicate: bool,
 }
-/// A bounded internal scan page. Never serialize this as client cursor progress.
-#[derive(Debug)]
-pub struct ScanPage {
-    pub message: Option<ObservedMessage>,
-    pub next_seq: i64,
-    pub scanned: usize,
-}
-pub const SCAN_PAGE_SIZE: usize = 100;
-
 impl From<engine::MailboxError> for MailboxError {
     fn from(error: engine::MailboxError) -> Self {
         Self::new(error.reason)
@@ -83,15 +74,6 @@ impl From<engine::Completion> for Completion {
         }
     }
 }
-impl From<engine::ScanPage> for ScanPage {
-    fn from(page: engine::ScanPage) -> Self {
-        Self {
-            message: page.message.map(Into::into),
-            next_seq: page.next_seq,
-            scanned: page.scanned,
-        }
-    }
-}
 pub fn prepare(p: impl AsRef<Path>) -> Result<()> {
     Mailbox::Grok.prepare(p).map_err(Into::into)
 }
@@ -113,32 +95,16 @@ pub fn wake_candidate(
         .wake_candidate(path, id, &scope.allowed_senders)
         .map_err(Into::into)
 }
-pub fn scan(p: impl AsRef<Path>, s: &GrokScope) -> Result<Option<ObservedMessage>> {
+/// The complete open-mail check of one wait poll.
+pub fn check(
+    p: impl AsRef<Path>,
+    s: &GrokScope,
+    original: Option<&str>,
+    deadline: Instant,
+) -> Result<Option<ObservedMessage>> {
     Mailbox::Grok
-        .scan(p, &s.allowed_senders)
+        .check(p, &s.allowed_senders, original, deadline)
         .map(|message| message.map(Into::into))
-        .map_err(Into::into)
-}
-pub fn scan_page(
-    p: impl AsRef<Path>,
-    s: &GrokScope,
-    after_seq: i64,
-    terminal: bool,
-) -> Result<ScanPage> {
-    Mailbox::Grok
-        .scan_page(p, &s.allowed_senders, after_seq, terminal)
-        .map(Into::into)
-        .map_err(Into::into)
-}
-pub fn scan_replies_page(
-    p: impl AsRef<Path>,
-    s: &GrokScope,
-    after_seq: i64,
-    original: &str,
-) -> Result<ScanPage> {
-    Mailbox::Grok
-        .scan_replies_page(p, &s.allowed_senders, after_seq, original)
-        .map(Into::into)
         .map_err(Into::into)
 }
 pub fn reply(

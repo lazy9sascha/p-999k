@@ -156,43 +156,6 @@ impl Queue {
             "message_id":message.id,"conversation_id":message.conversation_id,"correlation_id":e.correlation_id,"in_reply_to":e.in_reply_to,"state":state,"reply_id":reply_id}),
         )
     }
-    pub const ORDINARY_SCAN_PAGE_SIZE: usize = 100;
-
-    /// Observe requests by default, or answers to one original. Filter before the page limit.
-    /// Keep sequence positions for rows that are not readable by exact observation.
-    /// No claim, ACK or schema changes.
-    pub fn scan_ordinary(
-        &self,
-        recipient: &str,
-        after_seq: i64,
-        in_reply_to: Option<&str>,
-    ) -> Result<Vec<(i64, Option<Message>)>> {
-        nonempty(recipient)?;
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT seq,id FROM messages WHERE recipient=?1 AND seq>?2
-             AND ((?4 IS NULL AND in_reply_to IS NULL) OR (?4 IS NOT NULL AND in_reply_to=?4))
-             AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL AND attempts=0
-             AND receipt IS NULL AND (lease_until_ms IS NULL OR lease_until_ms<=?3)
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-             ORDER BY seq LIMIT {}",
-            Self::ORDINARY_SCAN_PAGE_SIZE
-        ))?;
-        let ids = statement
-            .query_map(
-                params![recipient, after_seq, now_ms()?, in_reply_to],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        // Use the same stored-envelope bounds as direct observation.
-        ids.into_iter()
-            .map(|(seq, id)| match self.observe_ordinary(&id, recipient) {
-                Ok(message) => Ok((seq, Some(message))),
-                Err(Error::NotFound) => Ok((seq, None)),
-                Err(error) => Err(error),
-            })
-            .collect()
-    }
-
     /// Newest page first; each returned page is in queue order.
     /// Zero visible rows are indistinguishable from an unknown conversation.
     pub fn read_thread(
@@ -607,7 +570,7 @@ impl Queue {
         }))
     }
 
-    fn open_inspection_queue(path: &Path) -> Result<Connection> {
+    pub(crate) fn open_inspection_queue(path: &Path) -> Result<Connection> {
         use rusqlite::OpenFlags;
 
         let mut file = private_file::open_private_file(path)

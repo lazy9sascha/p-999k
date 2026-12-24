@@ -112,6 +112,10 @@ fn agents_share_queue_but_not_messages_or_reply_bindings() {
     assert_eq!(grok_bound, grok_id);
 }
 
+fn deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 #[test]
 fn existing_scope_differences_and_unbounded_peer_counts_remain() {
     let dir = tempfile::tempdir().unwrap();
@@ -121,43 +125,51 @@ fn existing_scope_differences_and_unbounded_peer_counts_remain() {
         prepare(&db, mailbox);
     }
     assert_eq!(
-        muse::scan(
+        muse::check(
             &db,
             &muse::MuseScope {
                 allowed_senders: vec!["muse".into()]
-            }
+            },
+            None,
+            deadline()
         )
         .unwrap_err()
         .reason,
         "forbidden"
     );
     assert!(
-        grok::scan(
+        grok::check(
             &db,
             &grok::GrokScope {
                 allowed_senders: vec!["grok-bot".into()]
-            }
+            },
+            None,
+            deadline()
         )
         .unwrap()
         .is_none()
     );
     for peers in [vec![], (0..64).map(|i| format!("peer-{i}")).collect()] {
         assert!(
-            muse::scan(
+            muse::check(
                 &db,
                 &muse::MuseScope {
                     allowed_senders: peers.clone()
-                }
+                },
+                None,
+                deadline()
             )
             .unwrap()
             .is_none()
         );
         assert!(
-            grok::scan(
+            grok::check(
                 &db,
                 &grok::GrokScope {
                     allowed_senders: peers
-                }
+                },
+                None,
+                deadline()
             )
             .unwrap()
             .is_none()
@@ -212,8 +224,6 @@ impl AdapterOwned for muse::ObservedMessage {}
 impl AdapterOwned for grok::ObservedMessage {}
 impl AdapterOwned for muse::Completion {}
 impl AdapterOwned for grok::Completion {}
-impl AdapterOwned for muse::ScanPage {}
-impl AdapterOwned for grok::ScanPage {}
 #[test]
 fn each_adapter_keeps_its_nominal_public_types() {
     fn accepts<T: AdapterOwned>() {}
@@ -223,6 +233,4 @@ fn each_adapter_keeps_its_nominal_public_types() {
     accepts::<grok::ObservedMessage>();
     accepts::<muse::Completion>();
     accepts::<grok::Completion>();
-    accepts::<muse::ScanPage>();
-    accepts::<grok::ScanPage>();
 }

@@ -246,7 +246,7 @@ pub fn execute(
                     lease,
                     now_ms,
                     false,
-                    Some(crate::ReceiveSelection::Observed(seq, &id, None)),
+                    Some(crate::ReceiveSelection::Observed(seq, &id)),
                     |conn, delivery| {
                         if let Some(delivery) = delivery {
                             if delivery.attempt == 1 {

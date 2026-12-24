@@ -1,0 +1,447 @@
+//! The one open-mail check. Every `p-999k_wait` path and `999k doctor` use it.
+//!
+//! The SQL holds each delivery condition and the permitted senders. It has no row limit,
+//! so an empty result always means that the check read the full queue. The caller holds
+//! the credential checks; this module changes no delivery state.
+use crate::{
+    COLUMNS, Error, Message, Queue, conversation, deferred_mailbox, dot_mailbox,
+    mailbox_catalog::{self, Adapter},
+    mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
+    mailbox_tools::ordinary_request_limit,
+    now_ms, read_message,
+};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, named_params};
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const MAX_ANSWER_BYTES: usize = 16384;
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Which open mail a caller wants. Requests always come before answers.
+#[derive(Clone, Copy)]
+pub enum Select<'a> {
+    Requests,
+    /// The oldest request. Without one, the oldest answer after this queue position.
+    RequestsThenAnswers {
+        after: i64,
+    },
+    /// Only an answer to this original, which this mailbox sent.
+    AnswerTo {
+        original: &'a str,
+        after: i64,
+    },
+}
+
+#[derive(Debug)]
+pub enum Fault {
+    /// The request deadline stopped the check. This is never an empty result.
+    Incomplete,
+    /// The original or the answer that the caller named has a damaged stored value.
+    Damaged,
+    Storage(rusqlite::Error),
+}
+impl Fault {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Incomplete => "check_incomplete",
+            Self::Damaged | Self::Storage(_) => "storage_unavailable",
+        }
+    }
+}
+impl From<rusqlite::Error> for Fault {
+    fn from(error: rusqlite::Error) -> Self {
+        if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
+            Self::Incomplete
+        } else {
+            Self::Storage(error)
+        }
+    }
+}
+impl From<Error> for Fault {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Database(error) => error.into(),
+            _ => Self::Storage(rusqlite::Error::InvalidQuery),
+        }
+    }
+}
+
+/// Only a wrong stored value is a fault of one row. A schema, disk or permission fault is
+/// an error of the whole check.
+fn is_row_fault(error: &rusqlite::Error) -> bool {
+    use rusqlite::Error::{
+        FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
+    };
+    matches!(
+        error,
+        FromSqlConversionFailure(..)
+            | IntegralValueOutOfRange(..)
+            | InvalidColumnType(..)
+            | Utf8Error(..)
+    )
+}
+
+/// Counts only. It never holds an ID, a sender or a body.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Inspection {
+    pub damaged: usize,
+    pub unconfirmed_answers: usize,
+}
+
+/// Check now, then again until `until`. A found message wins over the end of the wait, but
+/// not over `authorize`, which runs before and after each check. When its result changed
+/// during a check, the check starts again. No sleep passes the end of the wait.
+/// `deadline` is the limit of the whole request.
+pub fn poll<S: PartialEq, T, E>(
+    until: Instant,
+    deadline: Instant,
+    mut authorize: impl FnMut() -> Result<S, E>,
+    mut check: impl FnMut(&S) -> Result<Option<T>, E>,
+) -> Result<Option<T>, E> {
+    loop {
+        let mut scope = authorize()?;
+        let found = loop {
+            let found = check(&scope)?;
+            let current = authorize()?;
+            if current == scope {
+                break found;
+            }
+            scope = current;
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+        let remaining = until
+            .min(deadline)
+            .saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(remaining.min(POLL_INTERVAL));
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+    }
+}
+
+/// The oldest open message that `mailbox` can read, from one snapshot.
+pub(crate) fn first(
+    connection: &mut Connection,
+    mailbox: &str,
+    senders: &[String],
+    select: Select<'_>,
+    deadline: Instant,
+) -> Result<Option<Message>, Fault> {
+    let oldest = |c: &Connection, kind| {
+        let (mut found, mut damaged) = (None, false);
+        visit(c, mailbox, senders, kind, |row| {
+            match row {
+                Stored::Readable(message) => found = Some(message),
+                Stored::Damaged => damaged = true,
+                Stored::Unreadable => {}
+            }
+            found.is_none()
+        })?;
+        Ok::<_, Fault>((found, damaged))
+    };
+    within(connection, deadline, |c| match select {
+        Select::Requests => Ok(oldest(c, Kind::Request)?.0),
+        Select::RequestsThenAnswers { after } => match oldest(c, Kind::Request)?.0 {
+            Some(request) => Ok(Some(request)),
+            None => Ok(oldest(c, Kind::Answer { to: None, after })?.0),
+        },
+        Select::AnswerTo { original, after } => {
+            // Do not report "no answer yet" when a damaged value hides the result.
+            let readable = c
+                .query_row(
+                    &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND sender=?2"),
+                    [original, mailbox],
+                    |row| match read_message(row) {
+                        Ok(_) => Ok(true),
+                        Err(error) if is_row_fault(&error) => Ok(false),
+                        Err(error) => Err(error),
+                    },
+                )
+                .optional()?;
+            let to = Some(original);
+            match oldest(c, Kind::Answer { to, after })? {
+                _ if readable == Some(false) => Err(Fault::Damaged),
+                (None, true) => Err(Fault::Damaged),
+                (found, _) => Ok(found),
+            }
+        }
+    })
+}
+
+/// Run `read` in one snapshot and stop its SQL at `deadline`. The snapshot is the fixed
+/// upper sequence of the check. Mail that arrives later belongs to the next check.
+fn within<T>(
+    connection: &mut Connection,
+    deadline: Instant,
+    read: impl FnOnce(&Connection) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    connection.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+    let result = connection
+        .transaction()
+        .map_err(Fault::from)
+        .and_then(|snapshot| read(&snapshot));
+    connection.progress_handler(0, None::<fn() -> bool>)?;
+    result
+}
+
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Request,
+    Answer { to: Option<&'a str>, after: i64 },
+}
+
+enum Stored {
+    Readable(Message),
+    /// The row breaks a limit of this mailbox, for example its request size.
+    Unreadable,
+    /// A stored value has a wrong type or is not UTF-8.
+    Damaged,
+}
+
+fn reply_table(adapter: Adapter) -> Option<ReplyTable> {
+    match adapter {
+        Adapter::Muse => Some(ReplyTable::Muse),
+        Adapter::Grok => Some(ReplyTable::Grok),
+        Adapter::Dot => Some(ReplyTable::Dot),
+        Adapter::SharedMailbox | Adapter::Receiver => None,
+    }
+}
+
+/// Give each open row to `keep_going`, oldest first, until it returns false.
+fn visit(
+    c: &Connection,
+    mailbox: &str,
+    senders: &[String],
+    kind: Kind<'_>,
+    mut keep_going: impl FnMut(Stored) -> bool,
+) -> Result<(), Fault> {
+    let profile = mailbox_catalog::http_by_id(mailbox);
+    let adapter = profile.map_or(Adapter::SharedMailbox, |profile| profile.adapter);
+    let mut unanswered = "";
+    let stored_reply;
+    if let Some(table) = reply_table(adapter).map(ReplyTable::name)
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get(0),
+        )?
+    {
+        stored_reply = format!("AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)");
+        unanswered = &stored_reply;
+    }
+    // The CLI and Orca relay accounts accept only the answer that was stored with the ACK
+    // of the original. A linked row alone does not complete their request.
+    let committed = if profile.is_some_and(|profile| profile.private_only) {
+        "AND (m.in_reply_to IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
+             AND p.acknowledged_at_ms IS NOT NULL AND p.conversation_id=m.conversation_id)
+         AND NOT EXISTS(SELECT 1 FROM messages e WHERE e.in_reply_to=m.in_reply_to AND e.seq<m.seq
+             AND e.sender=m.sender AND e.recipient=m.recipient AND e.correlation_id=m.correlation_id
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=e.id)))"
+    } else {
+        ""
+    };
+    let request_bytes = ordinary_request_limit(mailbox);
+    // An empty body stands for one over the limit, so that no read loads it.
+    let mut statement = c.prepare(&format!(
+        "SELECT m.id,m.sender,m.recipient,
+             CASE WHEN length(CAST(m.body AS BLOB))<=CASE WHEN m.in_reply_to IS NULL
+                 THEN {request_bytes} ELSE {MAX_ANSWER_BYTES} END THEN m.body ELSE '' END,
+             m.correlation_id,m.in_reply_to,m.idempotency_key,m.created_at_ms,m.conversation_id
+         FROM messages m
+         WHERE m.recipient=:mailbox AND m.acknowledged_at_ms IS NULL
+         AND m.dead_lettered_at_ms IS NULL AND m.attempts=0 AND m.receipt IS NULL
+         AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=:now)
+         AND m.sender IN (SELECT value FROM json_each(:senders))
+         AND CASE WHEN :answers THEN m.in_reply_to IS NOT NULL AND m.seq>:after
+             AND (:original IS NULL OR m.in_reply_to=:original) ELSE m.in_reply_to IS NULL END
+         AND {PLAIN_MESSAGE} {unanswered} {committed}
+         ORDER BY m.seq"
+    ))?;
+    let (answers, original, after) = match kind {
+        Kind::Request => (false, None, 0),
+        Kind::Answer { to, after } => (true, to, after),
+    };
+    let mut rows = statement.query(named_params! {
+        ":mailbox": mailbox, ":now": now_ms()?, ":after": after, ":original": original,
+        ":answers": answers, ":senders": json!(senders).to_string(),
+    })?;
+    while let Some(row) = rows.next()? {
+        if !keep_going(classify(c, adapter, row)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, Fault> {
+    let message = match read_message(row) {
+        Ok(message) => message,
+        Err(error) if is_row_fault(&error) => return Ok(Stored::Damaged),
+        Err(error) => return Err(error.into()),
+    };
+    let readable = match adapter {
+        Adapter::Muse | Adapter::Grok => deferred_mailbox::readable(&message),
+        Adapter::Dot => {
+            dot_mailbox::readable(&message)
+                && match conversation::load(c, &message.id) {
+                    Ok(context) => {
+                        context.is_none_or(|context| context.validate(&message.envelope).is_ok())
+                    }
+                    Err(Error::Database(error)) if !is_row_fault(&error) => {
+                        return Err(error.into());
+                    }
+                    Err(_) => false,
+                }
+        }
+        Adapter::SharedMailbox | Adapter::Receiver => shared_readable(&message),
+    };
+    Ok(if readable {
+        Stored::Readable(message)
+    } else {
+        Stored::Unreadable
+    })
+}
+
+/// The bounds of [`Queue::observe_ordinary`], which serves `read` on the shared routes.
+fn shared_readable(message: &Message) -> bool {
+    let e = &message.envelope;
+    !message.id.trim().is_empty()
+        && !e.body.is_empty()
+        && [Some(&message.id), Some(&e.sender), Some(&e.recipient)]
+            .into_iter()
+            .chain([&e.correlation_id, &e.in_reply_to, &e.idempotency_key].map(Option::as_ref))
+            .flatten()
+            .all(|value| value.len() <= 128)
+}
+
+impl Queue {
+    pub fn open_mail(
+        &mut self,
+        mailbox: &str,
+        senders: &[String],
+        select: Select<'_>,
+        deadline: Instant,
+    ) -> Result<Option<Message>, Fault> {
+        first(&mut self.connection, mailbox, senders, select, deadline)
+    }
+}
+
+/// Run the same check on a read-only connection, over all open mail, for `999k doctor`.
+/// An answer counts as unconfirmed when it is older than `answer_age`, and only on a
+/// mailbox whose peer must confirm it.
+pub fn inspect(
+    path: &Path,
+    mailbox: &str,
+    senders: &[String],
+    answer_age: Duration,
+    deadline: Instant,
+) -> Result<Inspection, Fault> {
+    let oldest_new = now_ms()?.saturating_sub(answer_age.as_millis() as i64);
+    // The shared-route clients read their answer by its original and do not confirm it.
+    let confirms = mailbox_catalog::http_by_id(mailbox)
+        .is_some_and(|profile| reply_table(profile.adapter).is_some());
+    within(&mut Queue::open_inspection_queue(path)?, deadline, |c| {
+        let mut report = Inspection::default();
+        for kind in [Kind::Request, Kind::Answer { to: None, after: 0 }] {
+            visit(c, mailbox, senders, kind, |row| {
+                match row {
+                    Stored::Readable(message) => {
+                        report.unconfirmed_answers += usize::from(
+                            confirms
+                                && message.envelope.in_reply_to.is_some()
+                                && message.created_at_ms <= oldest_new,
+                        );
+                    }
+                    Stored::Unreadable | Stored::Damaged => report.damaged += 1,
+                }
+                true
+            })?;
+        }
+        // The check cannot see a row when a value that it compares has a wrong type.
+        let hidden: i64 = c.query_row(
+            "SELECT count(*) FROM messages m WHERE m.recipient=?1
+             AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+             AND (typeof(m.sender)<>'text' OR typeof(m.attempts)<>'integer'
+                 OR typeof(m.receipt) NOT IN ('text','null')
+                 OR typeof(m.lease_until_ms) NOT IN ('integer','null'))",
+            [mailbox],
+            |row| row.get(0),
+        )?;
+        report.damaged += hidden as usize;
+        Ok(report)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn soon(ms: u64) -> Instant {
+        Instant::now() + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_found_message_wins_over_the_clock_but_not_over_the_authority() {
+        let late = |_: &()| {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok::<_, &str>(Some("mail"))
+        };
+        assert_eq!(poll(soon(1), soon(1000), || Ok(()), late), Ok(Some("mail")));
+        let calls = Cell::new(0);
+        let closed = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Ok(())
+            } else {
+                Err("closed")
+            }
+        };
+        assert_eq!(poll(soon(1000), soon(1000), closed, late), Err("closed"));
+    }
+
+    #[test]
+    fn changed_senders_start_the_check_again() {
+        let calls = Cell::new(0);
+        // The first check runs for a sender that is revoked before it ends.
+        let senders = || {
+            calls.set(calls.get() + 1);
+            Ok::<_, ()>(vec![if calls.get() == 1 { "revoked" } else { "peer" }])
+        };
+        let found = poll(soon(0), soon(1000), senders, |senders| Ok(Some(senders[0])));
+        assert_eq!(found, Ok(Some("peer")));
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn an_empty_wait_ends_on_time() {
+        let started = Instant::now();
+        let none = |_: &()| Ok::<Option<()>, ()>(None);
+        assert_eq!(poll(soon(130), soon(5000), || Ok(()), none), Ok(None));
+        assert!((130..230).contains(&started.elapsed().as_millis()));
+    }
+
+    #[test]
+    fn a_schema_fault_is_an_error_and_not_an_empty_mailbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path().join("queue.sqlite3")).unwrap();
+        let senders = ["peer".to_owned()];
+        let check =
+            |queue: &mut Queue| queue.open_mail("muse", &senders, Select::Requests, soon(1000));
+        assert!(matches!(check(&mut queue), Ok(None)));
+        queue
+            .connection
+            .execute_batch("CREATE TABLE muse_mailbox_replies(wrong TEXT)")
+            .unwrap();
+        assert!(matches!(check(&mut queue), Err(Fault::Storage(_))));
+    }
+}

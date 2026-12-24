@@ -1,7 +1,7 @@
 //! Synthetic Muse MCP requests through the production SDK handler.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::PermissionsExt;
+use std::{os::unix::fs::PermissionsExt, thread};
 
 struct Fixture {
     _dir: tempfile::TempDir,

@@ -12,6 +12,7 @@ use p_999k::{
     mailbox_tools::{
         READ_THREAD, common_ordinary_body_is_valid, correlation_is_readable, inbox_tool,
     },
+    open_mail::{self, Select},
     registration,
 };
 use serde::Deserialize;
@@ -130,6 +131,9 @@ impl Profile {
     }
     fn read_peers(&self, headers: &[Vec<u8>]) -> Result<Vec<String>, Fault> {
         self.mailbox_authority(headers, Operation::Read)?;
+        self.known_peers()
+    }
+    fn known_peers(&self) -> Result<Vec<String>, Fault> {
         let mut peers = if self.local() {
             Vec::new()
         } else {
@@ -160,22 +164,6 @@ impl Profile {
             validate_terminal(message, &parent, self.mailbox())?;
         }
         self.registered_sender(&message.envelope.sender)
-    }
-    /// The CLI and Orca relay accounts wait only for the answer committed with the
-    /// original's ACK. A linked row alone does not complete their request.
-    fn committed_answer(&self, queue: &Queue, reply: &Message) -> Result<bool, Fault> {
-        if !matches!(self.mailbox(), "project-cli" | "orca-relay") {
-            return Ok(true);
-        }
-        let Some(parent_id) = &reply.envelope.in_reply_to else {
-            return Ok(false);
-        };
-        let sender = &reply.envelope.sender;
-        let parent = queue.observe_ordinary(parent_id, sender).map_err(mapped)?;
-        let stored = queue
-            .acknowledged_reply_id(parent_id, sender)
-            .map_err(mapped)?;
-        Ok(parent.conversation_id == reply.conversation_id && stored.as_ref() == Some(&reply.id))
     }
     #[cfg(test)]
     fn call(&self, headers: &[Vec<u8>], name: &str, args: Value) -> Result<Value, Fault> {
@@ -270,50 +258,29 @@ impl Profile {
                 {
                     return Err((400, "invalid_fields"));
                 }
-                let deadline = Instant::now() + Duration::from_millis(b.timeout_ms);
-                loop {
-                    check_open()?;
-                    self.mailbox_authority(headers, Operation::Wait)?;
-                    let queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                    let mut after = 0;
-                    loop {
+                let select = match b.in_reply_to.as_deref() {
+                    Some(original) => Select::AnswerTo { original, after: 0 },
+                    None => Select::Requests,
+                };
+                let until = Instant::now() + Duration::from_millis(b.timeout_ms);
+                let found = open_mail::poll(
+                    until,
+                    deadline,
+                    || {
                         check_open()?;
-                        let page = queue
-                            .scan_ordinary(self.mailbox(), after, b.in_reply_to.as_deref())
-                            .map_err(mapped)?;
-                        let count = page.len();
-                        for (seq, message) in page {
-                            after = seq;
-                            let Some(message) = message else { continue };
-                            match self.observed(&queue, &message) {
-                                Ok(()) => {}
-                                Err((403 | 404, _)) => continue,
-                                Err(fault) => return Err(fault),
-                            }
-                            if b.in_reply_to.is_some()
-                                && !self.committed_answer(&queue, &message)?
-                            {
-                                continue;
-                            }
-                            check_open()?;
-                            self.mailbox_authority(headers, Operation::Wait)?;
-                            return Ok(json!({"message":observe_json(message)?}));
-                        }
-                        if count < Queue::ORDINARY_SCAN_PAGE_SIZE {
-                            break;
-                        }
-                        if b.timeout_ms == 0 {
-                            return Err((503, "observation_budget_exhausted"));
-                        }
-                        if Instant::now() >= deadline {
-                            break;
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        return Ok(json!({"message":null}));
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                        self.mailbox_authority(headers, Operation::Wait)?;
+                        self.known_peers()
+                    },
+                    |senders| {
+                        Queue::open_existing(&self.db)
+                            .map_err(mapped)?
+                            .open_mail(self.mailbox(), senders, select, deadline)
+                            .map_err(|fault| (503, fault.reason()))
+                    },
+                )?
+                .map(observe_json)
+                .transpose()?;
+                Ok(json!({"message":found}))
             }
             "p-999k_confirm_terminal" => {
                 let b: Read = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
@@ -1219,7 +1186,7 @@ mod tests {
         assert_eq!(count(&p), (3, 0, 0));
     }
     #[test]
-    fn wait_distinguishes_unreadable_partial_and_full_pages() {
+    fn unreadable_rows_never_hide_a_request() {
         let (_d, p) = fixture();
         let mut q = Queue::open_existing(&p.db).unwrap();
         let mut unreadable = envelope("dot", "codex-cloud");
@@ -1228,13 +1195,14 @@ mod tests {
         let wait = |timeout_ms| p.call(&headers(), "p-999k_wait", json!({"timeout_ms":timeout_ms}));
         assert_eq!(wait(0).unwrap(), json!({"message":null}));
 
-        for _ in 1..Queue::ORDINARY_SCAN_PAGE_SIZE {
+        for _ in 0..120 {
             q.send(envelope("unregistered", "codex-cloud")).unwrap();
         }
         let visible = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
-        assert_eq!(wait(0), Err((503, "observation_budget_exhausted")));
-        assert_eq!(wait(2_000).unwrap()["message"]["id"], visible);
-        assert_eq!(count(&p), (Queue::ORDINARY_SCAN_PAGE_SIZE as i64 + 1, 0, 0));
+        for timeout_ms in [0, 1, 2_000] {
+            assert_eq!(wait(timeout_ms).unwrap()["message"]["id"], visible);
+        }
+        assert_eq!(count(&p), (122, 0, 0));
     }
     #[test]
     fn deferred_reply_and_wait_preserve_atomicity_and_native_claims() {

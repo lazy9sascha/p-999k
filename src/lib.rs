@@ -36,8 +36,8 @@ pub mod mcp_sdk;
 #[path = "adapters/muse/mod.rs"]
 pub mod muse_mailbox;
 pub mod old_names;
+pub mod open_mail;
 pub mod private_file;
-mod queue_progress;
 mod queue_read;
 pub use queue_read::{DotEventsSnapshot, PeerActivityReport, PeerQueueSnapshot};
 #[path = "receiver/receiver_api.rs"]
@@ -111,7 +111,7 @@ fn refuse_uri(path: &Path) -> Result<()> {
 }
 
 enum ReceiveSelection<'a> {
-    Observed(i64, &'a str, Option<bool>),
+    Observed(i64, &'a str),
     FirstRequest { id: &'a str, sender: &'a str },
 }
 
@@ -696,7 +696,7 @@ impl Queue {
             .checked_add(millis)
             .ok_or(Error::Invalid("lease overflow"))?;
         let (seq, id, first, sender) = match candidate {
-            Some(ReceiveSelection::Observed(seq, id, first)) => (Some(seq), Some(id), first, None),
+            Some(ReceiveSelection::Observed(seq, id)) => (Some(seq), Some(id), None, None),
             Some(ReceiveSelection::FirstRequest { id, sender }) => {
                 (None, Some(id), Some(true), Some(sender))
             }
@@ -1386,20 +1386,14 @@ mod tests {
             idempotency_key: None,
         };
         let id = q.send(envelope.clone()).unwrap().message.id;
-        let sweep = q
-            .start_sweep("b", queue_progress::ObservationQuery::FirstDelivery, || {
-                Ok(())
-            })
-            .unwrap();
+        let open = |q: &mut Queue| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            q.open_mail("b", &["a".into()], open_mail::Select::Requests, deadline)
+                .unwrap()
+                .map(|message| message.id)
+        };
         for _ in 0..3 {
-            q.observe_page(
-                "b",
-                &queue_progress::ObservationQuery::FirstDelivery,
-                &sweep,
-                100,
-                || Ok(()),
-            )
-            .unwrap();
+            assert_eq!(open(&mut q).as_deref(), Some(id.as_str()));
         }
         assert_eq!(
             q.connection
@@ -1463,20 +1457,7 @@ mod tests {
             q.ordinary_metadata(&id, "b").unwrap()["state"],
             "dead_lettered"
         );
-        for query in [
-            queue_progress::ObservationQuery::FirstDelivery,
-            queue_progress::ObservationQuery::Unacknowledged,
-            queue_progress::ObservationQuery::Recovery,
-        ] {
-            let sweep = q.start_sweep("b", query.clone(), || Ok(())).unwrap();
-            assert!(
-                q.observe_page("b", &query, &sweep, 100, || Ok(()))
-                    .unwrap()
-                    .messages
-                    .iter()
-                    .all(|(_, m)| m.id != id)
-            );
-        }
+        assert_eq!(open(&mut q), None);
         drop(q);
         let q = Queue::open_existing(&path).unwrap();
         assert_eq!(

@@ -1,10 +1,11 @@
 //! Shared deferred mailbox engine for Muse and Grok. Adapters retain their own scope and reply table.
 use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
+use crate::open_mail::{self, Select};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 // Internal UTF-8 body defaults, not vendor acceptance limits.
 pub const MAX_REQUEST_BYTES: usize = 16384;
@@ -105,6 +106,25 @@ fn connect(p: impl AsRef<Path>, ro: bool) -> Result<Connection> {
     Ok(c)
 }
 
+fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<()> {
+    // Requests and replies have the same limit for these readers.
+    const { assert!(MAX_REQUEST_BYTES == MAX_REPLY_BYTES) };
+    body(text, MAX_REPLY_BYTES)?;
+    ids.into_iter()
+        .chain(links.into_iter().flatten().map(String::as_str))
+        .try_for_each(identifier)
+}
+/// The rule that `read` applies to a stored message.
+pub(crate) fn readable(message: &crate::Message) -> bool {
+    let e = &message.envelope;
+    validate(
+        [&message.id, &e.sender],
+        [&e.correlation_id, &e.in_reply_to],
+        &e.body,
+    )
+    .is_ok()
+}
+
 struct Original {
     id: String,
     sender: String,
@@ -133,20 +153,11 @@ impl Original {
         })
     }
     fn validate(&self) -> Result<()> {
-        identifier(&self.id)?;
-        identifier(&self.sender)?;
-        body(
+        validate(
+            [&self.id, &self.sender],
+            [&self.correlation, &self.parent],
             &self.body,
-            if self.parent.is_some() {
-                MAX_REPLY_BYTES
-            } else {
-                MAX_REQUEST_BYTES
-            },
-        )?;
-        for s in [&self.correlation, &self.parent].into_iter().flatten() {
-            identifier(s)?;
-        }
-        Ok(())
+        )
     }
     fn claimed(&self, now: i64) -> bool {
         self.acknowledged.is_some()
@@ -158,15 +169,6 @@ impl Original {
         self.correlation.as_deref().unwrap_or(&self.id)
     }
 }
-
-/// A bounded internal scan page. Never serialize this as client cursor progress.
-#[derive(Debug)]
-pub struct ScanPage {
-    pub message: Option<ObservedMessage>,
-    pub next_seq: i64,
-    pub scanned: usize,
-}
-pub const SCAN_PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mailbox {
@@ -316,135 +318,45 @@ impl Mailbox {
         Ok(Some((message.sender, message.conversation_id)))
     }
 
-    /// Bounded convenience: one pending request page, then one terminal page only
-    /// when the request page is short. None may mean no match or a full unreadable
-    /// page.
-    /// Hosts needing complete observation must use cancellable scan_page sweeps.
-    pub fn scan(&self, p: impl AsRef<Path>, s: &[String]) -> Result<Option<ObservedMessage>> {
-        let page = self.scan_page(p.as_ref(), s, 0, false)?;
-        if page.message.is_some() || page.scanned == SCAN_PAGE_SIZE {
-            return Ok(page.message);
-        }
-        Ok(self.scan_page(p.as_ref(), s, 0, true)?.message)
-    }
-    /// Each page reads at most SCAN_PAGE_SIZE pending rows for this mailbox.
-    /// SQL filters the terminal shape, claim and protocol state before the limit.
-    /// terminal=false observes requests; terminal=true observes answers.
-    /// Exact observation, sender scope, claim and reply-binding checks still apply.
-    /// scanned is the number of pending rows for this mailbox in the selected
-    /// request or answer page, including rows exact observation rejects.
-    /// Trusted host exhausts request pages first, then starts terminal pages at zero.
-    /// Reset both phases each sweep; reauthorize/check cancellation between pages.
-    /// after_seq is ephemeral host state, never client input or durable progress.
-    pub fn scan_page(
+    /// The oldest open request, else the oldest unconfirmed answer. With `original`, only
+    /// an answer to that request. Does not claim or ACK.
+    pub fn check(
         &self,
         p: impl AsRef<Path>,
         s: &[String],
-        after_seq: i64,
-        terminal: bool,
-    ) -> Result<ScanPage> {
-        self.page(p, s, after_seq, terminal, None)
-    }
-    /// The same bounded terminal page, limited to answers to one original that
-    /// this mailbox sent. The scan starts after that original.
-    pub fn scan_replies_page(
-        &self,
-        p: impl AsRef<Path>,
-        s: &[String],
-        after_seq: i64,
-        original: &str,
-    ) -> Result<ScanPage> {
-        identifier(original)?;
-        self.page(p, s, after_seq, true, Some(original))
-    }
-    fn page(
-        &self,
-        p: impl AsRef<Path>,
-        s: &[String],
-        mut after_seq: i64,
-        terminal: bool,
         original: Option<&str>,
-    ) -> Result<ScanPage> {
+        deadline: Instant,
+    ) -> Result<Option<ObservedMessage>> {
         self.scope_valid(s)?;
-        if after_seq < 0 {
-            return Err(MailboxError::new("invalid_scan_position"));
-        }
         let mut c = connect(p, true)?;
-        let tx = c.transaction()?;
-        self.require_prepared(&tx)?;
-        if let Some(original) = original {
-            let sent = tx
-                .query_row(
-                    &format!(
-                        "SELECT seq FROM messages WHERE id=? AND sender='{mailbox}'",
-                        mailbox = self.name()
-                    ),
-                    [original],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(sent) = sent else {
-                return Ok(ScanPage {
-                    message: None,
-                    next_seq: after_seq,
-                    scanned: 0,
-                });
-            };
-            after_seq = after_seq.max(sent);
-        }
-        let now = now_ms()?;
-        let mut stmt = tx.prepare(&format!(
-            "SELECT m.seq,m.id FROM messages m
-             WHERE m.recipient=?1 AND m.seq>?2
-             AND ((?4=0 AND m.in_reply_to IS NULL) OR (?4<>0 AND m.in_reply_to IS NOT NULL))
-             AND (?5 IS NULL OR m.in_reply_to IS ?5)
-             AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
-             AND m.attempts=0 AND m.receipt IS NULL
-             AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=?3)
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)
-             AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)
-             ORDER BY m.seq LIMIT ?6",
-            table = self.table()
-        ))?;
-        let mut rows = stmt.query(params![
-            self.name(),
-            after_seq,
-            now,
-            terminal,
-            original,
-            SCAN_PAGE_SIZE as i64
-        ])?;
-        let mut page = ScanPage {
-            message: None,
-            next_seq: after_seq,
-            scanned: 0,
+        self.require_prepared(&c)?;
+        let select = match original {
+            Some(original) => {
+                identifier(original)?;
+                Select::AnswerTo { original, after: 0 }
+            }
+            None => Select::RequestsThenAnswers { after: 0 },
         };
-        while let Some(row) = rows.next()? {
-            page.next_seq = row.get(0)?;
-            page.scanned += 1;
-            let id: String = row.get(1)?;
-            if identifier(&id).is_err() {
-                continue;
+        let found = open_mail::first(&mut c, self.name(), s, select, deadline)
+            .map_err(|fault| MailboxError::new(fault.reason()))?;
+        Ok(found.map(|message| {
+            let e = message.envelope;
+            ObservedMessage {
+                correlation_id: e.correlation_id.unwrap_or_else(|| message.id.clone()),
+                id: message.id,
+                conversation_id: message.conversation_id,
+                sender: e.sender,
+                recipient: self.name(),
+                body: e.body,
+                state: if e.in_reply_to.is_some() {
+                    "reply_received"
+                } else {
+                    "pending"
+                },
+                in_reply_to: e.in_reply_to,
+                reply_id: None,
             }
-            let r = match self.original(&tx, &id, s) {
-                Ok(r) => r,
-                Err(e)
-                    if matches!(
-                        e.reason,
-                        "message_not_available" | "invalid_body" | "invalid_identifier"
-                    ) =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            if r.claimed(now) || self.binding(&tx, &id)?.is_some() {
-                continue;
-            }
-            page.message = Some(self.observed(&tx, r)?);
-            break;
-        }
-        Ok(page)
+        }))
     }
     /// Revalidates trusted authorization after acquiring the write lock, even on retry.
     pub fn reply(
