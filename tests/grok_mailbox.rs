@@ -2,15 +2,29 @@ use p_999k::{Envelope, Queue, grok_mailbox as m};
 use rusqlite::{Connection, params};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
+fn scope() -> m::GrokScope {
+    m::GrokScope {
+        allowed_senders: vec!["alice".into()],
+    }
+}
+
+fn envelope(sender: &str, recipient: &str) -> Envelope {
+    Envelope {
+        sender: sender.into(),
+        recipient: recipient.into(),
+        body: "synthetic fixture".into(),
+        correlation_id: None,
+        in_reply_to: None,
+        idempotency_key: None,
+    }
+}
+
 #[test]
 fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("queue.db");
     let mut queue = Queue::open(&path).unwrap();
     m::prepare(&path).unwrap();
-    let scope = || m::GrokScope {
-        allowed_senders: vec!["alice".into()],
-    };
     let body = "é".repeat(8192);
     assert_eq!(body.len(), 16384);
     let id = queue
@@ -61,6 +75,45 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
 }
 
 #[test]
+fn mailbox_and_protocol_filters_apply_before_page_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let mut queue = Queue::open(&path).unwrap();
+    m::prepare(&path).unwrap();
+    for _ in 0..150 {
+        queue.send(envelope("alice", "elsewhere")).unwrap();
+    }
+    for _ in 0..150 {
+        let id = queue
+            .send(envelope("alice", "grok-bot"))
+            .unwrap()
+            .message
+            .id;
+        m::reply(&path, &id, "answer", || Ok(scope())).unwrap();
+    }
+    for _ in 0..10 {
+        queue.request(envelope("alice", "grok-bot")).unwrap();
+    }
+    let pending = queue
+        .send(envelope("alice", "grok-bot"))
+        .unwrap()
+        .message
+        .id;
+    let page = m::scan_page(&path, &scope(), 0, false).unwrap();
+    assert_eq!(page.scanned, 1);
+    assert_eq!(page.message.unwrap().id, pending);
+    let untouched: (i64, Option<String>, Option<i64>) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT attempts,receipt,acknowledged_at_ms FROM messages WHERE id=?",
+            [&pending],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(untouched, (0, None, None));
+}
+
+#[test]
 fn grok_wake_accepts_pending_ordinary_and_valid_terminal_in_the_same_scope() {
     let dir = tempfile::Builder::new()
         .permissions(Permissions::from_mode(0o700))
@@ -69,17 +122,6 @@ fn grok_wake_accepts_pending_ordinary_and_valid_terminal_in_the_same_scope() {
     let db = dir.path().join("queue.db");
     let mut queue = Queue::open(&db).unwrap();
     m::prepare(&db).unwrap();
-    let scope = m::GrokScope {
-        allowed_senders: vec!["alice".into()],
-    };
-    let envelope = |sender: &str, recipient: &str| Envelope {
-        sender: sender.into(),
-        recipient: recipient.into(),
-        body: "synthetic fixture".into(),
-        correlation_id: None,
-        in_reply_to: None,
-        idempotency_key: None,
-    };
     let ordinary = queue.send(envelope("alice", "grok-bot")).unwrap().message;
     let parent = queue.send(envelope("grok-bot", "alice")).unwrap().message;
     let mut answer = envelope("alice", "grok-bot");
@@ -96,7 +138,7 @@ fn grok_wake_accepts_pending_ordinary_and_valid_terminal_in_the_same_scope() {
     ] {
         assert!(ids.contains(id));
         assert_eq!(
-            m::wake_candidate(&db, id, &scope).unwrap(),
+            m::wake_candidate(&db, id, &scope()).unwrap(),
             Some(("alice".into(), conversation.clone()))
         );
         let body = p_999k::grok_wake::wake_body(id, conversation);
@@ -105,20 +147,23 @@ fn grok_wake_accepts_pending_ordinary_and_valid_terminal_in_the_same_scope() {
             serde_json::json!({"message_id":id,"conversation_id":conversation,"mailbox":"grok-bot"})
         );
     }
-    assert!(m::wake_candidate(&db, &denied.id, &scope).is_err());
+    assert!(m::wake_candidate(&db, &denied.id, &scope()).is_err());
     let conn = Connection::open(&db).unwrap();
     conn.execute(
         "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
         [&terminal.id],
     )
     .unwrap();
-    assert_eq!(m::wake_candidate(&db, &terminal.id, &scope).unwrap(), None);
+    assert_eq!(
+        m::wake_candidate(&db, &terminal.id, &scope()).unwrap(),
+        None
+    );
     conn.execute(
         "UPDATE messages SET acknowledged_at_ms=NULL, correlation_id='wrong' WHERE id=?",
         [&terminal.id],
     )
     .unwrap();
-    assert!(m::wake_candidate(&db, &terminal.id, &scope).is_err());
+    assert!(m::wake_candidate(&db, &terminal.id, &scope()).is_err());
     let state = dir.path().join(p_999k::grok_wake::STATE_FILE);
     let mut ledger = p_999k::grok_wake::WakeState::load(state.clone());
     ledger.delivered(&ordinary.id);

@@ -354,24 +354,58 @@ fn pending_request_precedes_older_terminal_and_terminal_repeats_without_ack() {
         f.untouched(&terminal);
     }
 }
-#[test]
-fn raw_page_bound_applies_before_mailbox_and_rpc_filters() {
-    let f = Fixture::new();
-    for i in 0..100 {
-        if i % 2 == 0 {
-            f.send("alice", "elsewhere", None, None, false);
-        } else {
-            f.send("alice", "muse", None, None, true);
-        }
+
+fn old_rows(f: &Fixture) {
+    for _ in 0..150 {
+        f.send("alice", "elsewhere", None, None, false);
     }
+    for _ in 0..150 {
+        let id = f.request();
+        f.reply(&id, "answer").unwrap();
+    }
+    for _ in 0..10 {
+        f.send("alice", "muse", None, None, true);
+    }
+}
+
+#[test]
+fn mailbox_and_protocol_filters_apply_before_page_bound() {
+    let f = Fixture::new();
+    old_rows(&f);
     let pending = f.request();
-    let first = m::scan_page(&f.path, &scope(), 0, false).unwrap();
-    assert_eq!(first.scanned, 100);
-    assert!(first.message.is_none());
-    let second = m::scan_page(&f.path, &scope(), first.next_seq, false).unwrap();
-    assert_eq!(second.scanned, 1);
-    assert_eq!(second.message.unwrap().id, pending);
+    let page = m::scan_page(&f.path, &scope(), 0, false).unwrap();
+    assert_eq!(page.scanned, 1);
+    assert_eq!(page.message.unwrap().id, pending);
     f.untouched(&pending);
+}
+
+#[test]
+fn filtered_old_rows_produce_an_empty_page() {
+    let f = Fixture::new();
+    old_rows(&f);
+    let page = m::scan_page(&f.path, &scope(), 0, false).unwrap();
+    assert_eq!(page.scanned, 0);
+    assert!(page.message.is_none());
+}
+
+#[test]
+fn reply_scan_filters_old_requests_before_page_bound() {
+    let f = Fixture::new();
+    let original = f.send("muse", "alice", None, None, false);
+    for _ in 0..150 {
+        f.request();
+    }
+    let answer = f.send(
+        "alice",
+        "muse",
+        Some(original.clone()),
+        Some(original.clone()),
+        false,
+    );
+    let page = m::scan_replies_page(&f.path, &scope(), 0, &original).unwrap();
+    assert_eq!(page.scanned, 1);
+    assert_eq!(page.message.unwrap().id, answer);
+    f.untouched(&answer);
 }
 
 #[test]

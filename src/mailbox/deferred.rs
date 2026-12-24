@@ -316,8 +316,9 @@ impl Mailbox {
         Ok(Some((message.sender, message.conversation_id)))
     }
 
-    /// Bounded convenience: one raw request page, then one terminal page only if
-    /// that request page exhausted the raw queue. None may mean more pages remain.
+    /// Bounded convenience: one pending request page, then one terminal page only
+    /// when the request page is short. None may mean no match or a full unreadable
+    /// page.
     /// Hosts needing complete observation must use cancellable scan_page sweeps.
     pub fn scan(&self, p: impl AsRef<Path>, s: &[String]) -> Result<Option<ObservedMessage>> {
         let page = self.scan_page(p.as_ref(), s, 0, false)?;
@@ -326,8 +327,12 @@ impl Mailbox {
         }
         Ok(self.scan_page(p.as_ref(), s, 0, true)?.message)
     }
-    /// Each page reads at most 100 RAW sequence candidates before mailbox/protocol
-    /// filtering. terminal=false observes requests; terminal=true observes answers.
+    /// Each page reads at most SCAN_PAGE_SIZE pending rows for this mailbox.
+    /// SQL filters the terminal shape, claim and protocol state before the limit.
+    /// terminal=false observes requests; terminal=true observes answers.
+    /// Exact observation, sender scope, claim and reply-binding checks still apply.
+    /// scanned is the number of pending rows for this mailbox in the selected
+    /// request or answer page, including rows exact observation rejects.
     /// Trusted host exhausts request pages first, then starts terminal pages at zero.
     /// Reset both phases each sweep; reauthorize/check cancellation between pages.
     /// after_seq is ephemeral host state, never client input or durable progress.
@@ -341,7 +346,7 @@ impl Mailbox {
         self.page(p, s, after_seq, terminal, None)
     }
     /// The same bounded terminal page, limited to answers to one original that
-    /// this mailbox sent. Rows before the original cannot answer it.
+    /// this mailbox sent. The scan starts after that original.
     pub fn scan_replies_page(
         &self,
         p: impl AsRef<Path>,
@@ -387,27 +392,38 @@ impl Mailbox {
             };
             after_seq = after_seq.max(sent);
         }
-        // Do not put sender, mailbox, claim, or RPC predicates before this LIMIT.
-        let mut stmt = tx.prepare("SELECT seq,id,recipient,in_reply_to IS NOT NULL,in_reply_to IS ?2 FROM messages WHERE seq>?1 ORDER BY seq LIMIT 100")?;
-        let mut rows = stmt.query(params![after_seq, original])?;
+        let now = now_ms()?;
+        let mut stmt = tx.prepare(&format!(
+            "SELECT m.seq,m.id FROM messages m
+             WHERE m.recipient=?1 AND m.seq>?2
+             AND ((?4=0 AND m.in_reply_to IS NULL) OR (?4<>0 AND m.in_reply_to IS NOT NULL))
+             AND (?5 IS NULL OR m.in_reply_to IS ?5)
+             AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+             AND m.attempts=0 AND m.receipt IS NULL
+             AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=?3)
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)
+             AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)
+             ORDER BY m.seq LIMIT ?6",
+            table = self.table()
+        ))?;
+        let mut rows = stmt.query(params![
+            self.name(),
+            after_seq,
+            now,
+            terminal,
+            original,
+            SCAN_PAGE_SIZE as i64
+        ])?;
         let mut page = ScanPage {
             message: None,
             next_seq: after_seq,
             scanned: 0,
         };
-        let now = now_ms()?;
         while let Some(row) = rows.next()? {
             page.next_seq = row.get(0)?;
             page.scanned += 1;
             let id: String = row.get(1)?;
-            let recipient: String = row.get(2)?;
-            let is_terminal: bool = row.get(3)?;
-            let answers_original: bool = row.get(4)?;
-            if recipient != self.name()
-                || is_terminal != terminal
-                || original.is_some() && !answers_original
-                || identifier(&id).is_err()
-            {
+            if identifier(&id).is_err() {
                 continue;
             }
             let r = match self.original(&tx, &id, s) {

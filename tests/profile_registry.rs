@@ -1710,10 +1710,8 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         for _ in 0..105 {
             queued(peer, sender.id, None, None);
         }
-        // An incomplete zero-time scan is an error, never an empty result.
-        let short = wait(peer, &target, 0);
-        assert_eq!(short["result"]["isError"], true, "{short}");
-        assert_eq!(tool_text(&short)["error"], "observation_budget_exhausted");
+        // Unrelated requests do not consume the filtered reply-scan budget.
+        pending(wait(peer, &target, 0));
         pending(wait(peer, &target, 300));
 
         let answer = peer_reply(codex.route, "test-codex-cloud", &target, "target answer");
@@ -1803,6 +1801,65 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         assert_eq!(tool_text(&denied)["error"], "forbidden", "{denied}");
         assert!(!denied.to_string().contains("target answer"));
         fs::write(&policy_path, &original_policy).unwrap();
+    }
+}
+
+#[test]
+fn zero_time_wait_is_empty_past_a_deep_unrelated_queue() {
+    let fixture = Fixture::new();
+    let port = Hub::available_port();
+    let mut command = fixture.command(port);
+    command.args(["--bundled-profiles", "--stdio-socket"]);
+    let (hub, _) = Hub::launch(port, &mut command);
+    let muse = catalog::by_adapter(catalog::Adapter::Muse);
+    let grok = catalog::by_adapter(catalog::Adapter::Grok);
+    let codex = catalog::codex_http();
+    let call = |route: &str, token: &str, name: &str, args: Value| {
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}});
+        let (status, reply) = hub.request(route, token, &body);
+        assert_eq!(status, 200, "{reply}");
+        match reply["error"]["message"].as_str() {
+            Some(reason) => (true, json!({"error":reason})),
+            None => (reply["result"]["isError"] == true, tool_text(&reply)),
+        }
+    };
+    let mut queue = Queue::open(&fixture.db).unwrap();
+    let peer = codex.id;
+    for (mailbox, token) in [(muse, "test-muse"), (grok, "test-grok")] {
+        for _ in 0..150 {
+            queue
+                .send(Envelope {
+                    sender: mailbox.id.into(),
+                    recipient: peer.into(),
+                    body: "unrelated traffic".into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: None,
+                })
+                .unwrap();
+        }
+        let wait = |args: Value| call(mailbox.route, token, "p-999k_wait", args);
+        let (failed, empty) = wait(json!({"timeout_ms":0}));
+        assert!(!failed, "{empty}");
+        assert_eq!(empty["state"], "timeout", "{empty}");
+        assert!(empty["message"].is_null(), "{empty}");
+        let request = queue
+            .send(Envelope {
+                sender: peer.into(),
+                recipient: mailbox.id.into(),
+                body: "zero-time request".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap()
+            .message
+            .id;
+        let (failed, observed) = wait(json!({"timeout_ms":0}));
+        assert!(!failed, "{observed}");
+        assert_eq!(observed["state"], "message", "{observed}");
+        assert_eq!(observed["message"]["id"], request.as_str(), "{observed}");
     }
 }
 

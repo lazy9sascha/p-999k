@@ -189,10 +189,10 @@ For `muse` and `grok-bot`, update and restart both the hub and the client.
 An older hub rejects `in_reply_to`, and an older client with a peer filter
 shows these answers as pending.
 
-A wait with `in_reply_to` reads the queue from your question onward, 100
-messages at a time. When the queue is deep, a zero-time check returns
-`observation_budget_exhausted` if the first 100 newer messages hold no
-answer and more remain. Set a positive `timeout_ms` and check again.
+A wait with `in_reply_to` reads only pending mail for your mailbox, starting
+after your question. It reads at most 100 rows in one page. A zero-time check
+returns `observation_budget_exhausted` only when 100 pending rows in that
+page are not readable. Set a positive `timeout_ms` and check again.
 
 The shared client can also list `p-999k_ask` for some mailbox and peer
 pairs. It requires an incoming Orca question. Do not use it or the
