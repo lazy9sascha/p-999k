@@ -14,6 +14,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, named_params};
 use serde::Serialize;
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     path::Path,
     time::{Duration, Instant},
 };
@@ -42,6 +43,8 @@ pub enum Fault {
     Incomplete,
     /// The original or the answer that the caller named has a damaged stored value.
     Damaged,
+    /// The reply table of this mailbox is absent.
+    NotPrepared,
     Storage(rusqlite::Error),
 }
 impl Fault {
@@ -49,6 +52,7 @@ impl Fault {
         match self {
             Self::Incomplete => "check_incomplete",
             Self::Damaged | Self::Storage(_) => "storage_unavailable",
+            Self::NotPrepared => "mailbox_not_prepared",
         }
     }
 }
@@ -162,7 +166,7 @@ pub(crate) fn first(
 ) -> Result<Option<Message>, Fault> {
     let oldest = |c: &Connection, kind| {
         let (mut found, mut damaged) = (None, false);
-        visit(c, mailbox, senders, kind, |row| {
+        visit(c, mailbox, senders, kind, |_, row| {
             match row {
                 Stored::Readable(message) => found = Some(message),
                 Stored::Damaged => damaged = true,
@@ -245,24 +249,28 @@ fn adapter_of(mailbox: &str) -> Adapter {
     mailbox_catalog::http_by_id(mailbox).map_or(Adapter::SharedMailbox, |profile| profile.adapter)
 }
 
+fn table_exists(c: &Connection, table: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
 /// Give each open row to `keep_going`, oldest first, until it returns false.
 fn visit(
     c: &Connection,
     mailbox: &str,
     senders: &[String],
     kind: Kind<'_>,
-    mut keep_going: impl FnMut(Stored) -> bool,
+    mut keep_going: impl FnMut(i64, Stored) -> bool,
 ) -> Result<(), Fault> {
     let profile = mailbox_catalog::http_by_id(mailbox);
     let adapter = adapter_of(mailbox);
     let mut unanswered = "";
     let stored_reply;
     if let Some(table) = reply_table(adapter).map(ReplyTable::name)
-        && c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [table],
-            |row| row.get(0),
-        )?
+        && table_exists(c, table)?
     {
         stored_reply = format!("AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)");
         unanswered = &stored_reply;
@@ -270,11 +278,13 @@ fn visit(
     // The CLI and Orca relay accounts accept only the answer that was stored with the ACK
     // of the original. A linked row alone does not complete their request.
     let committed = if profile.is_some_and(|profile| profile.private_only) {
+        // The inner query runs one time for the statement, not one time for each answer.
         "AND (m.in_reply_to IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
              AND p.acknowledged_at_ms IS NOT NULL AND p.conversation_id=m.conversation_id)
-         AND NOT EXISTS(SELECT 1 FROM messages e WHERE e.in_reply_to=m.in_reply_to AND e.seq<m.seq
-             AND e.sender=m.sender AND e.recipient=m.recipient AND e.correlation_id=m.correlation_id
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=e.id)))"
+         AND m.seq IN (SELECT min(e.seq) FROM messages e WHERE e.recipient=:mailbox
+             AND e.in_reply_to IS NOT NULL
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=e.id)
+             GROUP BY e.in_reply_to,e.sender,e.correlation_id))"
     } else {
         ""
     };
@@ -291,7 +301,8 @@ fn visit(
         "SELECT m.id,m.sender,m.recipient,
              CASE WHEN length(CAST(m.body AS BLOB))<=CASE WHEN m.in_reply_to IS NULL
                  THEN {request_bytes} ELSE {MAX_ANSWER_BYTES} END THEN m.body ELSE '' END,
-             m.correlation_id,m.in_reply_to,m.idempotency_key,m.created_at_ms,m.conversation_id
+             m.correlation_id,m.in_reply_to,m.idempotency_key,m.created_at_ms,m.conversation_id,
+             m.seq
          FROM messages m
          WHERE m.recipient=:mailbox AND m.acknowledged_at_ms IS NULL
          AND m.dead_lettered_at_ms IS NULL AND m.attempts=0 AND m.receipt IS NULL
@@ -312,7 +323,7 @@ fn visit(
         ":answers": answers, ":senders": json!(senders).to_string(),
     })?;
     while let Some(row) = rows.next()? {
-        if !keep_going(classify(c, adapter, row)?) {
+        if !keep_going(row.get(9)?, classify(c, adapter, row)?) {
             break;
         }
     }
@@ -430,12 +441,18 @@ pub fn inspect(
     deadline: Instant,
 ) -> Result<Inspection, Fault> {
     let oldest_new = now_ms()?.saturating_sub(answer_age.as_millis() as i64);
-    let confirms = mailbox_catalog::http_by_id(mailbox)
-        .is_some_and(|profile| reply_table(profile.adapter).is_some());
+    let replies = reply_table(adapter_of(mailbox)).map(ReplyTable::name);
     within(&mut Queue::open_inspection_queue(path)?, deadline, |c| {
-        let (mut damaged, mut unconfirmed) = (0, 0);
+        // A wait of this mailbox needs both columns of its reply table.
+        if let Some(table) = replies {
+            if !table_exists(c, table)? {
+                return Err(Fault::NotPrepared);
+            }
+            c.prepare(&format!("SELECT message_id,reply_id FROM {table} LIMIT 0"))?;
+        }
+        let (mut damaged, mut unconfirmed) = (BTreeSet::new(), 0);
         for kind in [Kind::Request, Kind::Answer { to: None, after: 0 }] {
-            visit(c, mailbox, senders, kind, |row| {
+            visit(c, mailbox, senders, kind, |seq, row| {
                 match row {
                     Stored::Readable(message) => {
                         unconfirmed += usize::from(
@@ -443,26 +460,53 @@ pub fn inspect(
                                 && message.created_at_ms <= oldest_new,
                         );
                     }
-                    Stored::Unreadable | Stored::Damaged => damaged += 1,
+                    Stored::Unreadable | Stored::Damaged => {
+                        damaged.insert(seq);
+                    }
                 }
                 true
             })?;
         }
-        // The check cannot see a row when a value that it compares has a wrong type.
-        let hidden: i64 = c.query_row(
-            "SELECT count(*) FROM messages m WHERE m.recipient=?1
-             AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
-             AND (typeof(m.sender)<>'text' OR typeof(m.attempts)<>'integer'
-                 OR typeof(m.receipt) NOT IN ('text','null')
-                 OR typeof(m.lease_until_ms) NOT IN ('integer','null'))",
-            [mailbox],
-            |row| row.get(0),
-        )?;
+        damaged.extend(hidden(c, mailbox, senders, replies)?);
         Ok(Inspection {
-            damaged: damaged + hidden as usize,
-            unconfirmed_answers: confirms.then_some(unconfirmed),
+            damaged: damaged.len(),
+            unconfirmed_answers: replies.map(|_| unconfirmed),
         })
     })
+}
+
+/// The open rows with a wrong type in a value that the check compares. The check cannot
+/// always see them. A value that says that the row is claimed still counts as a claim.
+fn hidden(
+    c: &Connection,
+    mailbox: &str,
+    senders: &[String],
+    replies: Option<&str>,
+) -> rusqlite::Result<Vec<i64>> {
+    let unanswered = replies.map_or_else(String::new, |table| {
+        format!("AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)")
+    });
+    let mut statement = c.prepare(&format!(
+        "SELECT m.seq FROM messages m WHERE m.recipient=:mailbox
+         AND m.acknowledged_at_ms IS NULL AND m.dead_lettered_at_ms IS NULL
+         AND (typeof(m.attempts)<>'integer' OR m.attempts=0)
+         AND (typeof(m.receipt) NOT IN ('text','null') OR m.receipt IS NULL)
+         AND (typeof(m.lease_until_ms) NOT IN ('integer','null') OR m.lease_until_ms IS NULL
+             OR m.lease_until_ms<=:now)
+         AND (typeof(m.sender)<>'text' OR m.sender IN (SELECT value FROM json_each(:senders)))
+         AND (typeof(m.id)<>'text' OR typeof(m.sender)<>'text'
+             OR typeof(m.conversation_id)<>'text' OR typeof(m.attempts)<>'integer'
+             OR typeof(m.in_reply_to) NOT IN ('text','null')
+             OR typeof(m.correlation_id) NOT IN ('text','null')
+             OR typeof(m.receipt) NOT IN ('text','null')
+             OR typeof(m.lease_until_ms) NOT IN ('integer','null'))
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id) {unanswered}"
+    ))?;
+    let parameters = named_params! {
+        ":mailbox": mailbox, ":now": now_ms().map_err(|_| rusqlite::Error::InvalidQuery)?,
+        ":senders": json!(senders).to_string(),
+    };
+    statement.query_map(parameters, |row| row.get(0))?.collect()
 }
 
 #[cfg(test)]

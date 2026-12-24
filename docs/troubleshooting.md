@@ -287,14 +287,19 @@ from the counts. Reconnect the Watch and check Dot's mailbox for missed requests
 
 ## Read the storage checks
 
-`peers.storage_checks.by_mailbox` has one entry for each registered mailbox.
-It runs the same check as `p-999k_wait`, and it changes nothing. It proves
-that the stored mail can be read. It does not prove that a peer can call the
-hub. The output has counts only, and it does not change `healthy`.
+`peers.storage_checks.by_mailbox` has one entry for each registered mailbox
+of the built-in profiles. It runs the same check as `p-999k_wait`, and it
+changes nothing. It proves that the stored mail can be read. It does not
+prove that a peer can call the hub. The output has counts only, and it does
+not change `healthy`.
+
+Staged local mailboxes (`init <agent>`, `serve-hub --mailbox-home`) are not
+in this check. Test one with a `p-999k_wait` call on its own route.
 
 | Field | Meaning | Action |
 | --- | --- | --- |
-| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. | Check the queue database. Run doctor again. |
+| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. `mailbox_not_prepared` means that the reply table of an enabled mailbox is absent. | Check the queue database. Run doctor again. |
+| `state: not_prepared` | The mailbox is registered, but it has no policy file and no reply table. Nothing was checked. | None, if you do not use this mailbox. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
 | `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to empty its mailbox and to call `p-999k_confirm_terminal` for each answer. |
 

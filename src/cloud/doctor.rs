@@ -554,7 +554,10 @@ fn storage_checks(home: &Path) -> (Value, Vec<PeerWarning>) {
             Duration::from_secs(STALE_UNCLAIMED_SECS as u64),
             Instant::now() + STORAGE_CHECK_BUDGET,
         );
+        // As at hub start, a policy file enables the route.
+        let enabled = crate::mailbox_startup::selected_policy(home, None, profile).is_some();
         let entry = match checked {
+            Err(open_mail::Fault::NotPrepared) if !enabled => json!({"state":"not_prepared"}),
             Ok(found) => {
                 if found.damaged > 0 {
                     warn(
@@ -1339,6 +1342,7 @@ mod tests {
             }
             (checks["by_mailbox"][mailbox].clone(), warnings)
         };
+        p_999k::muse_mailbox::prepare(home.join(QUEUE)).unwrap();
         // A pending request is normal work.
         send_old(home, "muse");
         assert_eq!(
@@ -1385,14 +1389,41 @@ mod tests {
             [PeerLiveness::Degraded, PeerLiveness::Attention]
         );
 
-        db.execute_batch("CREATE TABLE muse_mailbox_replies(wrong TEXT)")
-            .unwrap();
+        db.execute_batch(
+            "DROP TABLE muse_mailbox_replies; CREATE TABLE muse_mailbox_replies(wrong TEXT)",
+        )
+        .unwrap();
         let (checked, warnings) = state("muse");
         assert_eq!(
             checked,
             json!({"state":"failed","error":"storage_unavailable"})
         );
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn storage_checks_need_the_reply_table_of_an_enabled_mailbox() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = || {
+            let (checks, warnings) = storage_checks(home);
+            (checks["by_mailbox"]["muse"].clone(), warnings.len())
+        };
+        // A registration alone does not enable the route.
+        assert_eq!(state(), (json!({"state":"not_prepared"}), 0));
+        let policy = home.join(mailbox_catalog::http_by_id("muse").unwrap().policy_file);
+        private_file::replace_private(&policy, b"{}").unwrap();
+        assert_eq!(
+            state(),
+            (json!({"state":"failed","error":"mailbox_not_prepared"}), 1)
+        );
+        let db = rusqlite::Connection::open(home.join(QUEUE)).unwrap();
+        db.execute_batch("CREATE TABLE muse_mailbox_replies(message_id TEXT PRIMARY KEY)")
+            .unwrap();
+        assert_eq!(
+            state(),
+            (json!({"state":"failed","error":"storage_unavailable"}), 1)
+        );
     }
 
     #[test]
