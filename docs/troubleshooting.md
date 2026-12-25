@@ -90,7 +90,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `413 body_too_large` | Request over the route's size limit |
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
 | `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too on the Codex, Cue and Instinct routes. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
-| `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. |
+| `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
 | `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 
 ## Through the tunnel

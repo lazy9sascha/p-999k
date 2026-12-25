@@ -586,6 +586,21 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
     }
 }
 
+/// `AlreadyExists` for a changed send with a used key. `ResourceBusy` for a wait that the hub
+/// did not complete now, so that the same call can succeed later.
+fn known_failure(tool: &str, reply: &Value) -> Option<io::ErrorKind> {
+    if reply["result"]["isError"] != true {
+        return None;
+    }
+    let text = reply["result"]["content"][0]["text"].as_str()?;
+    let failure = strict_json(text.as_bytes()).ok()?;
+    match (tool, failure["error"].as_str()?) {
+        ("p-999k_send", "conflict") => Some(io::ErrorKind::AlreadyExists),
+        ("p-999k_wait", "wait_busy" | "check_incomplete") => Some(io::ErrorKind::ResourceBusy),
+        _ => None,
+    }
+}
+
 pub(crate) fn orca_call(
     home: &Path,
     sender: &str,
@@ -611,15 +626,9 @@ pub(crate) fn orca_call(
     } else {
         forward(&request)?
     };
-    // Preserve a retry conflict without exposing arbitrary tool error text.
-    if tool == "p-999k_send"
-        && reply["result"]["isError"] == true
-        && reply["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| strict_json(text.as_bytes()).ok())
-            .is_some_and(|value| value["error"] == "conflict")
-    {
-        return Err(io::ErrorKind::AlreadyExists.into());
+    // Keep the kind of an error that the caller can act on. The text of a tool error stays here.
+    if let Some(kind) = known_failure(tool, &reply) {
+        return Err(io::Error::new(kind, "local MCP tool call failed"));
     }
     peer_scope::tool_value(&reply)
 }
@@ -693,6 +702,33 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_a_known_tool_error_has_its_own_kind() {
+        let failed = |error: &str| {
+            json!({"result":{"isError":true,
+                "content":[{"type":"text","text":json!({"error":error}).to_string()}]}})
+        };
+        let kind = |tool, error| known_failure(tool, &failed(error));
+        for error in ["wait_busy", "check_incomplete"] {
+            assert_eq!(
+                kind("p-999k_wait", error),
+                Some(io::ErrorKind::ResourceBusy)
+            );
+            assert_eq!(kind("p-999k_send", error), None);
+        }
+        assert_eq!(
+            kind("p-999k_send", "conflict"),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(kind("p-999k_wait", "conflict"), None);
+        assert_eq!(kind("p-999k_wait", "message_not_available"), None);
+        let mut found = failed("wait_busy");
+        found["result"]["isError"] = json!(false);
+        assert_eq!(known_failure("p-999k_wait", &found), None);
+        let malformed = json!({"result":{"isError":true,"content":[{"text":"wait_busy"}]}});
+        assert_eq!(known_failure("p-999k_wait", &malformed), None);
+    }
 
     #[test]
     fn canonical_scoped_client_uses_only_legacy_wire_names_with_an_old_hub() {
