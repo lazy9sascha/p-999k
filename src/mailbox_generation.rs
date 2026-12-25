@@ -274,11 +274,24 @@ fn guard(path: &Path, mode: libc::c_int) -> io::Result<File> {
 
 /// Hold this guard through the eligibility check and the external dispatch.
 pub fn lock_dispatch(path: &Path) -> io::Result<Option<File>> {
+    lock_dispatch_waiting(path, Duration::from_secs(5))
+}
+
+/// [`lock_dispatch`] whose lock waits end at `deadline`, and after 2 seconds at most.
+pub fn lock_dispatch_until(path: &Path, deadline: Instant) -> io::Result<Option<File>> {
+    let limit = Duration::from_secs(2);
+    lock_dispatch_waiting(path, crate::open_mail::lock_budget(deadline, limit))
+}
+
+fn lock_dispatch_waiting(path: &Path, lock_wait: Duration) -> io::Result<Option<File>> {
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(io::Error::other)?;
+    connection
+        .busy_timeout(lock_wait)
+        .map_err(io::Error::other)?;
     if prepared(&connection).map_err(io::Error::other)?.is_some() {
         guard(path, libc::LOCK_SH).map(Some)
     } else {

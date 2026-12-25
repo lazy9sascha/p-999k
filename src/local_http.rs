@@ -398,7 +398,11 @@ impl BoundGeneration {
     }
 
     fn check(&self, db: &Path) -> Result<(), Fault> {
-        let active = mailbox_generation::active_storage(db, self.mailbox)
+        self.check_until(db, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn check_until(&self, db: &Path, deadline: Instant) -> Result<(), Fault> {
+        let active = mailbox_generation::active_storage_until(db, self.mailbox, deadline)
             .map_err(|_| (503, "mailbox_generation_unavailable"))?;
         if active.as_deref() != Some(self.storage.as_str()) {
             return Err((403, "mailbox_generation_retired"));
@@ -410,6 +414,14 @@ impl BoundGeneration {
         let lock = mailbox_generation::lock_dispatch(db)
             .map_err(|_| (503, "mailbox_generation_unavailable"))?;
         self.check(db)?;
+        Ok(lock)
+    }
+
+    /// [`Self::enter`] for one request: the lock waits end at its `deadline`.
+    fn enter_until(&self, db: &Path, deadline: Instant) -> Result<Option<std::fs::File>, Fault> {
+        let lock = mailbox_generation::lock_dispatch_until(db, deadline)
+            .map_err(|_| (503, "mailbox_generation_unavailable"))?;
+        self.check_until(db, deadline)?;
         Ok(lock)
     }
 }
@@ -743,7 +755,7 @@ fn dispatch_hub_request(
     // Retire and activate take the exclusive side of this lock. The current
     // binding remains stable for the request, including deferred waits.
     let _generation = match &route.generation {
-        Some(generation) => match generation.enter(&state.db) {
+        Some(generation) => match generation.enter_until(&state.db, deadline) {
             Ok(lock) => lock,
             Err(fault) => return (Err(fault), 200).into(),
         },

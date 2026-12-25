@@ -4,6 +4,7 @@ use p_999k::{
     dot_mcp_host::{Backend, Context, Fault, Host},
     dot_profile,
     grok_mailbox::{self, GrokScope},
+    mailbox_generation,
     muse_mailbox::{self, MuseScope},
     open_mail::{self, Select},
 };
@@ -202,6 +203,33 @@ fn a_lock_wait_ends_with_the_request() {
             reply["result"].is_null() || reply["result"]["isError"] == true
         })
     });
+}
+
+/// The checks of a request before its mailbox check also end with the request.
+#[test]
+fn the_generation_checks_end_with_the_request() {
+    let (_dir, db, _dot) = dot_host();
+    let storage = || mailbox_generation::active_storage_until(&db, "muse", soon(100));
+    let dispatch = || mailbox_generation::lock_dispatch_until(&db, soon(100));
+    assert_eq!(storage().unwrap().as_deref(), Some("muse"));
+    assert!(dispatch().unwrap().is_some());
+    let writer = Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let in_time = |name: &str, failed: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        assert!(failed(), "{name}: the queue is locked");
+        let took = started.elapsed().as_millis();
+        assert!((100..600).contains(&took), "{name}: {took} ms");
+    };
+    in_time("active_storage_until", &|| storage().is_err());
+    in_time("lock_dispatch_until", &|| dispatch().is_err());
+    // A request that already ended waits for no lock.
+    let started = Instant::now();
+    assert!(mailbox_generation::lock_dispatch_until(&db, started).is_err());
+    assert!(mailbox_generation::active_storage_until(&db, "muse", started).is_err());
+    assert!(started.elapsed() < Duration::from_millis(90));
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(dispatch().unwrap().is_some());
 }
 
 struct Incomplete;
