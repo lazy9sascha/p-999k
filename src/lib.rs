@@ -1101,10 +1101,10 @@ impl Queue {
                 .query_row(
                     "SELECT idempotency_key FROM messages WHERE in_reply_to=?1 LIMIT 1",
                     [original_id],
-                    |r| r.get(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .unwrap_or(None);
+                .optional()?
+                .flatten();
             let new_key2 = &reply_envelope.idempotency_key;
             if stored_key2 != *new_key2 {
                 return Err(Error::Conflict);
@@ -1114,10 +1114,10 @@ impl Queue {
                 .query_row(
                     "SELECT correlation_id FROM messages WHERE in_reply_to=?1 LIMIT 1",
                     [original_id],
-                    |r| r.get(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .unwrap_or(None);
+                .optional()?
+                .flatten();
             // Reject if both correlations are None
             if stored_corr.is_none() && reply_envelope.correlation_id.is_none() {
                 return Err(Error::Conflict);

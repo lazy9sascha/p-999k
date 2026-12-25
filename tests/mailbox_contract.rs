@@ -1995,6 +1995,32 @@ fn every_route_gives_the_same_error_names() {
     assert_eq!(hub.delivery_state(), before);
 }
 
+/// A repeat of a reply reads the stored answer. A damaged value there is a storage fault, not
+/// a state that the operator has to reconcile.
+#[test]
+fn a_damaged_stored_reply_is_a_storage_fault_on_the_shared_routes() {
+    let hub = Hub::start();
+    let shared = || routes().filter(|p| p.adapter == Adapter::SharedMailbox);
+    for column in ["idempotency_key", "correlation_id"] {
+        hub.insert(shared().map(good).collect());
+        for profile in shared() {
+            let id = format!("good-{}", profile.id);
+            let arguments = json!({"message_id":id,"body":"done"});
+            let stored = hub.call(profile, "reply", &arguments).value.unwrap();
+            hub.damage(stored["reply_id"].as_str().unwrap(), column, "X'ff00'");
+            let repeat = hub.call(profile, "reply", &arguments).value;
+            assert!(
+                repeat
+                    .as_ref()
+                    .is_err_and(|error| refuses(error, "storage_unavailable")),
+                "{} / {column}: {repeat:?}",
+                profile.id
+            );
+        }
+        hub.clear();
+    }
+}
+
 /// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
 #[test]
 fn a_route_does_not_show_which_original_exists() {
