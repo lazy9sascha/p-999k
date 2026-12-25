@@ -772,7 +772,12 @@ fn wait_and_read_agree_on_each_damaged_request() {
 fn wait_and_read_agree_on_each_damaged_answer() {
     let hub = Hub::start();
     let mut failures = Failures::default();
-    for Damage { column, value, .. } in DAMAGES {
+    for Damage {
+        column,
+        value,
+        open,
+    } in DAMAGES
+    {
         // A damaged link makes the row no longer this answer.
         hub.insert(
             routes()
@@ -787,22 +792,36 @@ fn wait_and_read_agree_on_each_damaged_answer() {
             let cell = format!("{} / answer {column}={value}", profile.id);
             let filtered =
                 json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
-            let mut waits = vec![hub.call(profile, "wait", &filtered)];
+            let mut waits = vec![("filtered", filtered)];
             if plain_wait_returns_answers(profile) {
-                waits.push(hub.call(profile, "wait", &json!({"timeout_ms":0})));
+                waits.push(("plain", json!({"timeout_ms":0})));
             }
-            if waits.iter().any(|wait| wait.outcome() == id) {
-                let read = hub.call(profile, "read", &json!({"message_id":id}));
-                if let Err(error) = read.value {
+            // Each wait has its own result. One good wait does not excuse the other.
+            let found: Vec<_> = waits
+                .into_iter()
+                .map(|(name, arguments)| (name, hub.call(profile, "wait", &arguments).outcome()))
+                .collect();
+            let read = hub.call(profile, "read", &json!({"message_id":id}));
+            for (name, found) in &found {
+                let cell = format!("{cell} / {name} wait");
+                if *found == id {
+                    if let Err(error) = &read.value {
+                        failures.0.push(format!("{cell} gives it, read {error}"));
+                    }
+                    let confirmed =
+                        hub.call(profile, "confirm_terminal", &json!({"message_id":id}));
+                    if let Err(error) = confirmed.value {
+                        failures.0.push(format!("{cell} gives it, confirm {error}"));
+                    }
+                } else if *open && read_as_open(&read) {
                     failures
                         .0
-                        .push(format!("{cell}: wait gives it, read {error}"));
-                }
-                let confirmed = hub.call(profile, "confirm_terminal", &json!({"message_id":id}));
-                if let Err(error) = confirmed.value {
-                    failures
-                        .0
-                        .push(format!("{cell}: wait gives it, confirm {error}"));
+                        .push(format!("{cell}: read accepts it, wait {found}"));
+                } else if found != "empty"
+                    && !(*name == "filtered" && found.contains("storage_unavailable"))
+                {
+                    // Only a wait for this one answer reports its damaged value.
+                    failures.0.push(format!("{cell}: {found}"));
                 }
             }
         });

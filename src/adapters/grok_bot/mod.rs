@@ -32,7 +32,6 @@ pub(crate) use policy::validate_grok_setup_policy;
 
 // Grok-bot is a separate authenticated profile of the existing loopback transport.
 // This path never creates a queue, emits Events, starts a model, or uses dot ACLs.
-// FIXME(yagni): 8-worker cap for a single Grok client - per-key dedupe already blocks repeats
 const GROK_PROCESSING_BUDGET: Duration = Duration::from_secs(15);
 
 pub(super) struct GrokState {
