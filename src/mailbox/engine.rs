@@ -159,18 +159,18 @@ impl<A: Adapter> Call<'_, A> {
             MAX_BODY_BYTES,
             || Ok(self.enter(&[Operation::Read])?.read_peers),
             |id, peers| {
-                let observed = queue
+                let metadata = queue
                     .observe_ordinary(id, self.mailbox)
-                    .map_err(mapped)
-                    .and_then(|message| self.visible(&queue, &message, peers));
-                match observed {
-                    Ok(()) => {}
-                    Err((404, _)) => return Ok(None),
-                    Err(fault) => return Err(fault),
+                    .and_then(|message| self.visible(&queue, &message, peers))
+                    .and_then(|()| queue.ordinary_metadata(id, self.mailbox));
+                match metadata {
+                    Ok(metadata) => Ok((metadata["state"] != "dead_lettered")
+                        .then(|| inbox_page::metadata_fields(&metadata))),
+                    // One bad row must not hide the others. Doctor counts the open ones.
+                    Err(Error::NotFound) => Ok(None),
+                    Err(error) if is_row_fault(&error) => Ok(None),
+                    Err(error) => Err(mapped(error)),
                 }
-                let metadata = queue.ordinary_metadata(id, self.mailbox).map_err(mapped)?;
-                Ok((metadata["state"] != "dead_lettered")
-                    .then(|| inbox_page::metadata_fields(&metadata)))
             },
         )
     }
@@ -245,9 +245,7 @@ impl<A: Adapter> Call<'_, A> {
         let queue = self.queue()?;
         let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
         let peers = self.enter(&[Operation::Read])?.read_peers;
-        // `read` does not tell why it does not show a message.
-        self.visible(&queue, &message, &peers)
-            .map_err(|_| NOT_AVAILABLE)?;
+        self.visible(&queue, &message, &peers).map_err(mapped)?;
         if queue.is_dead_lettered(id, self.mailbox).map_err(mapped)? {
             return Err(NOT_AVAILABLE);
         }
@@ -395,15 +393,20 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     /// The sender is one of `peers`, and an answer belongs to a request of this mailbox.
-    fn visible(&self, queue: &Queue, message: &Message, peers: &[String]) -> Result<(), Fault> {
+    /// A message that is not visible gives [`Error::NotFound`]. The sender comes first, so that
+    /// damage to the original of a revoked sender does not show.
+    fn visible(&self, queue: &Queue, message: &Message, peers: &[String]) -> crate::Result<()> {
         let e = &message.envelope;
+        if !peers.contains(&e.sender) {
+            return Err(Error::NotFound);
+        }
         if let Some(original) = &e.in_reply_to {
             let original =
                 queue
                     .observe_ordinary(original, &e.sender)
                     .map_err(|error| match error {
-                        Error::Invalid(_) => NOT_AVAILABLE,
-                        error => mapped(error),
+                        Error::Invalid(_) => Error::NotFound,
+                        error => error,
                     })?;
             let o = &original.envelope;
             if o.in_reply_to.is_some()
@@ -411,14 +414,10 @@ impl<A: Adapter> Call<'_, A> {
                 || e.correlation_id.as_ref()
                     != Some(o.correlation_id.as_ref().unwrap_or(&original.id))
             {
-                return Err(NOT_AVAILABLE);
+                return Err(Error::NotFound);
             }
         }
-        if peers.contains(&e.sender) {
-            Ok(())
-        } else {
-            Err(NOT_AVAILABLE)
-        }
+        Ok(())
     }
 
     fn message(&self, queue: &Queue, message: Message) -> Result<Value, Fault> {
@@ -500,6 +499,24 @@ fn fields<T: DeserializeOwned>(arguments: Value) -> Result<T, Fault> {
 
 fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
+}
+
+/// Only a wrong stored value or a broken limit is a fault of one row. A schema, disk,
+/// permission, lock or interrupt fault is an error of the whole page.
+fn is_row_fault(error: &Error) -> bool {
+    use rusqlite::Error::{
+        FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
+    };
+    matches!(
+        error,
+        Error::Invalid(_)
+            | Error::Database(
+                FromSqlConversionFailure(..)
+                    | IntegralValueOutOfRange(..)
+                    | InvalidColumnType(..)
+                    | Utf8Error(..)
+            )
+    )
 }
 
 /// The public error for a fault of the queue.

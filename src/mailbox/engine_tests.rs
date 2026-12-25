@@ -334,3 +334,103 @@ fn the_envelope_flag_selects_the_shape_of_a_message() {
     assert_eq!(flat["sender"], PEER);
     assert!(flat.get("envelope").is_none());
 }
+
+/// Store a value that the reader of the column cannot decode.
+fn damage(db: &Path, id: &str) {
+    let changed = Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET created_at_ms='damaged' WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+fn answer_to(original: &str) -> Envelope {
+    Envelope {
+        in_reply_to: Some(original.into()),
+        correlation_id: Some(original.into()),
+        ..envelope(PEER, ME)
+    }
+}
+
+#[test]
+fn a_read_reports_a_damaged_original_only_for_a_permitted_sender() {
+    let (_directory, db) = queue();
+    let mine = store(&db, envelope(ME, PEER));
+    let answer = store(&db, answer_to(&mine));
+    let orphan = store(&db, answer_to("missing"));
+    damage(&db, &mine);
+    let revoked = Fake {
+        revoked: true,
+        ..Fake::new()
+    };
+    for (name, adapter, id, fault) in [
+        (
+            "damaged original",
+            &Fake::new(),
+            &answer,
+            (503, "storage_unavailable"),
+        ),
+        ("revoked sender", &revoked, &answer, NOT_AVAILABLE),
+        ("no original", &Fake::new(), &orphan, NOT_AVAILABLE),
+    ] {
+        let arguments = json!({"message_id":id});
+        let result = run(adapter, &profile(), &db, "p-999k_read", arguments);
+        assert_eq!(result, Err(fault), "{name}");
+    }
+}
+
+/// The IDs that the inbox shows.
+fn inbox(db: &Path) -> Result<Vec<String>, Fault> {
+    let page = run(&Fake::new(), &profile(), db, "p-999k_inbox", json!({}))?;
+    let messages = page["messages"].as_array().unwrap();
+    Ok(messages
+        .iter()
+        .map(|message| message["id"].as_str().unwrap().into())
+        .collect())
+}
+
+#[test]
+fn an_answer_to_a_damaged_original_does_not_stop_the_inbox() {
+    let (_directory, db) = queue();
+    let good = store(&db, envelope(PEER, ME));
+    let mine = store(&db, envelope(ME, PEER));
+    store(&db, answer_to(&mine));
+    damage(&db, &mine);
+    assert_eq!(inbox(&db), Ok(vec![good]));
+}
+
+#[test]
+fn a_damaged_request_does_not_stop_the_inbox() {
+    let (_directory, db) = queue();
+    let good = store(&db, envelope(PEER, ME));
+    damage(&db, &store(&db, envelope(PEER, ME)));
+    assert_eq!(inbox(&db), Ok(vec![good]));
+}
+
+#[test]
+fn only_a_fault_of_one_row_is_a_row_fault() {
+    use rusqlite::{Error as Sql, ErrorCode, ffi, types::Type};
+    let wrong_type = || Sql::InvalidColumnType(7, "created_at_ms".into(), Type::Text);
+    assert!(is_row_fault(&Error::Database(wrong_type())));
+    assert!(is_row_fault(&Error::Database(
+        Sql::IntegralValueOutOfRange(7, 0)
+    )));
+    assert!(is_row_fault(&Error::Invalid(
+        "invalid_terminal_relationship"
+    )));
+    for (code, extended) in [
+        (ErrorCode::Unknown, ffi::SQLITE_ERROR),
+        (ErrorCode::SystemIoFailure, ffi::SQLITE_IOERR),
+        (ErrorCode::PermissionDenied, ffi::SQLITE_PERM),
+        (ErrorCode::DatabaseBusy, ffi::SQLITE_BUSY),
+        (ErrorCode::OperationInterrupted, ffi::SQLITE_INTERRUPT),
+        (ErrorCode::DatabaseCorrupt, ffi::SQLITE_CORRUPT),
+    ] {
+        let fault = Sql::SqliteFailure(ffi::Error::new(extended), None);
+        assert!(!is_row_fault(&Error::Database(fault)), "{code:?}");
+    }
+    assert!(!is_row_fault(&Error::Schema(99)));
+}
