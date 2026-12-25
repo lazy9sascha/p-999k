@@ -2,6 +2,7 @@
 //! gives. No transport and no credential.
 #![allow(dead_code)]
 use p_999k::{
+    grok_mailbox,
     mailbox_engine::{self as engine, Adapter, Authority, Fault, Operation, Profile},
     muse_mailbox,
 };
@@ -41,6 +42,7 @@ impl<F: FnMut() -> Result<Vec<String>>> Adapter for Route<'_, F> {
 pub fn profile(mailbox: &str) -> Profile {
     match mailbox {
         "muse" => muse_mailbox::profile(),
+        "grok-bot" => grok_mailbox::profile(),
         _ => panic!("no profile for {mailbox}"),
     }
 }

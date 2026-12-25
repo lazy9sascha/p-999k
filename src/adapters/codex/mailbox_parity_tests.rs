@@ -130,13 +130,7 @@ impl Fixture {
         if mailbox == "muse" {
             deferred_reply(mailbox, muse::profile(), &self.codex.db, id, body)
         } else if mailbox == "grok-bot" {
-            grok::reply(&self.codex.db, id, body, || {
-                Ok(grok::GrokScope {
-                    allowed_senders: vec!["dot".into()],
-                })
-            })
-            .map(|value| serde_json::to_value(value).unwrap())
-            .map_err(|e| (0, e.reason))
+            deferred_reply(mailbox, grok::profile(), &self.codex.db, id, body)
         } else if mailbox == "dot" {
             self.dot
                 .reply(OWNER, TOKEN, id, body, &context())

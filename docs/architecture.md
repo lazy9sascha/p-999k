@@ -244,7 +244,7 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
-| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes and Muse. | `src/mailbox/engine.rs` |
+| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes, Muse and Grok Bot. | `src/mailbox/engine.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |
 | Runner | Supervise the hub and its selected tunnel or private companions. | `src/cloud/cloud_service.rs` |
 | Registrar | Reserve hosted addresses and provision Cloudflare routes and tunnels. | `src/bin/999k-registration.rs` |
@@ -280,18 +280,18 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 
 ### Mailbox engine
 
-`src/mailbox/engine.rs` runs the eight mailbox tools for Codex Cloud, Cue, Instinct, `project-cli`, `orca-relay`, the named local mailboxes and Muse. Each route gives the engine two things:
+`src/mailbox/engine.rs` runs the eight mailbox tools for Codex Cloud, Cue, Instinct, `project-cli`, `orca-relay`, the named local mailboxes, Muse and Grok Bot. Each route gives the engine two things:
 
 | Part | Content |
 | --- | --- |
 | Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `start_wait()` can refuse a second blocking wait. |
-| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, whether a wait without `in_reply_to` also returns answers, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse. |
+| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, whether a wait without `in_reply_to` also returns answers, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse and Grok Bot. |
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 
 For a profile with a reply table, `src/mailbox/deferred.rs` stores the reply, the ACK and the table row in one transaction, and reads the state from that table. If the table is absent, the tools that use it give `mailbox_not_prepared`.
 
-Grok Bot and Dot have their own handlers. Grok Bot uses the same reply transaction. Dot uses only the transaction code of the engine. The generic routes, `/receiver` and `/a2a` stay outside the engine.
+Dot has its own handler and uses only the transaction code of the engine. The generic routes, `/receiver` and `/a2a` stay outside the engine.
 
 ### Tool failure counts
 
@@ -315,7 +315,7 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`.
-- On the shared mailbox routes, the error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse, the wait for such a question ends with a timeout, and `p-999k_confirm_terminal` calls the error `not_found`.
+- On the shared mailbox routes, the error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse and Grok Bot, the wait for such a question ends with a timeout, and `p-999k_confirm_terminal` calls the error `not_found`.
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
 - Without it, it returns the oldest open request. For Muse, Grok Bot and Dot, it returns the oldest unconfirmed answer when no request is open.
 - For Muse and Grok Bot, an answer must come after its question in the queue.
@@ -548,6 +548,7 @@ A valid triage record is not proof of a connection. For example, the [Vooy candi
 | SQLite persistence | `tests/queue_journal.rs` |
 | Muse read, reply, ACK, rollback, mailbox scope | `tests/muse_mailbox.rs` |
 | Grok Bot UTF-8 body boundaries and reply replay | `tests/grok_mailbox.rs` |
+| The results of the eight tools on each route | `tests/mailbox_contract.rs` |
 | Bearer and policy checks | unit tests in `src/auth.rs` and `src/local_http.rs` |
 | Grok Bot wake | `src/adapters/grok_bot/grok_wake_tests.rs` |
 

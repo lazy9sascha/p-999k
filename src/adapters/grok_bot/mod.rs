@@ -1,22 +1,17 @@
-use super::{
-    Fault, auth, inbox_page, mapped, terminal_confirmation_fault, terminal_observation_fault,
-    transport::Input,
-};
+use super::{Fault, auth, transport::Input};
 use crate::mcp_sdk;
-use p_999k::{Error, Queue, open_mail};
 use p_999k::{
+    grok_mailbox,
+    mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
-    mcp_request::{
-        accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
-        registered_send, registered_wait,
-    },
+    mcp_request::{accepted_cancellation, check_streamable_mailbox_body},
 };
 use rmcp::{
     ErrorData,
     model::{ErrorCode, RequestId},
 };
-use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::HashMap,
     io,
     path::PathBuf,
@@ -100,71 +95,60 @@ impl GrokState {
             cancelled,
         })
     }
-    fn check_open(&self, active: &ActiveGrokRequest<'_>, deadline: Instant) -> Result<(), Fault> {
-        if active.cancelled.load(Ordering::Acquire)
-            || Instant::now() >= deadline
-            || self.deadline.is_some_and(|end| Instant::now() >= end)
+}
+
+/// The adapter of one tool call.
+struct GrokRoute<'a> {
+    state: &'a GrokState,
+    authorization: &'a [Vec<u8>],
+    active: &'a ActiveGrokRequest<'a>,
+    deadline: Instant,
+    /// Held to the end of a call that can block.
+    waiting: Cell<Option<GrokWaitGuard<'a>>>,
+}
+impl engine::Adapter for GrokRoute<'_> {
+    /// Load the policy and the registration at each check, not one time for each request.
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        let principal = policy::authenticate_grok(&self.state.policy, self.authorization)?;
+        let mut peers = Vec::new();
+        for (index, operation) in operations.iter().enumerate() {
+            let operation = match operation {
+                Operation::Read => policy::GrokOperation::Read,
+                Operation::Wait => policy::GrokOperation::Wait,
+                Operation::Reply => policy::GrokOperation::Reply,
+                Operation::Send => policy::GrokOperation::Send,
+            };
+            if index == 0 {
+                peers = principal.scope(operation)?.allowed_senders;
+            } else {
+                principal.require_operation(operation)?;
+            }
+        }
+        Ok(Authority {
+            mailbox: "grok-bot".into(),
+            read_peers: peers.clone(),
+            send_peers: peers,
+            revoked_peers: Vec::new(),
+        })
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        let now = Instant::now();
+        if self.active.cancelled.load(Ordering::Acquire)
+            || now >= self.deadline
+            || self.state.deadline.is_some_and(|end| now >= end)
         {
             return Err((499, "request_cancelled"));
         }
         Ok(())
     }
-    fn scope(
-        &self,
-        authorization: &[Vec<u8>],
-        operation: policy::GrokOperation,
-        active: &ActiveGrokRequest<'_>,
-        deadline: Instant,
-    ) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
-        self.check_open(active, deadline)?;
-        policy::authenticate_grok(&self.policy, authorization)?.scope(operation)
+    /// A check with no wait does not come here, so it never meets a blocking wait.
+    fn start_wait(&self) -> Result<(), Fault> {
+        if self.state.waiting.swap(true, Ordering::AcqRel) {
+            return Err((409, "wait_busy"));
+        }
+        self.waiting.set(Some(GrokWaitGuard(&self.state.waiting)));
+        Ok(())
     }
-    fn send_checkpoint(
-        &self,
-        authorization: &[Vec<u8>],
-        active: &ActiveGrokRequest<'_>,
-        deadline: Instant,
-        recipient: &str,
-        thread_peers: Option<&[String]>,
-    ) -> Result<(), Fault> {
-        self.check_open(active, deadline)?;
-        let principal = policy::authenticate_grok(&self.policy, authorization)?;
-        let scope = principal.scope(policy::GrokOperation::Send)?;
-        auth::check_registered_send(&scope.allowed_senders, recipient, thread_peers, || {
-            self.check_open(active, deadline)?;
-            principal.require_operation(policy::GrokOperation::Read)
-        })
-    }
-    fn confirm_scope(
-        &self,
-        authorization: &[Vec<u8>],
-        active: &ActiveGrokRequest<'_>,
-        deadline: Instant,
-    ) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
-        // Reload at each checkpoint, not once per request or per individual grant.
-        self.check_open(active, deadline)?;
-        let principal = policy::authenticate_grok(&self.policy, authorization)?;
-        let scope = principal.scope(policy::GrokOperation::Reply)?;
-        self.check_open(active, deadline)?;
-        principal.require_operation(policy::GrokOperation::Read)?;
-        Ok(scope)
-    }
-}
-
-fn grok_fault(error: p_999k::grok_mailbox::MailboxError) -> Fault {
-    let status = match error.reason {
-        "forbidden" => 403,
-        "unauthorized" | "credential_expired" => 401,
-        "request_cancelled" => 499,
-        "message_not_available" => 404,
-        "wait_busy"
-        | "reply_conflict"
-        | "reconciliation_required"
-        | "existing_claim_requires_reconciliation" => 409,
-        "check_incomplete" | "storage_unavailable" | "auth_unavailable" => 503,
-        _ => 400,
-    };
-    (status, error.reason)
 }
 
 pub(super) fn dispatch_grok(
@@ -197,7 +181,21 @@ pub(super) fn dispatch_grok(
                 Some(active) => active,
                 None => active.insert(state.begin(id.clone())?),
             };
-            call_grok_tool(state, authorization, active, deadline, name, &arguments)
+            let route = GrokRoute {
+                state,
+                authorization,
+                active,
+                deadline,
+                waiting: Cell::default(),
+            };
+            engine::call(
+                &route,
+                &grok_mailbox::profile(),
+                &state.db,
+                deadline,
+                name,
+                arguments,
+            )
         },
         |_, _| {
             Ok(Err(ErrorData::new(
@@ -220,206 +218,17 @@ pub(super) fn dispatch_grok(
     Ok(response)
 }
 
-fn call_grok_tool(
-    state: &GrokState,
-    authorization: &[Vec<u8>],
-    active: &ActiveGrokRequest<'_>,
-    deadline: Instant,
-    name: &str,
-    arguments: &Value,
-) -> Result<Value, Fault> {
-    Ok(match name {
-        "p-999k_inbox" => inbox_page::list_with(
-            &state.db,
-            "grok-bot",
-            arguments,
-            deadline,
-            || {
-                state
-                    .scope(authorization, policy::GrokOperation::Read, active, deadline)
-                    .map(|scope| scope.allowed_senders)
-            },
-            || {
-                if p_999k::grok_mailbox::is_prepared(&state.db).map_err(|e| (503, e.reason))? {
-                    Ok(())
-                } else {
-                    Err((503, "mailbox_not_prepared"))
-                }
-            },
-            |id, allowed| {
-                use p_999k::grok_mailbox::{GrokScope, read};
-                match read(
-                    &state.db,
-                    id,
-                    &GrokScope {
-                        allowed_senders: allowed.to_vec(),
-                    },
-                ) {
-                    Ok(m) => Ok(Some(json!({
-                        "id": m.id, "sender": m.sender, "recipient": m.recipient,
-                        "conversation_id": m.conversation_id, "correlation_id": m.correlation_id,
-                        "in_reply_to": m.in_reply_to, "state": m.state, "reply_id": m.reply_id,
-                    }))),
-                    Err(e) => match e.reason {
-                        "message_not_available" | "invalid_body" | "invalid_identifier" => Ok(None),
-                        "forbidden" => Err((403, "forbidden")),
-                        reason => Err((503, reason)),
-                    },
-                }
-            },
-        )?,
-        "p-999k_recipients" => {
-            registered_mailbox_fields(arguments, &[], &[])?;
-            let scope =
-                state.scope(authorization, policy::GrokOperation::Send, active, deadline)?;
-            let mut recipients = scope.allowed_senders;
-            recipients.retain(|peer| {
-                peer != "grok-bot" && p_999k::mailbox_catalog::accepts_requests(peer)
-            });
-            json!({"recipients":recipients,"connection_status":"unknown"})
-        }
-        "p-999k_confirm_terminal" => {
-            let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            if message_id.trim().is_empty() || message_id.len() > 128 {
-                return Err((400, "invalid_fields"));
-            }
-            let confirm_scope = || state.confirm_scope(authorization, active, deadline);
-            let visible = |sender: &str| {
-                if confirm_scope()?
-                    .allowed_senders
-                    .iter()
-                    .any(|peer| peer == sender)
-                {
-                    Ok(())
-                } else {
-                    Err((404, "not_found"))
-                }
-            };
-            let observed = p_999k::grok_mailbox::read(&state.db, message_id, &confirm_scope()?)
-                .map_err(|error| terminal_observation_fault(grok_fault(error)))?;
-            if observed.in_reply_to.is_none() {
-                visible(&observed.sender)?;
-                return Err((400, "terminal_answer_required"));
-            }
-            let mut queue = Queue::open_existing(&state.db).map_err(mapped)?;
-            let mut fault = None;
-            let result = queue.confirm_terminal_checked("grok-bot", message_id, |sender| {
-                visible(sender).map_err(|error| {
-                    fault = Some(error);
-                    Error::Invalid("authorization_changed")
-                })
-            });
-            let duplicate = result.map_err(|error| {
-                fault.unwrap_or_else(|| terminal_confirmation_fault(error, mapped))
-            })?;
-            json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
-        }
-        p_999k::mailbox_tools::READ_THREAD => {
-            p_999k::conversation::read_thread_tool(&state.db, "grok-bot", arguments, || {
-                state
-                    .scope(authorization, policy::GrokOperation::Read, active, deadline)
-                    .map(|s| s.allowed_senders)
-            })?
-        }
-        "p-999k_read" => {
-            let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            let scope =
-                state.scope(authorization, policy::GrokOperation::Read, active, deadline)?;
-            let observed =
-                p_999k::grok_mailbox::read(&state.db, message_id, &scope).map_err(grok_fault)?;
-            let current =
-                state.scope(authorization, policy::GrokOperation::Read, active, deadline)?;
-            if !current.allowed_senders.contains(&observed.sender) {
-                return Err((403, "forbidden"));
-            }
-            serde_json::to_value(observed).map_err(|_| (500, "serialization_failed"))?
-        }
-        "p-999k_wait" => {
-            let (timeout, original) = registered_wait(arguments)?;
-            state.scope(authorization, policy::GrokOperation::Wait, active, deadline)?;
-            // A check with no wait does not hold the route, so it never meets a
-            // blocking wait.
-            let _waiting = if timeout == 0 {
-                None
-            } else if state
-                .waiting
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err((409, "wait_busy"));
-            } else {
-                Some(GrokWaitGuard(&state.waiting))
-            };
-            // Requests take priority so an unconfirmed answer cannot hide one.
-            // Observation does not ACK, and no position is kept between calls.
-            let until = Instant::now() + Duration::from_millis(timeout);
-            let found = open_mail::poll(
-                until,
-                deadline,
-                || (503, "check_incomplete"),
-                || state.check_open(active, deadline),
-                || state.scope(authorization, policy::GrokOperation::Wait, active, deadline),
-                |scope| {
-                    p_999k::grok_mailbox::check(&state.db, scope, original, deadline)
-                        .map_err(grok_fault)
-                },
-            )?;
-            let state = if found.is_some() {
-                "message"
-            } else {
-                "timeout"
-            };
-            json!({"state":state,"message":found})
-        }
-        "p-999k_reply" => {
-            let args = registered_mailbox_fields(arguments, &["message_id", "body"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            let body = args["body"].as_str().ok_or((400, "invalid_fields"))?;
-            let result = p_999k::grok_mailbox::reply(&state.db, message_id, body, || {
-                state
-                    .scope(
-                        authorization,
-                        policy::GrokOperation::Reply,
-                        active,
-                        deadline,
-                    )
-                    .map_err(|(_, reason)| p_999k::grok_mailbox::MailboxError { reason })
-            })
-            .map_err(grok_fault)?;
-            serde_json::to_value(result).map_err(|_| (500, "serialization_failed"))?
-        }
-        "p-999k_send" => send_registered(
-            &state.db,
-            "grok-bot",
-            arguments,
-            || {
-                state
-                    .scope(authorization, policy::GrokOperation::Read, active, deadline)
-                    .map(|scope| scope.allowed_senders)
-            },
-            |recipient, peers| {
-                state.send_checkpoint(authorization, active, deadline, recipient, peers)
-            },
-        )?,
-        _ => return Err((404, "unknown_tool")),
-    })
-}
-
 /// Read-only readiness. A policy file is configuration, not permission to create credentials.
 pub fn check_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Result<bool> {
     auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
     policy::validate_grok(policy)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "invalid Cloud Grok Bot policy"))?;
-    p_999k::grok_mailbox::is_prepared(db)
+    grok_mailbox::is_prepared(db)
         .map_err(|_| io::Error::other("Cloud Grok Bot storage unavailable"))
 }
 
 /// Read scope for the wake notifier, with Wait as the fallback.
-pub(super) fn observation_scope(
-    path: &std::path::Path,
-) -> Result<p_999k::grok_mailbox::GrokScope, Fault> {
+pub(super) fn observation_scope(path: &std::path::Path) -> Result<grok_mailbox::GrokScope, Fault> {
     match policy::local_grok_scope(path, policy::GrokOperation::Read) {
         Err((403, "forbidden")) => policy::local_grok_scope(path, policy::GrokOperation::Wait),
         result => result,
@@ -432,52 +241,14 @@ pub fn prepare_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Resul
     policy::local_grok_scope(policy, policy::GrokOperation::Reply).map_err(|(_, reason)| {
         auth::local_policy_error(reason, "Cloud Grok Bot preparation forbidden")
     })?;
-    p_999k::grok_mailbox::prepare(db)
-        .map_err(|_| io::Error::other("Cloud Grok Bot preparation failed"))
+    grok_mailbox::prepare(db).map_err(|_| io::Error::other("Cloud Grok Bot preparation failed"))
 }
-fn send_registered(
-    db: &std::path::Path,
-    mailbox: &str,
-    arguments: &Value,
-    read_peers: impl FnOnce() -> Result<Vec<String>, Fault>,
-    mut send_checkpoint: impl FnMut(&str, Option<&[String]>) -> Result<(), Fault>,
-) -> Result<Value, Fault> {
-    let (envelope, parent) = registered_send(
-        mailbox,
-        arguments,
-        p_999k::grok_mailbox::request_write_limit,
-    )?;
-    let recipient = envelope.recipient.clone();
-    if !p_999k::mailbox_catalog::accepts_requests(&recipient) {
-        return Err((403, "forbidden"));
-    }
-    let peers = parent.map(|_| read_peers()).transpose()?;
-    let mut fault = None;
-    // The queue calls this before locking, after locking and before committing.
-    // Never carry a policy or registry snapshot across those boundaries.
-    let authorize = || {
-        send_checkpoint(&recipient, peers.as_deref()).map_err(|error| {
-            fault = Some(error);
-            Error::Invalid("forbidden")
-        })
-    };
-    let mut queue = Queue::open_existing(db).map_err(mapped)?;
-    let result = match (parent, peers.as_deref()) {
-        (Some(parent), Some(peers)) => queue.continue_checked(
-            envelope,
-            parent,
-            p_999k::conversation::ThreadScope { mailbox, peers },
-            authorize,
-        ),
-        _ => queue.send_checked(envelope, authorize),
-    };
-    let result = result.map_err(|error| fault.unwrap_or_else(|| mapped(error)))?;
-    serde_json::to_value(result).map_err(|_| (500, "internal_error"))
-}
-
 #[cfg(all(test, unix))]
 mod grok_authority_tests {
+    use super::super::tests::revoke_during_a_reply;
     use super::*;
+    use p_999k::Queue;
+    use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use std::{os::unix::fs::PermissionsExt, thread};
     fn private(path: &std::path::Path, value: &Value) {
@@ -513,7 +284,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         drop(Queue::open(&db).unwrap());
-        p_999k::grok_mailbox::prepare(&db).unwrap();
+        grok_mailbox::prepare(&db).unwrap();
         let policy = dir.path().join("policy.json");
         let registry = dir.path().join("registration.json");
         private(
@@ -580,7 +351,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         let mut queue = Queue::open(&db).unwrap();
-        p_999k::grok_mailbox::prepare(&db).unwrap();
+        grok_mailbox::prepare(&db).unwrap();
         let registry = dir.path().join("registration.json");
         let mut entries = json!({"grok-bot":{"mailbox":"grok-bot","revoked":false},"hermes":{"mailbox":"hermes","revoked":false}});
         private(&registry, &entries);
@@ -597,14 +368,16 @@ mod grok_authority_tests {
         let active = state.begin(RequestId::String("test".into())).unwrap();
         let auth = vec![b"Bearer public-fixture".to_vec()];
         let call = |name: &str, args: Value| {
-            call_grok_tool(
-                &state,
-                &auth,
-                &active,
-                Instant::now() + Duration::from_secs(10),
-                name,
-                &args,
-            )
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let route = GrokRoute {
+                state: &state,
+                authorization: &auth,
+                active: &active,
+                deadline,
+                waiting: Cell::default(),
+            };
+            let profile = grok_mailbox::profile();
+            engine::call(&route, &profile, &db, deadline, name, args)
         };
         let rpc = |id: Value, method: &str, params: Value| {
             let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
@@ -775,5 +548,49 @@ mod grok_authority_tests {
         );
         std::fs::remove_file(&registry).unwrap();
         assert!(call("p-999k_wait", json!({"timeout_ms":0})).is_err());
+    }
+
+    #[test]
+    fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = dir.path().join("queue.db");
+        drop(Queue::open(&db).unwrap());
+        grok_mailbox::prepare(&db).unwrap();
+        let registry = dir.path().join("registration.json");
+        let policy = dir.path().join("policy.json");
+        let hash = Sha256::digest(b"public-fixture")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        private(
+            &policy,
+            &json!({"principal":"grok-bot","mailbox":"grok-bot","token_sha256":hash,
+            "operations":["reply"],"enabled":true,"expires_at_ms":u64::MAX,"registration":registry}),
+        );
+        let state = GrokState::new(db.clone(), policy, None);
+        let active = state.begin(RequestId::String("revoked".into())).unwrap();
+        let authorization = [b"Bearer public-fixture".to_vec()];
+        revoke_during_a_reply(
+            &db,
+            "grok-bot",
+            &grok_mailbox::profile(),
+            &|revoked| {
+                private(
+                    &registry,
+                    &json!({
+                        "grok-bot":{"mailbox":"grok-bot","revoked":false},
+                        "hermes":{"mailbox":"hermes","revoked":revoked}
+                    }),
+                );
+            },
+            |deadline| GrokRoute {
+                state: &state,
+                authorization: &authorization,
+                active: &active,
+                deadline,
+                waiting: Cell::default(),
+            },
+        );
     }
 }

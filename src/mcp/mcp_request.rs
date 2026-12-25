@@ -163,7 +163,7 @@ pub fn accepted_cancellation(
     Ok(params.request_id)
 }
 
-pub fn registered_mailbox_fields<'a>(
+fn registered_mailbox_fields<'a>(
     value: &'a Value,
     required: &[&str],
     optional: &[&str],
@@ -190,7 +190,9 @@ pub(crate) fn wait_milliseconds(value: &Value) -> Option<u64> {
 }
 
 /// Parse the wait contract shared by the registered Muse and Grok routes.
-pub fn registered_wait(arguments: &Value) -> std::result::Result<(u64, Option<&str>), HttpFault> {
+pub(crate) fn registered_wait(
+    arguments: &Value,
+) -> std::result::Result<(u64, Option<&str>), HttpFault> {
     let args = registered_mailbox_fields(arguments, &["timeout_ms"], &["in_reply_to"])?;
     let timeout = wait_milliseconds(&args["timeout_ms"]).ok_or((400, "invalid_timeout"))?;
     let original = args
@@ -206,7 +208,7 @@ pub fn registered_wait(arguments: &Value) -> std::result::Result<(u64, Option<&s
 }
 
 /// Parse the ordinary send contract shared by the registered Muse and Grok routes.
-pub fn registered_send<'a>(
+pub(crate) fn registered_send<'a>(
     sender: &str,
     arguments: &'a Value,
     write_limit: fn(&str) -> usize,

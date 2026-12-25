@@ -1486,7 +1486,7 @@ fn a_route_does_not_read_a_dead_letter() {
     assert_eq!(hub.delivery_state(), before);
 }
 
-/// One damaged received row must not hide the others. GrokBot and Dot keep their present error.
+/// One damaged received row must not hide the others. Dot keeps its present error.
 #[test]
 fn a_damaged_received_row_does_not_hide_the_others() {
     let hub = Hub::start();
@@ -1519,7 +1519,7 @@ fn a_damaged_received_row_does_not_hide_the_others() {
             }
             let before = hub.delivery_state();
             let broken = on_every_route(|profile, failures| {
-                if matches!(profile.adapter, Adapter::Dot | Adapter::Grok) {
+                if profile.adapter == Adapter::Dot {
                     return;
                 }
                 for scope in ["inbox", "all"] {

@@ -267,25 +267,6 @@ fn authenticate_generic(
     Ok(principal(entry))
 }
 
-/// Send and Read use the same registered peers at a single write checkpoint.
-pub(crate) fn check_registered_send(
-    allowed: &[String],
-    recipient: &str,
-    thread_peers: Option<&[String]>,
-    require_read: impl FnOnce() -> Result<(), Fault>,
-) -> Result<(), Fault> {
-    if !allowed.iter().any(|peer| peer == recipient) {
-        return Err((403, "forbidden"));
-    }
-    if let Some(previous) = thread_peers {
-        require_read()?;
-        if allowed != previous {
-            return Err((403, "thread_scope_changed"));
-        }
-    }
-    Ok(())
-}
-
 // Muse has a separate policy schema and must never fall back to generic or dot auth.
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]

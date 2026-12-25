@@ -1,4 +1,5 @@
 //! Synthetic Muse MCP requests through the production SDK handler.
+use super::super::tests::{Changing, revoke_during_a_reply};
 use super::*;
 use p_999k::Queue;
 use serde_json::{Value, json};
@@ -663,26 +664,6 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
     });
 }
 
-/// Change the route at one of the checks that start with [`engine::Adapter::check_open`].
-struct Changing<'a> {
-    route: MuseRoute<'a>,
-    seen: Cell<usize>,
-    at: usize,
-    change: &'a dyn Fn(),
-}
-impl engine::Adapter for Changing<'_> {
-    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
-        self.route.authorize(operations)
-    }
-    fn check_open(&self) -> Result<(), Fault> {
-        self.seen.set(self.seen.get() + 1);
-        if self.seen.get() == self.at {
-            (self.change)();
-        }
-        self.route.check_open()
-    }
-}
-
 #[test]
 fn muse_continuation_rechecks_current_authority_inside_the_write() {
     let f = Fixture::new("muse");
@@ -768,24 +749,6 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
     }
 }
 
-/// Each value in the messages and in the reply table.
-fn stored(db: &std::path::Path) -> Vec<String> {
-    let connection = rusqlite::Connection::open(db).unwrap();
-    let mut found = Vec::new();
-    for table in ["messages", "muse_mailbox_replies"] {
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
-            .unwrap();
-        let columns = statement.column_count();
-        let mut rows = statement.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            found.extend((0..columns).map(|column| format!("{:?}", row.get_ref(column).unwrap())));
-        }
-    }
-    found
-}
-
-/// The revocation comes under the write lock, before or after the read of the request.
 #[test]
 fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
     let f = Fixture::new("muse");
@@ -794,56 +757,25 @@ fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
     let active = state
         .begin(RequestId::String("revoked-fixture".into()))
         .unwrap();
-    let registry = |revoked: bool| {
-        private(
-            &f.registry,
-            &json!({
-                "muse":{"mailbox":"muse","revoked":false},
-                "dot":{"mailbox":"dot","revoked":revoked}
-            }),
-        );
-    };
-    let id = f.store("dot", "muse", "synthetic request");
-    let arguments = json!({"message_id":id,"body":"synthetic reply"});
-    let reply = |at: usize| {
-        registry(false);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let adapter = Changing {
-            route: MuseRoute {
-                state: &state,
-                authorization: &authorization,
-                active: &active,
-                deadline,
-                waiting: Cell::default(),
-            },
-            seen: Cell::new(0),
-            at,
-            change: &|| registry(true),
-        };
-        let result = engine::call(
-            &adapter,
-            &muse_mailbox::profile(),
-            &f.db,
-            deadline,
-            "p-999k_reply",
-            arguments.clone(),
-        );
-        (result, adapter.seen.get())
-    };
-    for duplicate in [false, true] {
-        let before = stored(&f.db);
-        // The start of the call, before the queue opens, under the lock, before the commit.
-        for at in 2..=4 {
-            let (result, _) = reply(at);
-            assert_eq!(
-                result,
-                Err((404, "message_not_available")),
-                "{duplicate} {at}"
+    revoke_during_a_reply(
+        &f.db,
+        "muse",
+        &muse_mailbox::profile(),
+        &|revoked| {
+            private(
+                &f.registry,
+                &json!({
+                    "muse":{"mailbox":"muse","revoked":false},
+                    "hermes":{"mailbox":"hermes","revoked":revoked}
+                }),
             );
-            assert_eq!(stored(&f.db), before, "{duplicate} {at}");
-        }
-        let (result, checks) = reply(0);
-        assert_eq!(checks, 4);
-        assert_eq!(result.unwrap()["duplicate"], duplicate);
-    }
+        },
+        |deadline| MuseRoute {
+            state: &state,
+            authorization: &authorization,
+            active: &active,
+            deadline,
+            waiting: Cell::default(),
+        },
+    );
 }

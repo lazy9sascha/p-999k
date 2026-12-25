@@ -1,5 +1,9 @@
+//! The rules of the GrokBot mailbox, through the mailbox engine.
+mod engine_route;
+use engine_route::Result;
 use p_999k::{Envelope, Queue, grok_mailbox as m};
 use rusqlite::{Connection, params};
+use serde_json::Value;
 use std::{
     fs::Permissions,
     os::unix::fs::PermissionsExt,
@@ -13,8 +17,21 @@ fn scope() -> m::GrokScope {
     }
 }
 
-fn check(path: &Path, scope: &m::GrokScope) -> m::Result<Option<m::ObservedMessage>> {
-    m::check(path, scope, None, Instant::now() + Duration::from_secs(5))
+fn peers() -> Vec<String> {
+    scope().allowed_senders
+}
+
+fn check(path: &Path) -> Result<Option<Value>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    engine_route::check("grok-bot", path, &peers(), None, deadline)
+}
+
+fn read(path: &Path, id: &str) -> Result<Value> {
+    engine_route::read("grok-bot", path, id, &peers())
+}
+
+fn reply(path: &Path, id: &str, body: &str) -> Result<Value> {
+    engine_route::reply("grok-bot", path, id, body, || Ok(peers()))
 }
 
 fn envelope(sender: &str, recipient: &str) -> Envelope {
@@ -48,8 +65,8 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
         .unwrap()
         .message
         .id;
-    assert_eq!(m::read(&path, &id, &scope()).unwrap().body, body);
-    assert_eq!(check(&path, &scope()).unwrap().unwrap().body, body);
+    assert_eq!(read(&path, &id).unwrap()["body"], body);
+    assert_eq!(check(&path).unwrap().unwrap()["body"], body);
     let db = Connection::open(&path).unwrap();
     let oversized = format!("{body}x");
     db.execute(
@@ -57,18 +74,10 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
         params![oversized, id],
     )
     .unwrap();
-    assert_eq!(
-        m::read(&path, &id, &scope()).unwrap_err().reason,
-        "invalid_body"
-    );
+    assert_eq!(read(&path, &id).unwrap_err(), "invalid_body");
     db.execute("UPDATE messages SET body=? WHERE id=?", params![body, id])
         .unwrap();
-    assert_eq!(
-        m::reply(&path, &id, &oversized, || Ok(scope()))
-            .unwrap_err()
-            .reason,
-        "invalid_body"
-    );
+    assert_eq!(reply(&path, &id, &oversized).unwrap_err(), "invalid_body");
     let untouched: (i64, Option<i64>) = db
         .query_row(
             "SELECT attempts,acknowledged_at_ms FROM messages WHERE id=?",
@@ -77,10 +86,10 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
         )
         .unwrap();
     assert_eq!(untouched, (0, None));
-    let first = m::reply(&path, &id, &body, || Ok(scope())).unwrap();
-    let retry = m::reply(&path, &id, &body, || Ok(scope())).unwrap();
-    assert!(retry.duplicate);
-    assert_eq!(first.reply_id, retry.reply_id);
+    let first = reply(&path, &id, &body).unwrap();
+    let retry = reply(&path, &id, &body).unwrap();
+    assert_eq!(retry["duplicate"], true);
+    assert_eq!(first["reply_id"], retry["reply_id"]);
 }
 
 #[test]
@@ -98,7 +107,7 @@ fn old_mail_does_not_hide_a_pending_request() {
             .unwrap()
             .message
             .id;
-        m::reply(&path, &id, "answer", || Ok(scope())).unwrap();
+        reply(&path, &id, "answer").unwrap();
     }
     for _ in 0..10 {
         queue.request(envelope("alice", "grok-bot")).unwrap();
@@ -108,7 +117,7 @@ fn old_mail_does_not_hide_a_pending_request() {
         .unwrap()
         .message
         .id;
-    assert_eq!(check(&path, &scope()).unwrap().unwrap().id, pending);
+    assert_eq!(check(&path).unwrap().unwrap()["id"], pending);
     let untouched: (i64, Option<String>, Option<i64>) = Connection::open(&path)
         .unwrap()
         .query_row(

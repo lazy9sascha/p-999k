@@ -95,7 +95,11 @@ fn profile() -> Profile {
 
 /// Each mailbox with a profile of its own.
 fn routes() -> Vec<(&'static str, Profile)> {
-    vec![(ME, profile()), ("muse", crate::muse_mailbox::profile())]
+    vec![
+        (ME, profile()),
+        ("muse", crate::muse_mailbox::profile()),
+        ("grok-bot", crate::grok_mailbox::profile()),
+    ]
 }
 
 /// A confirmation of a row that the caller cannot see.
@@ -122,6 +126,7 @@ fn queue() -> (tempfile::TempDir, PathBuf) {
     Queue::open(&db).unwrap();
     private(&db, 0o600);
     crate::muse_mailbox::prepare(&db).unwrap();
+    crate::grok_mailbox::prepare(&db).unwrap();
     (directory, db)
 }
 

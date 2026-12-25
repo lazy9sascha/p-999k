@@ -8,10 +8,7 @@ use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
 };
-use p_999k::{
-    mailbox_engine::terminal_confirmation_fault, mcp_request::check_streamable_mailbox_body,
-    muse_mailbox,
-};
+use p_999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
@@ -61,7 +58,6 @@ const MAX_MUSE_ENVELOPE: usize = catalog::default_body_limit(MAX_HEADERS);
 mod grok_bot;
 pub(crate) use grok_bot::validate_grok_setup_policy;
 pub use grok_bot::{check_grok, prepare_grok};
-use p_999k::inbox_page;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestBody {
@@ -141,14 +137,6 @@ fn mapped(error: Error) -> Fault {
         Error::StaleReceipt => (409, "stale_receipt"),
         Error::Database(_) => (503, "storage_unavailable"),
         Error::Json(_) | Error::Schema(_) => (500, "internal_error"),
-    }
-}
-// Deferred adapters have their own exact-read body and field limits. Confirm
-// must not expose an ID that exact read would conceal.
-pub(crate) fn terminal_observation_fault(error: Fault) -> Fault {
-    match error.1 {
-        "message_not_available" | "invalid_identifier" | "invalid_body" => (404, "not_found"),
-        _ => error,
     }
 }
 

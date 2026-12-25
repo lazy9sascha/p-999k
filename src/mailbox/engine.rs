@@ -195,6 +195,18 @@ impl<A: Adapter> Call<'_, A> {
         }
     }
 
+    /// A confirmation must not show an answer that a read hides.
+    fn confirmation_fault(&self, error: Error) -> Fault {
+        match error {
+            Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
+            Error::Invalid("existing_claim_requires_reconciliation") => {
+                (409, "existing_claim_requires_reconciliation")
+            }
+            Error::Invalid("invalid_terminal_relationship") => self.hidden(),
+            error => self.mapped(error),
+        }
+    }
+
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
         if let Some(mailbox) = self.deferred() {
             return self.deferred_inbox(mailbox, arguments);
@@ -403,11 +415,7 @@ impl<A: Adapter> Call<'_, A> {
         let duplicate = self
             .queue()?
             .confirm_terminal_checked(self.mailbox, id, |sender| refused.keep(visible(sender)))
-            .map_err(|error| {
-                refused.or(terminal_confirmation_fault(error, |error| {
-                    self.mapped(error)
-                }))
-            })?;
+            .map_err(|error| refused.or(self.confirmation_fault(error)))?;
         Ok(json!({"state":"acknowledged","message_id":id,"duplicate":duplicate}))
     }
 
@@ -694,18 +702,6 @@ fn deferred_fault(error: MailboxError) -> Fault {
         _ => 400,
     };
     (status, error.reason)
-}
-
-/// Keep the same hidden/not-found response as the existing boundary of each adapter.
-pub fn terminal_confirmation_fault(error: Error, mapped: impl Fn(Error) -> Fault) -> Fault {
-    match error {
-        Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
-        Error::Invalid("existing_claim_requires_reconciliation") => {
-            (409, "existing_claim_requires_reconciliation")
-        }
-        Error::Invalid("invalid_terminal_relationship") => mapped(Error::NotFound),
-        other => mapped(other),
-    }
 }
 
 /// The number of answers whose original request has no ACK. [`commit_reply`] stores both in one

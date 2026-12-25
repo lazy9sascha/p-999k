@@ -12,37 +12,15 @@ fn prepare(db: &Path, mailbox: &str) {
     }
 }
 fn read(db: &Path, mailbox: &str, id: &str) -> Result<Value, &'static str> {
-    if mailbox == "muse" {
-        engine_route::read(mailbox, db, id, &["peer".into()])
-    } else {
-        grok::read(
-            db,
-            id,
-            &grok::GrokScope {
-                allowed_senders: vec!["peer".into()],
-            },
-        )
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    }
+    engine_route::read(mailbox, db, id, &["peer".into()])
 }
 fn reply(
     db: &Path,
     mailbox: &str,
     id: &str,
-    mut authorize: impl FnMut() -> Result<Vec<String>, &'static str>,
+    authorize: impl FnMut() -> Result<Vec<String>, &'static str>,
 ) -> Result<Value, &'static str> {
-    if mailbox == "muse" {
-        engine_route::reply(mailbox, db, id, "answer", authorize)
-    } else {
-        grok::reply(db, id, "answer", || {
-            authorize()
-                .map(|allowed_senders| grok::GrokScope { allowed_senders })
-                .map_err(grok::MailboxError::new)
-        })
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    }
+    engine_route::reply(mailbox, db, id, "answer", authorize)
 }
 fn send(queue: &mut Queue, recipient: &str) -> String {
     queue
@@ -116,16 +94,9 @@ fn existing_scope_differences_and_unbounded_peer_counts_remain() {
         "forbidden"
     );
     assert!(
-        grok::check(
-            &db,
-            &grok::GrokScope {
-                allowed_senders: vec!["grok-bot".into()]
-            },
-            None,
-            deadline()
-        )
-        .unwrap()
-        .is_none()
+        engine_route::check("grok-bot", &db, &["grok-bot".into()], None, deadline())
+            .unwrap()
+            .is_none()
     );
     for peers in [vec![], (0..64).map(|i| format!("peer-{i}")).collect()] {
         assert!(
@@ -134,16 +105,9 @@ fn existing_scope_differences_and_unbounded_peer_counts_remain() {
                 .is_none()
         );
         assert!(
-            grok::check(
-                &db,
-                &grok::GrokScope {
-                    allowed_senders: peers
-                },
-                None,
-                deadline()
-            )
-            .unwrap()
-            .is_none()
+            engine_route::check("grok-bot", &db, &peers, None, deadline())
+                .unwrap()
+                .is_none()
         );
     }
 }
