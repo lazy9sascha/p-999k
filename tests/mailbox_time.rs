@@ -2,7 +2,7 @@
 mod engine_route;
 use p_999k::{
     Envelope, Queue,
-    dot_mcp_host::{Backend, Context, Fault, Host},
+    dot_mcp_host::{Backend, Context, Host},
     dot_profile, grok_mailbox, mailbox_generation, muse_mailbox,
     open_mail::{self, Select},
 };
@@ -127,6 +127,14 @@ fn request(db: &Path, recipient: &str) {
         .unwrap();
 }
 
+/// The name of a failed tool call.
+fn failure(reply: &Value) -> String {
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let failure: Value = serde_json::from_str(text).unwrap();
+    failure["error"].as_str().unwrap().to_owned()
+}
+
 /// The last look at the connection takes longer than the request.
 #[test]
 fn a_late_last_look_at_the_caller_gives_no_dot_result() {
@@ -154,11 +162,8 @@ fn a_late_last_look_at_the_caller_gives_no_dot_result() {
         };
         let (status, reply) = dot_wait_while(&dot, "token", deadline, &late).unwrap();
         assert_eq!(looks.load(Ordering::Relaxed), last);
-        assert_eq!(
-            (status, &reply["error"]["data"]),
-            (503, &json!({"reason":"check_incomplete","retryable":true})),
-            "mail: {mail}, {reply}"
-        );
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(failure(&reply), "check_incomplete", "mail: {mail}, {reply}");
     }
 }
 
@@ -253,12 +258,9 @@ fn a_lock_wait_ends_with_the_request() {
     // Dot names the fault, and a client can repeat the call.
     in_time("dot", &|| {
         let (status, reply) = dot_wait(&dot, "token", soon(100)).expect("no response from Dot");
-        let data = &reply["error"]["data"];
-        let retryable = status == 503
-            && data["retryable"] == true
-            && (data["reason"] == "storage_unavailable" || data["reason"] == "check_incomplete");
-        assert!(retryable, "dot: HTTP {status} {reply}");
-        retryable
+        let named = ["storage_unavailable", "check_incomplete"].contains(&&*failure(&reply));
+        assert!(status == 200 && named, "dot: HTTP {status} {reply}");
+        named
     });
 }
 
@@ -287,34 +289,4 @@ fn the_generation_checks_end_with_the_request() {
     assert!(started.elapsed() < Duration::from_millis(90));
     writer.execute_batch("ROLLBACK").unwrap();
     assert!(dispatch().unwrap().is_some());
-}
-
-struct Incomplete;
-impl Backend for Incomplete {
-    fn authorize(&self, _: &str) -> Result<String, Fault> {
-        Ok("owner".into())
-    }
-    fn validate_owner(&self, _: &str) -> Result<(), Fault> {
-        Ok(())
-    }
-    fn call_tool(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &Value,
-        _: &Context<'_>,
-    ) -> Result<Value, Fault> {
-        Err(Fault::new(-32603, "check_incomplete"))
-    }
-}
-
-/// A client repeats a call that has `retryable`.
-#[test]
-fn a_dot_incomplete_check_has_the_form_of_a_storage_fault() {
-    let (status, reply) = dot_wait(&Host::new(Incomplete), "token", soon(5000)).unwrap();
-    assert_eq!(
-        (status, &reply["error"]["data"]),
-        (503, &json!({"reason":"check_incomplete","retryable":true}))
-    );
 }

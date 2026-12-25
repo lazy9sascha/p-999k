@@ -1,7 +1,10 @@
 //! Offline parity through both real adapter APIs. No HTTP, Events or external targets.
 use super::*;
 use p_999k::{
-    dot_mcp_host::Backend, dot_profile::DotBackend, grok_mailbox as grok, mcp_request::Context,
+    dot_mcp_host::{Backend, ToolFault},
+    dot_profile::DotBackend,
+    grok_mailbox as grok,
+    mcp_request::Context,
     muse_mailbox as muse,
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -138,7 +141,10 @@ impl Fixture {
         let arguments = json!({"message_id":id,"body":body});
         self.dot
             .call_tool(OWNER, TOKEN, "p-999k_reply", &arguments, context)
-            .map_err(|fault| (fault.code, fault.reason))
+            .map_err(|fault| match fault {
+                ToolFault::Policy(fault) => (fault.code, fault.reason),
+                ToolFault::Engine((status, reason)) => (i32::from(status), reason),
+            })
     }
     fn reply(&self, mailbox: &str, id: &str, body: &str) -> Result<Value, (i32, &'static str)> {
         if mailbox == "muse" {
@@ -255,11 +261,7 @@ fn shared_insert_keeps_adapter_wire_shapes_bindings_and_database_identity() {
         assert!(acknowledged);
         assert_eq!(
             f.reply(mailbox, &id, "changed").unwrap_err(),
-            if mailbox == "dot" {
-                (-32009, "reply_conflict")
-            } else {
-                (409, "reply_conflict")
-            }
+            (409, "reply_conflict")
         );
     }
     assert_eq!(f.schema(), schema);
@@ -300,11 +302,7 @@ fn insert_ack_and_dot_binding_failures_roll_back_all_completion_writes() {
             f.connection().execute_batch(trigger).unwrap();
             assert_eq!(
                 f.reply(mailbox, &id, "answer").unwrap_err(),
-                if mailbox == "dot" {
-                    (-32603, "storage_unavailable")
-                } else {
-                    (503, "storage_unavailable")
-                }
+                (503, "storage_unavailable")
             );
             f.pending(&id);
             f.connection()
@@ -321,11 +319,7 @@ fn existing_profile_body_limits_and_native_claim_boundaries_remain() {
         let id = f.request(mailbox);
         assert_eq!(
             f.reply(mailbox, &id, &"a".repeat(limit + 1)).unwrap_err(),
-            if mailbox == "dot" {
-                (-32602, "invalid_body")
-            } else {
-                (400, "invalid_body")
-            }
+            (400, "invalid_body")
         );
         f.pending(&id);
         f.reply(mailbox, &id, &"a".repeat(limit)).unwrap();
@@ -339,11 +333,7 @@ fn existing_profile_body_limits_and_native_claim_boundaries_remain() {
         let before = std::fs::read(&f.codex.db).unwrap();
         assert_eq!(
             f.reply(mailbox, &claimed, "must not adopt").unwrap_err(),
-            if mailbox == "dot" {
-                (-32009, "reconciliation_required")
-            } else {
-                (409, "reconciliation_required")
-            }
+            (409, "reconciliation_required")
         );
         assert_eq!(std::fs::read(&f.codex.db).unwrap(), before);
     }
@@ -374,19 +364,11 @@ fn terminal_answers_and_other_mailboxes_cannot_be_completed_as_requests() {
         let before = std::fs::read(&f.codex.db).unwrap();
         assert_eq!(
             f.reply(mailbox, &terminal, "no loop").unwrap_err(),
-            if mailbox == "dot" {
-                (-32009, "reply_is_terminal")
-            } else {
-                (409, "reply_is_terminal")
-            }
+            (409, "reply_is_terminal")
         );
         assert_eq!(
             f.reply(mailbox, &outgoing, "wrong mailbox").unwrap_err(),
-            if mailbox == "dot" {
-                (-32004, "message_not_available")
-            } else {
-                (404, "message_not_available")
-            }
+            (404, "message_not_available")
         );
         assert_eq!(std::fs::read(&f.codex.db).unwrap(), before);
     }
@@ -400,7 +382,7 @@ fn dot_final_cancellation_and_codex_revocation_leave_no_completion() {
     let context = Context::new(Instant::now() + Duration::from_secs(10), &cancelled);
     assert_eq!(
         f.dot_reply(&id, "answer", &context).unwrap_err(),
-        (-32021, "wait_cancelled")
+        (499, "request_cancelled")
     );
     assert_eq!(checks.load(Ordering::SeqCst), 4);
     f.pending(&id);
@@ -468,7 +450,7 @@ fn a_peer_revoked_during_a_dot_reply_gets_no_reply() {
         // lock before the read of the request, and after that read before the commit.
         for at in 2..=4 {
             let (result, looks) = reply(at);
-            let refused = Err((-32004, "message_not_available"));
+            let refused = Err((404, "message_not_available"));
             assert_eq!(result, refused, "{duplicate} {at}");
             assert_eq!(looks, at.max(3), "{duplicate} {at}");
             assert!(

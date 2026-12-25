@@ -819,6 +819,13 @@ fn dot_native_post_queues_reads_and_completes_atomically() {
     assert!(ack.is_some());
     assert_eq!(replies, 0);
 }
+/// The form of a failed tool call, as on each other route.
+fn refused(id: Value, reason: &str) -> (u16, Value) {
+    let text = json!({"error":reason}).to_string();
+    let result = json!({"content":[{"type":"text","text":text}],"isError":true});
+    (200, json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
 #[test]
 fn a_held_lock_is_a_storage_fault_for_the_other_dot_tools() {
     let (_temp, _queue, state) = fixture();
@@ -836,16 +843,16 @@ fn a_held_lock_is_a_storage_fault_for_the_other_dot_tools() {
             let state = &state;
             scope.spawn(move || {
                 let (status, response) = post(state, TOKEN, json!(name), name, arguments);
-                let data = json!({"reason":"storage_unavailable","retryable":true});
-                assert_eq!(status, 503, "{name} {response}");
-                assert_eq!(response["error"]["code"], -32603, "{name}");
-                assert_eq!(response["error"]["data"], data, "{name}");
+                assert_eq!(
+                    (status, response),
+                    refused(json!(name), "storage_unavailable")
+                );
             });
         }
     });
 }
 #[test]
-fn dot_storage_faults_are_retryable_and_correlated() {
+fn dot_storage_faults_are_tool_failures_and_correlated() {
     let (_temp, mut queue, state) = fixture();
     let call = |id: Value, name: &str, args: Value| post(&state, TOKEN, id, name, args);
     let question = queue
@@ -860,12 +867,6 @@ fn dot_storage_faults_are_retryable_and_correlated() {
         .unwrap()
         .message;
     let filtered = |timeout_ms| json!({"timeout_ms":timeout_ms,"in_reply_to":question.id});
-    let expected = |id: Value, reason| {
-        json!({
-            "jsonrpc":"2.0","id":id,
-            "error":{"code":-32603,"message":reason,"data":{"reason":reason,"retryable":true}}
-        })
-    };
 
     assert_eq!(
         success(call(json!(2), "p-999k_wait", filtered(0))),
@@ -881,7 +882,7 @@ fn dot_storage_faults_are_retryable_and_correlated() {
         (json!(3), json!({"timeout_ms":0})),
     ] {
         let result = call(id.clone(), "p-999k_wait", arguments);
-        assert_eq!(result, (503, expected(id, "storage_unavailable")));
+        assert_eq!(result, refused(id, "storage_unavailable"));
     }
     assert_eq!(
         post(
@@ -895,7 +896,7 @@ fn dot_storage_faults_are_retryable_and_correlated() {
     );
     assert_eq!(
         call(json!("inbox-read"), "p-999k_inbox", json!({})),
-        (503, expected(json!("inbox-read"), "storage_unavailable"))
+        refused(json!("inbox-read"), "storage_unavailable")
     );
     lock.execute_batch("ROLLBACK").unwrap();
 
@@ -921,7 +922,7 @@ fn dot_storage_faults_are_retryable_and_correlated() {
             "p-999k_reply",
             json!({"message_id":message.id,"body":"answer"})
         ),
-        (503, expected(json!("reply-write"), "storage_unavailable"))
+        refused(json!("reply-write"), "storage_unavailable")
     );
     let observation = success(call(
         json!(5),
@@ -929,10 +930,10 @@ fn dot_storage_faults_are_retryable_and_correlated() {
         json!({"message_id":message.id}),
     ));
     assert_eq!(observation["state"], "pending");
-    let (status, missing) = call(json!(6), "p-999k_read", json!({"message_id":"missing"}));
-    assert_eq!(status, 200);
-    assert_eq!(missing["id"], 6);
-    assert_eq!(missing["error"]["data"]["reason"], "message_not_available");
+    assert_eq!(
+        call(json!(6), "p-999k_read", json!({"message_id":"missing"})),
+        refused(json!(6), "message_not_available")
+    );
     assert_eq!(
         call(
             json!(7),
@@ -941,8 +942,17 @@ fn dot_storage_faults_are_retryable_and_correlated() {
                 "recipient":"test-peer, unregistered","body":"fixture","idempotency_key":"test-subset"
             })
         ),
-        (400, json!({"error":{"code":"request_failed"}}))
+        refused(json!(7), "subset_recipient_not_authorized")
     );
+    // Each refused call counts as one failure of its tool.
+    let route = state.routes.get(DOT_MCP_PATH).unwrap();
+    let counts = route.tool_failures.lock().unwrap().clone();
+    let failures = |tool| (counts[tool].failures, counts[tool].consecutive);
+    assert_eq!(failures("p-999k_wait"), (3, 3));
+    assert_eq!(failures("p-999k_inbox"), (1, 1));
+    assert_eq!(failures("p-999k_reply"), (1, 1));
+    assert_eq!(failures("p-999k_read"), (1, 1));
+    assert_eq!(failures("p-999k_send"), (1, 1));
 }
 
 /// The caller closes its side during a wait. The answer keeps the code of a cancellation, and

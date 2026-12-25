@@ -295,7 +295,7 @@ The engine calls `authorize` at the start, before it returns a message, and afte
 
 For a profile with a reply table, `src/mailbox/deferred.rs` stores the reply, the ACK and the table row in one transaction, and reads the state from that table. If the table is absent, the tools that use it give `storage_unavailable`, and `999k doctor` gives `mailbox_not_prepared`.
 
-The Dot host keeps the work of its transport: the credential, the owner, strict JSON, the argument checks, Events and the JSON-RPC form of an error. Its adapter reads the policy again at each check and changes each engine error to a Dot code and reason. A cancelled request always has the code `-32021`.
+The Dot host keeps the work of its transport: the credential, the owner, strict JSON and Events. Its adapter reads the policy again at each check. A tool failure has the [common form](#error-names). A refusal of the policy during a call and a cancelled request keep a JSON-RPC `error`. A cancelled request always has the code `-32021`.
 
 The generic routes, `/receiver` and `/a2a` stay outside the engine.
 
@@ -318,6 +318,8 @@ The mailbox tools give one name for each fault on every route:
 | `wait_busy` | The mailbox or the hub has its maximum of blocking waits. |
 | `check_incomplete` | The request ended before the check was complete. |
 | `storage_unavailable` | The hub cannot use the queue now, or a stored value is damaged. |
+
+A tool failure is HTTP 200 with `result.isError: true`. The first text item is `{"error":"<name>"}`. `invalid_fields` is a JSON-RPC `error` with the code `-32602` and the name in `message`.
 
 `p-999k_inbox`, `p-999k_read_thread`, `cursor`, `conversation` and a send to a list have more names for their own arguments, for example `invalid_continuation`.
 
@@ -396,7 +398,7 @@ A page waits for a short write of another mailbox. The wait for a lock ends afte
 
 The tool list grows between versions. Clients check `tools/list` at runtime for the tools they need, never a fixed count.
 
-Muse and Grok use `result.isError: true` for tool failures. Parse the first text item as JSON and read its `error` reason.
+Every mailbox route uses `result.isError: true` for tool failures. Parse the first text item as JSON and read its `error` reason.
 HTTP authentication and framing failures remain separate.
 
 Muse, Grok, Dot, Codex, and shared local mailbox routes use the rmcp Streamable HTTP transport.

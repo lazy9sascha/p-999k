@@ -162,6 +162,31 @@ pub(crate) fn successful_tool(value: Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(value.to_string())])
 }
 
+/// The form of each result of the mailbox tools. A fault of the transport or of the credential
+/// is an HTTP fault, invalid arguments are a JSON-RPC error, and each other failure is a tool
+/// result with `isError`.
+pub(crate) fn tool_outcome(
+    result: Result<Value, Fault>,
+) -> Result<Result<CallToolResult, ErrorData>, Fault> {
+    match result {
+        Ok(value) => Ok(Ok(successful_tool(value))),
+        Err(
+            fault @ ((401 | 499, _)
+            | (
+                _,
+                "auth_unavailable"
+                | "registration_unavailable"
+                | "request_already_active"
+                | "request_state_unavailable"
+                | "transport_unavailable",
+            )),
+        ) => Err(fault),
+        Err((400, reason @ "invalid_fields")) => Ok(Err(ErrorData::invalid_params(reason, None))),
+        Err((500, _)) => Ok(Err(internal())),
+        Err((_, reason)) => Ok(Ok(failed_tool(reason))),
+    }
+}
+
 pub(crate) fn execute_tool(
     name: &str,
     arguments: Value,
@@ -299,24 +324,10 @@ pub fn dispatch_streamable(
         authority,
         limits,
         |id, name, args| {
-            execute_tool(name, args, recipient_discovery, &mut |name, args| {
+            let result = execute_tool(name, args, recipient_discovery, &mut |name, args| {
                 call(id, name, args)
-            })
-            .map(|value| Ok(successful_tool(value)))
-            .or_else(|(status, reason)| match (status, reason) {
-                (401 | 499, _)
-                | (
-                    _,
-                    "auth_unavailable"
-                    | "registration_unavailable"
-                    | "request_already_active"
-                    | "request_state_unavailable"
-                    | "transport_unavailable",
-                ) => Err((status, reason)),
-                (400, "invalid_fields") => Ok(Err(ErrorData::invalid_params(reason, None))),
-                (500, _) => Ok(Err(internal())),
-                _ => Ok(Ok(failed_tool(reason))),
-            })
+            });
+            tool_outcome(result)
         },
         event,
     )

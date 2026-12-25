@@ -3,7 +3,7 @@ pub mod events;
 
 use crate::{
     Queue, dot_mailbox,
-    dot_mcp_host::{Backend, Context, Fault, Host},
+    dot_mcp_host::{Backend, Context, Fault, Host, ToolFault},
     dot_service_preflight::DotPolicy,
     mailbox_engine::{self as engine, Authority, Operation, Profile},
     mailbox_waits::WaitRooms,
@@ -95,7 +95,7 @@ struct DotRoute<'a> {
     owner: &'a str,
     bearer: &'a str,
     context: &'a Context<'a>,
-    /// The last refusal of the policy. The engine has no JSON-RPC codes.
+    /// The last refusal of the policy. The engine keeps only its reason.
     refused: Cell<Option<Fault>>,
 }
 impl DotRoute<'_> {
@@ -106,23 +106,11 @@ impl DotRoute<'_> {
         }
         Ok(policy)
     }
-    /// The JSON-RPC code and the reason of Dot for an error of the engine.
-    fn fault(&self, (status, reason): engine::Fault) -> Fault {
-        if let Some(refused) = self.refused.take()
-            && refused.reason == reason
-        {
-            return refused;
+    fn fault(&self, fault: engine::Fault) -> ToolFault {
+        match self.refused.take() {
+            Some(refused) if refused.reason == fault.1 => ToolFault::Policy(refused),
+            _ => ToolFault::Engine(fault),
         }
-        let (code, reason) = match (status, reason) {
-            (499, _) => (-32021, "wait_cancelled"),
-            (_, "wait_busy") => (-32020, reason),
-            (409, _) | (_, "terminal_answer_required" | "reply_is_terminal") => (-32009, reason),
-            (404, _) => (-32004, reason),
-            (403, _) => (-32003, reason),
-            (500.., _) => (-32603, reason),
-            _ => (-32602, reason),
-        };
-        Fault::new(code, reason)
     }
 }
 impl engine::Adapter for DotRoute<'_> {
@@ -191,7 +179,7 @@ impl Backend for DotBackend {
         name: &str,
         args: &Value,
         context: &Context<'_>,
-    ) -> Result<Value, Fault> {
+    ) -> Result<Value, ToolFault> {
         let route = DotRoute {
             backend: self,
             owner,

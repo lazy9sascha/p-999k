@@ -510,9 +510,8 @@ impl HubRoute {
         struct Code {
             code: i64,
         }
-        /// Dot gives these codes with status 200 when the caller cancelled, and when the hub
-        /// has no room for the wait.
-        const NOT_FAILED: [i64; 2] = [-32021, -32020];
+        /// Dot gives this code with status 200 when the caller cancelled.
+        const CANCELLED: i64 = -32021;
         let status = match result {
             Ok(response) => response.status().as_u16(),
             Err((status, _)) => *status,
@@ -529,7 +528,7 @@ impl HubRoute {
         let failed = match result {
             Ok(response) if response.status().is_success() => {
                 if serde_json::from_slice::<Refused>(response.body())
-                    .is_ok_and(|refused| NOT_FAILED.contains(&refused.error.code))
+                    .is_ok_and(|refused| refused.error.code == CANCELLED)
                 {
                     return;
                 }
@@ -1913,7 +1912,6 @@ mod tool_failure_tests {
         let name = r#"{"error":"wait_busy"}"#;
         for body in [&read, &wait] {
             route.count_tool_call(body.as_bytes(), &busy(true, name));
-            route.count_tool_call(body.as_bytes(), &failed(-32020));
         }
         assert_eq!(counts()["p-999k_read"], count(6, 6));
         assert!(!counts().contains_key("p-999k_wait"));

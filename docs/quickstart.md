@@ -127,6 +127,11 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   | `invalid_wait_timeout` | `invalid_timeout` |
   | `wait_already_active` | `wait_busy` |
   | `storage_busy`, `mailbox_not_prepared` | `storage_unavailable` |
+- A tool failure of Dot has the form of the other routes: HTTP 200,
+  `result.isError: true` and `{"error":"<name>"}` in the first text item.
+  Before, it was a JSON-RPC `error` with the name in `error.data.reason`, and a
+  storage fault was HTTP 503 with `retryable: true`. A cancelled call, a policy
+  that changed during a call, and Events keep the JSON-RPC form.
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 

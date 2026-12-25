@@ -396,9 +396,9 @@ impl Failures {
             self.0.push(format!("{cell}: wanted {wanted}, got {got}"));
         }
     }
-    fn expect_busy(&mut self, cell: &str, profile: &HttpProfile, reply: &Reply) {
+    fn expect_busy(&mut self, cell: &str, reply: &Reply) {
         let name = "wait_busy";
-        if !matches!(&reply.value, Err(error) if refuses(profile, error, name)) {
+        if !matches!(&reply.value, Err(error) if refuses(error, name)) {
             let got = reply.outcome();
             self.0.push(format!("{cell}: wanted {name}, got {got}"));
         }
@@ -1171,7 +1171,7 @@ fn only_one_complete_answer_counts_on_every_route() {
                 let arguments = json!({"timeout_ms":timeout,"in_reply_to":question});
                 let reply = hub.call(profile, "wait", &arguments);
                 let good = match &reply.value {
-                    Err(error) => refuses(profile, error, &wanted),
+                    Err(error) => refuses(error, &wanted),
                     Ok(_) => reply.outcome() == wanted,
                 };
                 if !good {
@@ -1205,7 +1205,7 @@ fn the_dot_cursor_has_an_effect_only_for_one_question() {
     let mut expect = |arguments: Value, wanted: &str| {
         let reply = hub.call(dot, "wait", &arguments);
         let good = match &reply.value {
-            Err(error) => refuses(dot, error, wanted),
+            Err(error) => refuses(error, wanted),
             Ok(_) => reply.outcome() == wanted,
         };
         if !good {
@@ -1287,7 +1287,7 @@ fn one_mailbox_has_one_blocking_wait_on_every_route() {
                 failures.expect(&cell, "empty", &hub.call(route, "wait", &arguments));
             }
             let cell = format!("{} / a second wait", profile.id);
-            failures.expect_busy(&cell, profile, &hub.call(profile, "wait", &one_ms()));
+            failures.expect_busy(&cell, &hub.call(profile, "wait", &one_ms()));
             let cell = format!("{} / blocking wait", profile.id);
             failures.expect(&cell, "empty", &blocking.join().unwrap());
         });
@@ -1351,7 +1351,7 @@ fn a_zero_check_and_other_calls_work_during_the_most_blocking_waits() {
             ] {
                 let cell = format!("{} / {arguments}", profile.id);
                 let reply = hub.call(profile, "wait", &arguments);
-                failures.expect_busy(&cell, profile, &reply);
+                failures.expect_busy(&cell, &reply);
                 if reply.took > OVERHEAD {
                     failures.0.push(format!("{cell}: took {:?}", reply.took));
                 }
@@ -1385,7 +1385,7 @@ fn a_cancelled_wait_gives_its_room_to_the_next_one_on_every_route() {
         let connection = hub.open(profile, &token(profile), &wait.to_string());
         thread::sleep(Duration::from_millis(500));
         let cell = format!("{} / before the cancellation", profile.id);
-        failures.expect_busy(&cell, profile, &hub.call(profile, "wait", &one_ms()));
+        failures.expect_busy(&cell, &hub.call(profile, "wait", &one_ms()));
         drop(connection);
         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
             "params":{"requestId":"cancelled"}});
@@ -1685,16 +1685,16 @@ fn a_pending_request_can_have_a_reply_on_every_route() {
     failures.finish();
 }
 
-/// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form, and
-/// each route does so for `invalid_fields`.
-fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
-    error.contains(&if profile.adapter == Adapter::Dot {
-        format!(r#""reason":"{name}""#)
-    } else if name == "invalid_fields" {
-        format!(r#""message":"{name}""#)
-    } else {
-        format!(r#"{{\"error\":\"{name}\"}}"#)
-    })
+/// True when `error` is the refusal `name`, with HTTP status 200. Only `invalid_fields` has the
+/// JSON-RPC form.
+fn refuses(error: &str, name: &str) -> bool {
+    error.starts_with("HTTP 200 ")
+        && if name == "invalid_fields" {
+            error.contains(r#""error":{"code":-32602,"message":"invalid_fields"}"#)
+        } else {
+            error.contains(r#""isError":true"#)
+                && error.contains(&format!(r#""text":"{{\"error\":\"{name}\"}}""#))
+        }
 }
 
 /// The error names of the contract, as one table for every route. No row changes.
@@ -1840,10 +1840,7 @@ fn every_route_gives_the_same_error_names() {
         }
         for (tool, arguments, name) in cases {
             let result = hub.call(profile, tool, &arguments).value;
-            if !result
-                .as_ref()
-                .is_err_and(|error| refuses(profile, error, name))
-            {
+            if !result.as_ref().is_err_and(|error| refuses(error, name)) {
                 failures.0.push(format!(
                     "{} / {tool} {arguments}: {result:?}, not {name}",
                     profile.id
@@ -1917,7 +1914,7 @@ fn a_route_does_not_show_which_original_exists() {
                 let uniform = reply
                     .value
                     .as_ref()
-                    .is_err_and(|error| refuses(profile, error, hidden));
+                    .is_err_and(|error| refuses(error, hidden));
                 if !uniform {
                     failures
                         .0
@@ -2246,7 +2243,7 @@ fn a_route_does_not_read_a_dead_letter() {
         if open.is_err()
             || !dead
                 .as_ref()
-                .is_err_and(|error| refuses(profile, error, "message_not_available"))
+                .is_err_and(|error| refuses(error, "message_not_available"))
         {
             failures
                 .0
@@ -2442,14 +2439,9 @@ fn a_damaged_row_of_a_sender_without_access_does_not_show() {
                         }
                         let error = hub.call(profile, tool, &arguments).value.unwrap_err();
                         // The ID of the JSON-RPC request is different in each call.
-                        let (start, end) = if profile.adapter == Adapter::Dot {
-                            ("\"error\":", ",\"id\":")
-                        } else {
-                            ("\"result\":", "\n")
-                        };
-                        error.split_once(start).map(|(_, result)| {
-                            result.split(end).next().unwrap_or_default().to_owned()
-                        })
+                        error
+                            .split_once("\"result\":")
+                            .map(|(_, result)| result.to_owned())
                     };
                     let (intact, damaged) = (result("intact"), result("damaged"));
                     let hidden = "message_not_available";

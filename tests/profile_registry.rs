@@ -776,10 +776,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
             "conversation":{"conversation_id":"café","participants":[{"mailbox":grok.0.id,"role":"to"}]}
         }),
     );
-    assert_eq!(
-        denied["error"]["message"],
-        "invalid_conversation_identifier"
-    );
+    rejected(denied, "invalid_conversation_identifier");
     assert_eq!(count(), 0);
 
     for (sender, recipient, limit) in [

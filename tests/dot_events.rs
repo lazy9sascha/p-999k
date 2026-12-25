@@ -440,7 +440,11 @@ fn ordinary_and_terminal_wakes_keep_signed_metadata_and_the_existing_subscriptio
         json!({"name":"p-999k_reply","arguments":{"message_id":reply,"body":"must not auto reply"}}),
     );
     assert_eq!(status, 200);
-    assert_eq!(result["error"]["data"]["reason"], "reply_is_terminal");
+    assert_eq!(result["result"]["isError"], true);
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        r#"{"error":"reply_is_terminal"}"#
+    );
     assert_eq!(f.state(&reply), (0, None));
 }
 /// A wake covers each request that Dot can read, and no other one.
