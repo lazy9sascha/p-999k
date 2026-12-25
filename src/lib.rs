@@ -24,7 +24,7 @@ pub mod logging;
 #[path = "mailbox/engine.rs"]
 mod mailbox_engine;
 pub mod mailbox_generation;
-use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply, insert_message};
+use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply_on, insert_message};
 #[path = "mcp/catalog.rs"]
 pub mod mailbox_catalog;
 #[path = "mcp/mailbox_tools.rs"]
@@ -855,7 +855,7 @@ impl Queue {
         original_id: &str,
         receipt: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce() -> Result<()>,
+        mut authorize: impl FnMut() -> Result<()>,
     ) -> Result<Message> {
         self.reply_and_ack_mode(
             recipient,
@@ -872,7 +872,7 @@ impl Queue {
         original_id: &str,
         receipt: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce(&Connection) -> Result<()>,
+        authorize: impl FnMut(&Connection) -> Result<()>,
     ) -> Result<Message> {
         self.reply_and_ack_mode(
             recipient,
@@ -885,12 +885,13 @@ impl Queue {
     // #FEEDBACK: Only excluded profiles called this API. Remove this wrapper and its no-receipt branch. Muse uses muse_mailbox::reply, not this transaction.
     /// Deferred final completion. The claim and ordinary atomic completion share
     /// one transaction. An existing unresolved lease-first claim is never adopted.
+    /// `authorize` runs under the write lock and again immediately before the commit.
     pub fn reply_unclaimed_checked(
         &mut self,
         recipient: &str,
         original_id: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce() -> Result<()>,
+        mut authorize: impl FnMut() -> Result<()>,
     ) -> Result<Message> {
         self.reply_and_ack_mode(recipient, original_id, None, reply_envelope, |_| {
             authorize()
@@ -902,7 +903,7 @@ impl Queue {
         original_id: &str,
         receipt: Option<&str>,
         reply_envelope: Envelope,
-        authorize: impl FnOnce(&Connection) -> Result<()>,
+        mut authorize: impl FnMut(&Connection) -> Result<()>,
     ) -> Result<Message> {
         nonempty(recipient)?;
         nonempty(original_id)?;
@@ -1129,7 +1130,7 @@ impl Queue {
                     read_message,
                 )?;
                 msg.conversation_id = conversation::parent_thread(&tx, original_id)?;
-                commit_reply(
+                commit_reply_on(
                     tx,
                     ReplyCommit {
                         original_id,
@@ -1142,7 +1143,7 @@ impl Queue {
                         },
                         binding: None,
                     },
-                    || Ok(()),
+                    &mut authorize,
                     Error::from,
                 )?;
                 return Ok(msg);
@@ -1176,7 +1177,7 @@ impl Queue {
         let conversation_id = conversation::parent_thread(&tx, original_id)?;
         let reply_msg = insert_message(&tx, reply_envelope, now, Some(&conversation_id))?;
 
-        commit_reply(
+        commit_reply_on(
             tx,
             ReplyCommit {
                 original_id,
@@ -1189,7 +1190,7 @@ impl Queue {
                 },
                 binding: None,
             },
-            || Ok(()),
+            &mut authorize,
             Error::from,
         )?;
         Ok(reply_msg)
@@ -1534,6 +1535,62 @@ mod tests {
         }
     }
 
+    /// The caller checks its authority under the write lock and again before the commit.
+    #[test]
+    fn a_reply_that_loses_its_authority_before_the_commit_stores_nothing() {
+        for replay in [false, true] {
+            let mut q = Queue::open(":memory:").unwrap();
+            let request = Envelope {
+                sender: "a".into(),
+                recipient: "b".into(),
+                body: "question".into(),
+                correlation_id: Some("c".into()),
+                in_reply_to: None,
+                idempotency_key: None,
+            };
+            let id = q.send(request).unwrap().message.id;
+            let answer = Envelope {
+                sender: "b".into(),
+                recipient: "a".into(),
+                body: "answer".into(),
+                correlation_id: Some("c".into()),
+                in_reply_to: Some(id.clone()),
+                idempotency_key: Some(format!("gw-reply-{id}")),
+            };
+            if replay {
+                // A linked row that did not acknowledge the original.
+                q.send(answer.clone()).unwrap();
+            }
+            let state = |q: &Queue| -> (i64, i64, i64) {
+                q.connection
+                    .query_row(
+                        "SELECT count(*),count(receipt),count(acknowledged_at_ms) FROM messages",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap()
+            };
+            let before = state(&q);
+            let mut checks = 0;
+            let refused = q.reply_unclaimed_checked("b", &id, answer.clone(), || {
+                checks += 1;
+                if checks == 1 {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid("authorization_changed"))
+                }
+            });
+            assert!(
+                matches!(refused, Err(Error::Invalid("authorization_changed"))),
+                "replay {replay}: {refused:?}"
+            );
+            assert_eq!(checks, 2);
+            assert_eq!(state(&q), before, "replay {replay}");
+            q.reply_unclaimed_checked("b", &id, answer, || Ok(()))
+                .unwrap();
+            assert_eq!(state(&q), (2, 1, 1));
+        }
+    }
     #[test]
     fn invalid_lease_overflow_does_not_consume_message() {
         let mut q = Queue::open(":memory:").unwrap();

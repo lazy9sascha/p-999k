@@ -1,7 +1,7 @@
 //! Transaction machinery shared by mailbox completion strategies.
 //! Callers retain validation, connection setup, replay decisions and authorization timing.
 use crate::{Envelope, Message};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
 pub(crate) const PLAIN_MESSAGE: &str = "(m.in_reply_to IS NULL OR EXISTS (
@@ -70,12 +70,22 @@ pub(crate) fn insert_message(
     Ok(message)
 }
 
-/// Writes ACK and binding after the reply, then checks final authority and commits.
-/// Dropping the transaction rolls back all writes on any error. Traces follow commit only.
+/// [`commit_reply_on`] for a caller whose final check does not read the queue.
 pub(crate) fn commit_reply<E>(
     tx: Transaction<'_>,
     plan: ReplyCommit<'_>,
     authorize: impl FnOnce() -> Result<(), E>,
+    storage: impl Fn(rusqlite::Error) -> E,
+) -> Result<(), E> {
+    commit_reply_on(tx, plan, |_| authorize(), storage)
+}
+
+/// Writes ACK and binding after the reply, then checks final authority and commits.
+/// Dropping the transaction rolls back all writes on any error. Traces follow commit only.
+pub(crate) fn commit_reply_on<E>(
+    tx: Transaction<'_>,
+    plan: ReplyCommit<'_>,
+    authorize: impl FnOnce(&Connection) -> Result<(), E>,
     storage: impl Fn(rusqlite::Error) -> E,
 ) -> Result<(), E> {
     let ack_new = !matches!(plan.ack, Ack::Unchanged);
@@ -114,7 +124,7 @@ pub(crate) fn commit_reply<E>(
         )
         .map_err(&storage)?;
     }
-    authorize()?;
+    authorize(&tx)?;
     tx.commit().map_err(storage)?;
     crate::trace_reply_commit(plan.original_id, plan.reply_id, plan.reply_new, ack_new);
     Ok(())

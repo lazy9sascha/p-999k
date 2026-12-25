@@ -158,7 +158,17 @@ impl Profile {
         let p = self.owner(headers)?;
         p.operation(Operation::Read)?;
         p.mailbox(self.mailbox())?;
-        self.registered_sender(sender)
+        self.available_sender(sender)
+    }
+    /// The mail of a revoked or unregistered peer gives the error of an unknown ID.
+    fn available_sender(&self, sender: &str) -> Result<(), Fault> {
+        self.registered_sender(sender).map_err(|error| {
+            if error.0 == 403 {
+                mapped(Error::NotFound)
+            } else {
+                error
+            }
+        })
     }
     fn mailbox_authority(&self, headers: &[Vec<u8>], operation: Operation) -> Result<(), Fault> {
         let p = self.owner(headers)?;
@@ -288,8 +298,16 @@ impl Profile {
                         self.known_peers()
                     },
                     |senders| {
-                        Queue::open_existing_until(&self.db, deadline)
-                            .map_err(mapped)?
+                        let mut queue =
+                            Queue::open_existing_until(&self.db, deadline).map_err(mapped)?;
+                        if let Some(original) = b.in_reply_to.as_deref()
+                            && !queue
+                                .sent_request_available(original, self.mailbox(), senders)
+                                .map_err(mapped)?
+                        {
+                            return Err(mapped(Error::NotFound));
+                        }
+                        queue
                             .open_mail(self.mailbox(), senders, select, deadline)
                             .map_err(|fault| (503, fault.reason()))
                     },
@@ -316,15 +334,7 @@ impl Profile {
                 let result =
                     queue.confirm_terminal_checked(self.mailbox(), &b.message_id, |sender| {
                         confirm_grants()
-                            .and_then(|_| {
-                                self.registered_sender(sender).map_err(|error| {
-                                    if error.0 == 403 {
-                                        mapped(Error::NotFound)
-                                    } else {
-                                        error
-                                    }
-                                })
-                            })
+                            .and_then(|_| self.available_sender(sender))
                             .map_err(|e| {
                                 fault = Some(e);
                                 Error::Invalid("authorization_changed")
@@ -1020,6 +1030,103 @@ mod tests {
             .unwrap();
         assert_eq!(n, 0);
     }
+    /// Revoke the peer at each look at the request in turn. The last look is after the write
+    /// and before the commit.
+    #[test]
+    fn a_reply_never_commits_after_the_peer_is_revoked() {
+        for replay in [false, true] {
+            let mut looks_of_one_reply = 0;
+            for revoke_at in 1.. {
+                let (_d, p) = fixture();
+                let mut q = Queue::open_existing(&p.db).unwrap();
+                let id = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
+                let args = json!({"message_id":id,"body":"answer"});
+                if replay {
+                    p.call(&headers(), "p-999k_reply", args.clone()).unwrap();
+                }
+                let before = count(&p);
+                let looks = std::cell::Cell::new(0);
+                let result = p.call_while_open(
+                    &headers(),
+                    "p-999k_reply",
+                    args,
+                    Instant::now() + Duration::from_secs(5),
+                    &|| {
+                        looks.set(looks.get() + 1);
+                        if looks.get() == revoke_at {
+                            put(
+                                &p.registration,
+                                json!({"codex-cloud":{"mailbox":"codex-cloud","revoked":false},"dot":{"mailbox":"dot","revoked":true}}),
+                            );
+                        }
+                        Ok(())
+                    },
+                );
+                if looks.get() < revoke_at {
+                    looks_of_one_reply = looks.get();
+                    result.unwrap();
+                    break;
+                }
+                assert_eq!(
+                    result,
+                    Err((403, "sender_revoked_or_mailbox_mismatch")),
+                    "replay {replay}, look {revoke_at}"
+                );
+                assert_eq!(count(&p), before, "replay {replay}, look {revoke_at}");
+            }
+            // At the start, under the write lock and before the commit.
+            assert!(looks_of_one_reply >= 3, "{looks_of_one_reply} looks");
+        }
+    }
+    /// An ID tells nothing about a message that this mailbox cannot read.
+    #[test]
+    fn unknown_foreign_and_revoked_originals_give_one_error() {
+        let (_d, p) = fixture();
+        let mut registry: Value =
+            serde_json::from_slice(&std::fs::read(&p.registration).unwrap()).unwrap();
+        for (peer, revoked) in [("retired", true), ("other", false)] {
+            registry[peer] = json!({"mailbox":peer,"revoked":revoked});
+        }
+        put(&p.registration, registry);
+        let mut q = Queue::open_existing(&p.db).unwrap();
+        let mut send =
+            |sender: &str, recipient: &str| q.send(envelope(sender, recipient)).unwrap().message.id;
+        let unavailable = Err((404, "message_not_available"));
+        let received = [
+            ("unknown", "no-such-id".to_owned()),
+            ("foreign", send("dot", "other")),
+            ("revoked", send("retired", "codex-cloud")),
+            ("unregistered", send("stranger", "codex-cloud")),
+        ];
+        for (name, id) in received {
+            let read = p.call(&headers(), "p-999k_read", json!({"message_id":id}));
+            assert_eq!(read, unavailable, "read {name}");
+        }
+        let sent = [
+            ("unknown", "no-such-id".to_owned()),
+            ("foreign", send("other", "dot")),
+            ("received", send("dot", "codex-cloud")),
+            ("revoked", send("codex-cloud", "retired")),
+            ("unregistered", send("codex-cloud", "stranger")),
+        ];
+        for (name, id) in sent {
+            for timeout_ms in [0, 200] {
+                let wait = p.call(
+                    &headers(),
+                    "p-999k_wait",
+                    json!({"timeout_ms":timeout_ms,"in_reply_to":id}),
+                );
+                assert_eq!(wait, unavailable, "wait {name} {timeout_ms} ms");
+            }
+        }
+        // An open question to an active peer has no answer yet.
+        let open = send("codex-cloud", "dot");
+        let wait = json!({"timeout_ms":0,"in_reply_to":open});
+        assert_eq!(
+            p.call(&headers(), "p-999k_wait", wait),
+            Ok(json!({"message":null}))
+        );
+    }
     #[test]
     fn central_registration_not_legacy_peer_list_selects_recipients() {
         let (_d, p) = fixture();
@@ -1171,7 +1278,7 @@ mod tests {
         assert_eq!(count(&p), (1, 0, 0));
     }
     #[test]
-    fn wait_hides_missing_terminal_parent_but_reports_storage_failure() {
+    fn wait_refuses_an_unknown_original_and_reports_storage_failure() {
         let (_d, p) = fixture();
         let mut q = Queue::open_existing(&p.db).unwrap();
         let mut terminal = envelope("dot", "codex-cloud");
@@ -1185,7 +1292,7 @@ mod tests {
                 json!({"timeout_ms":0,"in_reply_to":parent}),
             )
         };
-        assert_eq!(wait("missing-parent").unwrap(), json!({"message":null}));
+        assert_eq!(wait("missing-parent"), Err((404, "message_not_available")));
 
         let parent = q.send(envelope("codex-cloud", "dot")).unwrap().message.id;
         terminal.in_reply_to = Some(parent.clone());

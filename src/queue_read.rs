@@ -113,6 +113,26 @@ impl Queue {
         nonempty(recipient)?;
         ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)
     }
+    /// Whether `mailbox` sent this request to one of `recipients`. It gives one result for an
+    /// unknown ID, the request of another mailbox and a request to a revoked peer, so that a
+    /// caller cannot learn which one exists. A request with a damaged recipient or link still
+    /// counts, because the wait reports that damage.
+    pub fn sent_request_available(
+        &self,
+        id: &str,
+        mailbox: &str,
+        recipients: &[String],
+    ) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2
+             AND typeof(m.in_reply_to)<>'text'
+             AND (typeof(m.recipient)<>'text'
+                 OR m.recipient IN (SELECT value FROM json_each(?3)))
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id))",
+            params![id, mailbox, serde_json::to_string(recipients)?],
+            |row| row.get(0),
+        )?)
+    }
     pub fn acknowledged_reply_id(&self, id: &str, recipient: &str) -> Result<Option<String>> {
         Ok(self
             .connection

@@ -1,7 +1,7 @@
 //! The wait contract, as one table. Each case runs on every mailbox route of the packaged
 //! profile list, so a new profile gets every case without new test code.
 use p_999k::{
-    Queue,
+    Envelope, Queue,
     mailbox_catalog::{Adapter, HttpProfile, http_profiles},
 };
 use rusqlite::{Connection, params_from_iter, types::Value as Sql};
@@ -145,6 +145,22 @@ const CASES: &[Case] = &[
     },
 ];
 
+fn empty_home() -> (tempfile::TempDir, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let db = home.path().join("999k-cloud-queue.sqlite3");
+    drop(Queue::open(&db).unwrap());
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+    (home, db)
+}
+
+fn digest(token: &str) -> String {
+    Sha256::digest(token)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 struct Hub {
     child: Child,
     port: u16,
@@ -161,11 +177,7 @@ impl Hub {
     /// One hub with every mailbox route. The routes that no HTTP client may use are on
     /// its private socket.
     fn start() -> Self {
-        let home = tempfile::tempdir().unwrap();
-        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let db = home.path().join("999k-cloud-queue.sqlite3");
-        drop(Queue::open(&db).unwrap());
-        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let (home, db) = empty_home();
         let registry = home.path().join("999k-cloud-registration.json");
         let registrations: serde_json::Map<String, Value> = http_profiles()
             .iter()
@@ -177,10 +189,7 @@ impl Hub {
         let operations = json!(["read", "wait", "reply", "send"]);
         let mut entries = Vec::new();
         for profile in routes() {
-            let digest: String = Sha256::digest(token(profile))
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let digest = digest(&token(profile));
             let policy = match profile.adapter {
                 Adapter::SharedMailbox => json!({"principals":[{"id":profile.id,
                     "token_sha256":digest,"operations":operations,"send_to":[],
@@ -204,6 +213,11 @@ impl Hub {
         }
         let manifest = home.path().join("profiles.json");
         private(&manifest, &json!({"profiles":entries}));
+        let manifest = manifest.to_str().unwrap();
+        Self::serve(home, db, &["--profiles-file", manifest, "--stdio-socket"])
+    }
+
+    fn serve(home: tempfile::TempDir, db: PathBuf, options: &[&str]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -214,9 +228,7 @@ impl Hub {
             .args(["serve-hub", "--queue"])
             .arg(&db)
             .args(["--port", &port.to_string(), "--seconds", "300"])
-            .arg("--profiles-file")
-            .arg(&manifest)
-            .arg("--stdio-socket")
+            .args(options)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -1160,4 +1172,107 @@ fn a_zero_check_and_other_calls_work_during_blocking_waits() {
         }
         failures.finish();
     });
+}
+
+/// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
+/// Muse, GrokBot and Dot keep their present errors.
+#[test]
+fn a_shared_route_does_not_show_which_original_exists() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                let id = |name: &str| format!("{name}-{}", p.id);
+                [
+                    Row::new(id("foreign"), "peer", "other"),
+                    Row::new(id("from-revoked"), "revoked", p.id),
+                    Row::new(id("from-stranger"), "stranger", p.id),
+                    Row::new(id("to-revoked"), p.id, "revoked"),
+                    Row::new(id("to-stranger"), p.id, "stranger"),
+                ]
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        if profile.adapter != Adapter::SharedMailbox {
+            return;
+        }
+        for (tool, names) in [
+            (
+                "read",
+                ["unknown", "foreign", "from-revoked", "from-stranger"],
+            ),
+            ("wait", ["unknown", "foreign", "to-revoked", "to-stranger"]),
+        ] {
+            for name in names {
+                let id = format!("{name}-{}", profile.id);
+                let arguments = if tool == "read" {
+                    json!({"message_id":id})
+                } else {
+                    json!({"timeout_ms":0,"in_reply_to":id})
+                };
+                let reply = hub.call(profile, tool, &arguments);
+                let uniform = reply
+                    .value
+                    .as_ref()
+                    .is_err_and(|error| error.contains(r#"{\"error\":\"message_not_available\"}"#));
+                if !uniform {
+                    failures
+                        .0
+                        .push(format!("{} / {tool} {name}: {:?}", profile.id, reply.value));
+                }
+            }
+        }
+    })
+    .finish();
+}
+
+/// The limits of the generic routes apply to new messages. A sender that lost its receipt
+/// can repeat a stored message that a peer route does not accept.
+#[test]
+fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
+    let (home, db) = empty_home();
+    let policy = home.path().join("generic.json");
+    private(
+        &policy,
+        &json!({"principals":[{"id":"sender","token_sha256":digest("test-generic"),
+            "operations":["send"],"send_to":["codex-cloud"],"mailboxes":[],"revoked":false}]}),
+    );
+    let hub = Hub::serve(home, db, &["--auth-policy", policy.to_str().unwrap()]);
+    let stored = Envelope {
+        sender: "sender".into(),
+        recipient: "codex-cloud".into(),
+        body: "x".repeat(9000),
+        correlation_id: Some("c".repeat(200)),
+        in_reply_to: None,
+        idempotency_key: Some("one-key".into()),
+    };
+    let id = Queue::open_existing(&hub.db)
+        .unwrap()
+        .send(stored.clone())
+        .unwrap()
+        .message
+        .id;
+    let send = |envelope: &Envelope| {
+        p_999k::hub_http::post(
+            hub.port,
+            "/messages/send",
+            "test-generic",
+            &serde_json::to_value(envelope).unwrap(),
+        )
+        .unwrap()
+    };
+    let (status, repeated) = send(&stored);
+    assert_eq!(status, 200, "{repeated}");
+    assert_eq!(repeated["duplicate"], true);
+    assert_eq!(repeated["message"]["id"], id);
+    let changed = Envelope {
+        body: "changed".into(),
+        ..stored
+    };
+    let (status, conflict) = send(&changed);
+    assert_eq!(
+        (status, &conflict["error"]["code"]),
+        (409, &json!("conflict"))
+    );
 }
