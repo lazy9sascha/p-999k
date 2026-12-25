@@ -93,6 +93,10 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
 - Dot `p-999k_wait` keeps no read position. It gives the same unconfirmed
   answer on each call with `in_reply_to`. `cursor` has no effect without
   `in_reply_to`.
+- A linked message from the generic `/messages/send` or `/mcp` is not an answer, because it
+  does not acknowledge the question. `p-999k_wait` with `in_reply_to` does not
+  return it. Answer with `p-999k_reply`.
+- Two linked answers to one question give the error `reconciliation_required`.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).

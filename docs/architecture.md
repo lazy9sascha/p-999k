@@ -321,7 +321,8 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
 - Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.
-- For Muse and Grok Bot, an answer must come after its question in the queue.
+- An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer, and the wait ends with a timeout.
+- If the recipient linked two messages to a question that has an ACK, the error is `reconciliation_required`. The wait does not select one of them. A confirmed message counts too.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
 - A check with `timeout_ms: 0` does not wait for a blocking wait of the same mailbox.
 - It skips a row with a damaged value. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.

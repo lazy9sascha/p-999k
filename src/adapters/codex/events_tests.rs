@@ -298,17 +298,22 @@ fn idle_arrival_delivery_completion_and_terminal_confirmation_use_shared_queue()
     let original_id = outgoing.clone();
     let terminal = Queue::open_existing(&f.profile.db)
         .unwrap()
-        .send(Envelope {
-            sender: "dot".into(),
-            recipient: "codex-cloud".into(),
-            body: "terminal fixture".into(),
-            correlation_id: Some(outgoing.clone()),
-            in_reply_to: Some(outgoing),
-            idempotency_key: None,
-        })
+        .reply_unclaimed_checked(
+            "dot",
+            &original_id,
+            Envelope {
+                sender: "dot".into(),
+                recipient: "codex-cloud".into(),
+                body: "terminal fixture".into(),
+                correlation_id: Some(outgoing.clone()),
+                in_reply_to: Some(outgoing),
+                idempotency_key: None,
+            },
+            || Ok(()),
+        )
         .unwrap()
-        .message
         .id;
+    let original = f.state(&original_id);
     r.tick_with(&context(), |_, req| {
         assert_eq!(
             serde_json::from_slice::<Value>(req.body).unwrap()["data"]["message_id"],
@@ -350,7 +355,7 @@ fn idle_arrival_delivery_completion_and_terminal_confirmation_use_shared_queue()
         )["message"]
             .is_null()
     );
-    assert_eq!(f.state(&original_id), (0, None));
+    assert_eq!(f.state(&original_id), original);
     assert_eq!(
         f.tool(
             &r,

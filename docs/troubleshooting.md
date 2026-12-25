@@ -91,6 +91,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
 | `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too on the Codex, Cue and Instinct routes. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
+| `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
 | `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 
 ## Through the tunnel
@@ -339,7 +340,8 @@ calls after the last call that succeeded. The counts contain no message data.
 `peers.unacknowledged_links.count` is the number of answers whose request has no
 ACK. `p-999k_reply` stores the answer and the ACK together, so such an answer
 came from a different path, for example from a send with `in_reply_to`. The
-request still looks open, and its recipient can answer it again.
+request still looks open, and its recipient can answer it again. A wait with
+`in_reply_to` does not return such an answer.
 
 1. Ask each peer to answer with `p-999k_reply`, not with a send.
 2. Ask the recipient of each open request to answer it with `p-999k_reply`.

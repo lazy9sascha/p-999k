@@ -1074,7 +1074,9 @@ mod tests {
         let mut terminal = envelope("dot", "codex-cloud");
         terminal.in_reply_to = Some(outgoing.id.clone());
         terminal.correlation_id = Some(outgoing.id.clone());
-        let terminal = q.send(terminal).unwrap().message;
+        let terminal = q
+            .reply_unclaimed_checked("dot", &outgoing.id, terminal, || Ok(()))
+            .unwrap();
         let observed = p.call(&headers(), "p-999k_wait", wait_args).unwrap();
         assert_eq!(observed["message"]["id"], terminal.id);
         assert!(
@@ -1085,29 +1087,29 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(count(&p), (5, 2, 1));
+        assert_eq!(count(&p), (5, 3, 2));
     }
     #[test]
     fn old_terminals_do_not_hide_requests_or_targeted_answers() {
         let (_d, p) = fixture();
         let mut q = Queue::open_existing(&p.db).unwrap();
-        let outgoing = q.send(envelope("codex-cloud", "dot")).unwrap().message.id;
-        let mut oldest = String::new();
-        for _ in 0..105 {
+        let mut answered = || {
+            let question = q.send(envelope("codex-cloud", "dot")).unwrap().message.id;
             let mut e = envelope("dot", "codex-cloud");
-            e.in_reply_to = Some(outgoing.clone());
-            e.correlation_id = Some(outgoing.clone());
-            let id = q.send(e).unwrap().message.id;
-            if oldest.is_empty() {
-                oldest = id;
-            }
+            e.in_reply_to = Some(question.clone());
+            e.correlation_id = Some(question.clone());
+            let answer = q
+                .reply_unclaimed_checked("dot", &question, e, || Ok(()))
+                .unwrap();
+            (question, answer.id)
+        };
+        let (outgoing, oldest) = answered();
+        for _ in 0..104 {
+            answered();
         }
+        let (second_parent, second_reply) = answered();
         let incoming = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
-        let second_parent = q.send(envelope("codex-cloud", "dot")).unwrap().message.id;
-        let mut e = envelope("dot", "codex-cloud");
-        e.in_reply_to = Some(second_parent.clone());
-        e.correlation_id = Some(second_parent.clone());
-        let second_reply = q.send(e).unwrap().message.id;
+        let acknowledged = count(&p).2;
         let wait = |args: Value| {
             let raw=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"p-999k_wait","arguments":args}}).to_string();
             let response = p.dispatch(&headers(), raw.as_bytes()).unwrap().unwrap();
@@ -1145,7 +1147,7 @@ mod tests {
         assert!(wait(json!({"timeout_ms":0}))["message"].is_null());
         let newer = q.send(envelope("dot", "codex-cloud")).unwrap().message.id;
         assert_eq!(wait(json!({"timeout_ms":0}))["message"]["id"], newer);
-        assert_eq!(count(&p).2, 1);
+        assert_eq!(count(&p).2, acknowledged + 1);
     }
 
     #[test]
@@ -1174,16 +1176,16 @@ mod tests {
                     "p-999k_wait",
                     json!({"timeout_ms":0,"in_reply_to":parent.id}),
                 )
-                .unwrap()["message"]["id"]
-                    .clone()
+                .map(|reply| reply["message"]["id"].clone())
             };
-            assert_eq!(wait(), Value::Null, "{account}: uncommitted linked row");
+            let nothing = Ok(Value::Null);
+            assert_eq!(wait(), nothing, "{account}: uncommitted linked row");
 
             let committed = q
                 .reply_unclaimed_checked("dot", &parent.id, answer.clone(), || Ok(()))
                 .unwrap();
             assert_eq!(committed.id, linked.id);
-            assert_eq!(wait(), json!(committed.id), "{account}");
+            assert_eq!(wait(), Ok(json!(committed.id)), "{account}");
 
             let db = rusqlite::Connection::open(&p.db).unwrap();
             let thread = |id: &str, conversation: &str| {
@@ -1194,14 +1196,14 @@ mod tests {
                 .unwrap();
             };
             thread(&committed.id, &committed.id);
-            assert_eq!(wait(), Value::Null, "{account}: other conversation");
+            assert_eq!(wait(), nothing, "{account}: other conversation");
             thread(&committed.id, &parent.conversation_id);
             db.execute(
                 "UPDATE messages SET acknowledged_at_ms=NULL WHERE id=?",
                 [&parent.id],
             )
             .unwrap();
-            assert_eq!(wait(), Value::Null, "{account}: original not acknowledged");
+            assert_eq!(wait(), nothing, "{account}: original not acknowledged");
             db.execute(
                 "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
                 [&parent.id],
@@ -1209,6 +1211,7 @@ mod tests {
             .unwrap();
 
             // Once the stored answer is confirmed, a later linked row must not replace it.
+            // Then the question has two answers, and the hub does not select one.
             p.call(
                 &headers(),
                 "p-999k_confirm_terminal",
@@ -1218,7 +1221,8 @@ mod tests {
             answer.idempotency_key = None;
             let extra = q.send(answer).unwrap().message.id;
             thread(&extra, &parent.conversation_id);
-            assert_eq!(wait(), Value::Null, "{account}: not the stored answer");
+            let two = Err((409, "reconciliation_required"));
+            assert_eq!(wait(), two, "{account}: not the stored answer");
         }
     }
 

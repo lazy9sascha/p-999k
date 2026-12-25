@@ -73,6 +73,25 @@ impl Fixture {
             .message
             .id
     }
+    /// A question of Muse that Alice acknowledged, and the answer in its conversation.
+    fn question_and_answer(&self) -> (String, String) {
+        let question = self.send("muse", "alice", None, None, false);
+        let link = Some(question.clone());
+        let answer = self.send("alice", "muse", link.clone(), link, false);
+        self.db
+            .execute(
+                "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
+                [&question],
+            )
+            .unwrap();
+        self.db
+            .execute(
+                "UPDATE messages SET conversation_id=? WHERE id=?",
+                params![question, answer],
+            )
+            .unwrap();
+        (question, answer)
+    }
     fn request(&self) -> String {
         self.send("alice", "muse", None, None, false)
     }
@@ -158,14 +177,7 @@ fn rpc_sender_mailbox_and_unrelated_replies_are_excluded() {
 #[test]
 fn terminal_observation_does_not_ack_or_reply() {
     let f = Fixture::new();
-    let parent = f.send("muse", "alice", None, None, false);
-    let id = f.send(
-        "alice",
-        "muse",
-        Some(parent.clone()),
-        Some(parent.clone()),
-        false,
-    );
+    let (parent, id) = f.question_and_answer();
     assert_eq!(
         read(&f.path, &id, &scope()).unwrap()["state"],
         "reply_received"
@@ -341,14 +353,7 @@ fn a_check_that_the_deadline_stops_is_never_an_empty_result() {
 #[test]
 fn a_plain_wait_gives_no_terminal_and_a_filtered_one_repeats_it_without_ack() {
     let f = Fixture::new();
-    let parent = f.send("muse", "alice", None, None, false);
-    let terminal = f.send(
-        "alice",
-        "muse",
-        Some(parent.clone()),
-        Some(parent.clone()),
-        false,
-    );
+    let (parent, terminal) = f.question_and_answer();
     let pending = f.request();
     assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], pending);
     f.reply(&pending, "answer").unwrap();
@@ -386,17 +391,10 @@ fn old_mail_does_not_hide_a_pending_request() {
 #[test]
 fn old_requests_do_not_hide_an_answer() {
     let f = Fixture::new();
-    let original = f.send("muse", "alice", None, None, false);
     for _ in 0..150 {
         f.request();
     }
-    let answer = f.send(
-        "alice",
-        "muse",
-        Some(original.clone()),
-        Some(original.clone()),
-        false,
-    );
+    let (original, answer) = f.question_and_answer();
     let deadline = Instant::now() + Duration::from_secs(5);
     let found = engine_route::check("muse", &f.path, &scope(), Some(&original), deadline).unwrap();
     assert_eq!(found.unwrap()["id"], answer);
@@ -487,14 +485,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
 #[test]
 fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     let f = Fixture::new();
-    let parent = f.send("muse", "alice", None, None, false);
-    let terminal = f.send(
-        "alice",
-        "muse",
-        Some(parent.clone()),
-        Some(parent.clone()),
-        false,
-    );
+    let (parent, terminal) = f.question_and_answer();
     let answer = "é".repeat(8192);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",

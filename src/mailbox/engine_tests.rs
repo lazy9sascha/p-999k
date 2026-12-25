@@ -151,6 +151,21 @@ fn store(db: &Path, envelope: Envelope) -> String {
     queue.send(envelope).unwrap().message.id
 }
 
+/// Give a stored link what a reply also stores: the ACK of the question and its conversation.
+fn complete(db: &Path, question: &str, answer: &str) {
+    let db = Connection::open(db).unwrap();
+    db.execute(
+        "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1",
+        [question],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET conversation_id=?1 WHERE id=?2",
+        [question, answer],
+    )
+    .unwrap();
+}
+
 fn run(
     adapter: &Fake,
     profile: &Profile,
@@ -223,6 +238,7 @@ fn stops_at_each_refused_check(me: &'static str, profile: Profile) {
     answer.in_reply_to = Some(mine.clone());
     answer.correlation_id = Some(mine.clone());
     let answer = store(&db, answer);
+    complete(&db, &mine, &answer);
     let send = json!({"recipient":PEER,"body":"new","idempotency_key":"new"});
     let mut continued = send.clone();
     continued["continue_from_message_id"] = json!(request);
@@ -262,6 +278,9 @@ fn stops_at_each_refused_check(me: &'static str, profile: Profile) {
         let open = Fake::of(me);
         let accepted = run(&open, &profile, &copy, tool, arguments.clone());
         assert!(accepted.is_ok(), "{tool} {arguments} {accepted:?}");
+        if tool == "p-999k_wait" {
+            assert!(accepted.unwrap()["message"].is_object(), "{arguments}");
+        }
         for (check, seen) in &open.seen.borrow()[2..] {
             assert!(*check == Check::Open || seen == operations, "{tool}");
         }
@@ -285,8 +304,9 @@ fn stops_at_each_refused_check(me: &'static str, profile: Profile) {
                 let acknowledged: i64 = Connection::open(&copy)
                     .unwrap()
                     .query_row(
-                        "SELECT count(*) FROM messages WHERE acknowledged_at_ms IS NOT NULL",
-                        [],
+                        "SELECT count(*) FROM messages
+                         WHERE acknowledged_at_ms IS NOT NULL AND id<>?1",
+                        [&mine],
                         |row| row.get(0),
                     )
                     .unwrap();

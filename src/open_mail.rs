@@ -46,6 +46,8 @@ pub enum Fault {
     Incomplete,
     /// The original or the answer that the caller named has a damaged stored value.
     Damaged,
+    /// The original has more than one answer. The check does not select one of them.
+    TwoAnswers,
     /// The reply table of this mailbox is absent.
     NotPrepared,
     Storage(rusqlite::Error),
@@ -55,6 +57,7 @@ impl Fault {
         match self {
             Self::Incomplete => "check_incomplete",
             Self::Damaged | Self::Storage(_) => "storage_unavailable",
+            Self::TwoAnswers => "reconciliation_required",
             Self::NotPrepared => "mailbox_not_prepared",
         }
     }
@@ -211,14 +214,34 @@ pub(crate) fn first(
                     },
                 )
                 .optional()?;
+            if readable == Some(false) {
+                return Err(Fault::Damaged);
+            }
+            if two_answers(c, mailbox, original)? {
+                return Err(Fault::TwoAnswers);
+            }
             let to = Some(original);
             match oldest(c, Kind::Answer { to, after })? {
-                _ if readable == Some(false) => Err(Fault::Damaged),
                 (None, true) => Err(Fault::Damaged),
                 (found, _) => Ok(found),
             }
         }
     })
+}
+
+/// Whether the recipient of a completed request linked more than one message to it. A message
+/// that is confirmed, dead or damaged counts too, because it can still be the correct one.
+fn two_answers(c: &Connection, mailbox: &str, original: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT count(*)>1 FROM (SELECT 1 FROM messages p JOIN messages r ON r.in_reply_to=p.id
+             AND r.sender=p.recipient AND r.recipient=p.sender
+         WHERE p.id=?1 AND p.sender=?2 AND p.in_reply_to IS NULL
+         AND p.acknowledged_at_ms IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests q WHERE q.message_id IN (r.id,p.id))
+         LIMIT 2)",
+        [original, mailbox],
+        |row| row.get(0),
+    )
 }
 
 /// Run `read` in one snapshot and stop its SQL at `deadline`. The snapshot is the fixed
@@ -249,7 +272,12 @@ fn within<T>(
 #[derive(Clone, Copy)]
 enum Kind<'a> {
     Request,
-    Answer { to: Option<&'a str>, after: i64 },
+    /// Each open message that is linked to a request of this mailbox. With `to`, only the
+    /// answer to that request.
+    Answer {
+        to: Option<&'a str>,
+        after: i64,
+    },
 }
 
 enum Stored {
@@ -293,7 +321,6 @@ fn visit(
     kind: Kind<'_>,
     mut keep_going: impl FnMut(i64, Stored) -> bool,
 ) -> Result<(), Fault> {
-    let profile = mailbox_catalog::http_by_id(mailbox);
     let adapter = adapter_of(mailbox);
     let mut unanswered = "";
     let stored_reply;
@@ -303,26 +330,13 @@ fn visit(
         stored_reply = format!("AND NOT EXISTS(SELECT 1 FROM {table} b WHERE b.message_id=m.id)");
         unanswered = &stored_reply;
     }
-    // The CLI and Orca relay accounts accept only the answer that was stored with the ACK
-    // of the original. A linked row alone does not complete their request.
-    let committed = if profile.is_some_and(|profile| profile.private_only) {
-        // The inner query runs one time for the statement, not one time for each answer.
-        "AND (m.in_reply_to IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
-             AND p.acknowledged_at_ms IS NOT NULL AND p.conversation_id=m.conversation_id)
-         AND m.seq IN (SELECT min(e.seq) FROM messages e WHERE e.recipient=:mailbox
-             AND e.in_reply_to IS NOT NULL
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=e.id)
-             GROUP BY e.in_reply_to,e.sender,e.correlation_id))"
-    } else {
-        ""
-    };
-    // Muse and GrokBot take an answer only when it is later in the queue than its original.
-    let in_order = if matches!(adapter, Adapter::Muse | Adapter::Grok) {
-        "AND (m.in_reply_to IS NULL OR EXISTS(
-             SELECT 1 FROM messages p WHERE p.id=m.in_reply_to AND p.seq<m.seq))"
-    } else {
-        ""
-    };
+    // `p-999k_reply` stores the answer with the ACK of the original and in its conversation. A
+    // linked row without them came from a different path and does not complete the request. A
+    // conversation of a wrong type is damage, which the caller reports.
+    let completed = "(:original IS NULL OR (m.in_reply_to=:original AND EXISTS(
+             SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
+             AND p.acknowledged_at_ms IS NOT NULL
+             AND (p.conversation_id=m.conversation_id OR typeof(m.conversation_id)<>'text'))))";
     // An empty body stands for one over the limit, so that no read loads it.
     let mut statement = c.prepare(&format!(
         "SELECT m.id,m.sender,m.recipient,
@@ -337,8 +351,8 @@ fn visit(
          AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=:now)
          AND m.sender IN (SELECT value FROM json_each(:senders))
          AND CASE WHEN :answers THEN m.in_reply_to IS NOT NULL AND m.seq>:after
-             AND (:original IS NULL OR m.in_reply_to=:original) ELSE m.in_reply_to IS NULL END
-         AND {PLAIN_MESSAGE} {unanswered} {committed} {in_order}
+             AND {completed} ELSE m.in_reply_to IS NULL END
+         AND {PLAIN_MESSAGE} {unanswered}
          ORDER BY m.seq"
     ))?;
     let (answers, original, after) = match kind {

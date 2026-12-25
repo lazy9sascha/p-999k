@@ -1011,58 +1011,152 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
     failures.finish();
 }
 
-#[test]
-fn an_answer_comes_after_its_original_on_muse_and_grok_bot() {
-    let hub = Hub::start();
-    hub.insert(
-        routes()
-            .flat_map(|p| {
-                let [question, answer] = question_and_answer(p, "one");
-                [answer, question]
-            })
-            .collect(),
-    );
-    on_every_route(|profile, failures| {
-        if !matches!(profile.adapter, Adapter::Muse | Adapter::Grok) {
-            return;
-        }
-        let filtered = json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
-        for arguments in [filtered, json!({"timeout_ms":0})] {
-            failures.expect(
-                &format!("{} / {arguments}", profile.id),
-                "empty",
-                &hub.call(profile, "wait", &arguments),
-            );
-        }
-    })
-    .finish();
-}
+/// The rows of each case are one question, its intact answer and the change of the case, as SQL.
+/// `{q}` is the question, `{a}` its answer, `{b}` a second ID and `{me}` the mailbox.
+const SECOND: &str = "INSERT INTO messages(id,sender,recipient,body,created_at_ms,correlation_id,
+    in_reply_to,conversation_id) VALUES('{b}','peer','{me}','second',1,'{q}','{q}','{q}');";
+const ANSWER_CASES: &[(&str, &str, &str)] = &[
+    ("intact", "", "{a}"),
+    (
+        "no ACK on the question",
+        "UPDATE messages SET acknowledged_at_ms=NULL WHERE id='{q}'",
+        "empty",
+    ),
+    (
+        "another sender",
+        "UPDATE messages SET sender='other' WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "another recipient",
+        "UPDATE messages SET recipient='other' WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "another correlation",
+        "UPDATE messages SET correlation_id='wrong' WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "no correlation",
+        "UPDATE messages SET correlation_id=NULL WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "another conversation",
+        "UPDATE messages SET conversation_id='wrong' WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "an RPC answer",
+        "INSERT INTO rpc_requests(message_id) VALUES('{a}')",
+        "empty",
+    ),
+    (
+        "a blank body",
+        "UPDATE messages SET body='' WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "a body over the limit",
+        "UPDATE messages SET body=printf('%.*c',16385,'x') WHERE id='{a}'",
+        "empty",
+    ),
+    (
+        "an answer before its question",
+        "UPDATE messages SET seq=seq+100000 WHERE id='{q}'",
+        "{a}",
+    ),
+    ("two answers", "{second}", "reconciliation_required"),
+    (
+        "two answers, the first is confirmed",
+        "{second} UPDATE messages SET acknowledged_at_ms=1 WHERE id='{a}'",
+        "reconciliation_required",
+    ),
+    (
+        "two answers, the second is confirmed",
+        "{second} UPDATE messages SET acknowledged_at_ms=1 WHERE id='{b}'",
+        "reconciliation_required",
+    ),
+    (
+        "two answers, the second is a dead letter",
+        "{second} UPDATE messages SET dead_lettered_at_ms=1 WHERE id='{b}'",
+        "reconciliation_required",
+    ),
+    (
+        "two answers, the second is damaged",
+        "{second} UPDATE messages SET body=X'ff00' WHERE id='{b}'",
+        "reconciliation_required",
+    ),
+    (
+        "two answers, the second has another conversation",
+        "{second} UPDATE messages SET conversation_id='{b}' WHERE id='{b}'",
+        "reconciliation_required",
+    ),
+    (
+        "two answers, no ACK on the question",
+        "{second} UPDATE messages SET acknowledged_at_ms=NULL WHERE id='{q}'",
+        "empty",
+    ),
+    (
+        "a second message of another sender",
+        "{second} UPDATE messages SET sender='other' WHERE id='{b}'",
+        "{a}",
+    ),
+    (
+        "a second message that is RPC",
+        "{second} INSERT INTO rpc_requests(message_id) VALUES('{b}')",
+        "{a}",
+    ),
+];
 
-/// Only the committed answer of the private sender accounts completes a question.
 #[test]
-fn a_private_route_gives_no_answer_without_an_ack() {
+fn only_one_complete_answer_counts_on_every_route() {
     let hub = Hub::start();
-    hub.insert(
-        routes()
-            .flat_map(|p| {
-                let [mut question, answer] = question_and_answer(p, "one");
-                question.0.retain(|(name, _)| *name != "acknowledged_at_ms");
-                [question, answer]
-            })
-            .collect(),
-    );
-    on_every_route(|profile, failures| {
-        if !profile.private_only {
-            return;
-        }
-        let filtered = json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
-        failures.expect(
-            &format!("{} / no ACK", profile.id),
-            "empty",
-            &hub.call(profile, "wait", &filtered),
+    let mut failures = Failures::default();
+    for (name, sql, wanted) in ANSWER_CASES {
+        hub.insert(
+            routes()
+                .flat_map(|p| question_and_answer(p, "one"))
+                .collect(),
         );
-    })
-    .finish();
+        let fill = |text: &str, profile: &HttpProfile| {
+            text.replace("{second}", SECOND)
+                .replace("{q}", &format!("one-question-{}", profile.id))
+                .replace("{a}", &format!("one-answer-{}", profile.id))
+                .replace("{b}", &format!("two-answer-{}", profile.id))
+                .replace("{me}", profile.id)
+        };
+        let db = Connection::open(&hub.db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        for profile in routes() {
+            db.execute_batch(&fill(sql, profile)).unwrap();
+        }
+        let before = hub.delivery_state();
+        let broken = on_every_route(|profile, failures| {
+            let wanted = fill(wanted, profile);
+            let question = format!("one-question-{}", profile.id);
+            for timeout in [0, 1] {
+                let arguments = json!({"timeout_ms":timeout,"in_reply_to":question});
+                let reply = hub.call(profile, "wait", &arguments);
+                let good = match &reply.value {
+                    Err(error) => refuses(profile, error, &wanted),
+                    Ok(_) => reply.outcome() == wanted,
+                };
+                if !good {
+                    failures.0.push(format!(
+                        "{} / {name} / {timeout} ms: wanted {wanted}, got {}",
+                        profile.id,
+                        reply.outcome()
+                    ));
+                }
+            }
+        });
+        failures.0.extend(broken.0);
+        assert_eq!(hub.delivery_state(), before, "{name}");
+        hub.clear();
+    }
+    failures.finish();
 }
 
 /// A plain wait has no answer to skip, but it still checks the cursor.

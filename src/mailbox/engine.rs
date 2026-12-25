@@ -414,7 +414,7 @@ impl<A: Adapter> Call<'_, A> {
                 }
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
-                    .map_err(|fault| (503, fault.reason()))?
+                    .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?
                     .map(|message| self.message(&queue, message))
                     .transpose()
             },
@@ -825,7 +825,7 @@ pub fn mapped(error: Error) -> Fault {
     }
 }
 
-/// The public error for a fault of the reply table and its readers.
+/// The public error for a fault of the open-mail check, of the reply table and its readers.
 fn deferred_fault(error: MailboxError) -> Fault {
     let status = match error.reason {
         "forbidden" => 403,
