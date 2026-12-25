@@ -32,12 +32,14 @@ pub(crate) fn confirm(tx: &Transaction<'_>, recipient: &str, id: &str, now: i64)
 fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Result<()> {
     let message = connection
         .query_row(
-            "SELECT id,sender,recipient,body,correlation_id,in_reply_to,conversation_id
+            "SELECT id,sender,recipient,body,correlation_id,in_reply_to,conversation_id,receipt
              FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL
              AND typeof(attempts)='integer' AND typeof(receipt) IN ('text','null')
              AND typeof(lease_until_ms) IN ('integer','null')",
             params![id, recipient],
             |r| {
+                // The type can be text when the bytes are not UTF-8. `read` refuses that.
+                r.get::<_, Option<String>>(7)?;
                 Ok(Message {
                     id: r.get(0)?,
                     envelope: Envelope {
@@ -169,6 +171,7 @@ mod tests {
                 ("body", "' '"),
                 ("body", "printf('%.*c',17000,'x')"),
                 ("receipt", "X'ff00'"),
+                ("receipt", "CAST(X'ff' AS TEXT)"),
                 ("lease_until_ms", "0.5"),
             ] {
                 let damage = set(column, value);
