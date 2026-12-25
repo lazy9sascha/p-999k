@@ -1908,6 +1908,70 @@ fn a_damaged_received_row_does_not_hide_the_others() {
     failures.finish();
 }
 
+/// The page skips the message with a damaged `reply_id` in the reply table. Without the table,
+/// Muse and GrokBot have no page, and Dot has one only when no message needs the table.
+#[test]
+fn a_damaged_reply_id_does_not_hide_the_others() {
+    let hub = Hub::start();
+    let table = |profile: &HttpProfile| match profile.adapter {
+        Adapter::Muse => "muse_mailbox_replies",
+        Adapter::Grok => "grok_mailbox_replies",
+        Adapter::Dot => "dot_event_replies",
+        _ => panic!("{} has no reply table", profile.id),
+    };
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                ["first", "bad", "last"]
+                    .map(|name| Row::new(format!("{name}-{}", p.id), "peer", p.id))
+            })
+            .collect(),
+    );
+    let db = Connection::open(&hub.db).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    for profile in routes().filter(|profile| has_reply_table(profile)) {
+        db.execute(
+            &format!("INSERT INTO {} VALUES(?1,X'ff00')", table(profile)),
+            [format!("bad-{}", profile.id)],
+        )
+        .unwrap();
+    }
+    let page = |profile: &HttpProfile, scope: &str| {
+        let arguments = json!({"scope":scope,"order":"oldest"});
+        hub.call(profile, "inbox", &arguments)
+    };
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let names: &[&str] = if has_reply_table(profile) {
+            &["first", "last"]
+        } else {
+            &["first", "bad", "last"]
+        };
+        let wanted: Vec<_> = names
+            .iter()
+            .map(|name| format!("{name}-{}", profile.id))
+            .collect();
+        for scope in ["inbox", "all"] {
+            let listed = page_ids(&page(profile, scope), "id");
+            if listed.as_ref() != Ok(&wanted) {
+                failures
+                    .0
+                    .push(format!("{} / {scope}: {listed:?}", profile.id));
+            }
+        }
+    }
+    for profile in routes().filter(|profile| has_reply_table(profile)) {
+        db.execute_batch(&format!("DROP TABLE {}", table(profile)))
+            .unwrap();
+        if let Ok(listed) = page(profile, "inbox").value {
+            failures
+                .0
+                .push(format!("{} / no table: {listed}", profile.id));
+        }
+    }
+    failures.finish();
+}
+
 /// A sender without access gives one error, so that the damage of its row does not show.
 #[test]
 fn a_damaged_row_of_a_sender_without_access_does_not_show() {

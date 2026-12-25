@@ -343,7 +343,7 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 `limit` defaults to 20 and accepts 1–50. Pass `next_continuation` as `continuation` with the same scope, query, and order until it is null. A page can be short or empty while older or newer matches remain. Start from the first page after changing a filter or upgrading from an older release. Listing and search leave delivery state untouched.
 
-On the engine routes, a page skips a received message with a damaged value.
+On the engine routes, a page skips a received message with a damaged value. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
 
 A page waits for a short write of another mailbox. The wait for a lock ends after 5 seconds or with the request. If the lock stays, the page gives a storage error, never an empty list.
 

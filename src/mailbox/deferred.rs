@@ -371,8 +371,8 @@ impl Mailbox {
         self.stored(c, id, s)?
             .ok_or_else(|| MailboxError::new("storage_unavailable"))
     }
-    fn binding(&self, c: &Connection, id: &str) -> Result<Option<String>> {
-        Ok(c.query_row(
+    fn binding(&self, c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+        c.query_row(
             &format!(
                 "SELECT reply_id FROM {table} WHERE message_id=?",
                 table = self.table()
@@ -380,7 +380,7 @@ impl Mailbox {
             [id],
             |r| r.get(0),
         )
-        .optional()?)
+        .optional()
     }
     /// What a client sees, or none when a value that it needs is damaged.
     fn observed(
@@ -506,7 +506,11 @@ impl Mailbox {
             let Some(row) = self.stored(&tx, id, s)? else {
                 return Ok(None);
             };
-            let reply_id = self.binding(&tx, id)?;
+            let reply_id = match self.binding(&tx, id) {
+                // The page skips this one message. A fault of the table stops the page.
+                Err(error) if open_mail::is_row_fault(&error) => return Ok(None),
+                reply_id => reply_id?,
+            };
             self.observed(&tx, row, reply_id)
         };
         match read() {
