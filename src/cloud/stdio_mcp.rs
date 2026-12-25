@@ -587,7 +587,8 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
 }
 
 /// `AlreadyExists` for a changed send with a used key. `ResourceBusy` for a wait that the hub
-/// did not complete now, so that the same call can succeed later.
+/// did not complete now, so that the same call can succeed later. A hub through 0.3.19 calls
+/// an incomplete check `observation_budget_exhausted`.
 fn known_failure(tool: &str, reply: &Value) -> Option<io::ErrorKind> {
     if reply["result"]["isError"] != true {
         return None;
@@ -596,7 +597,9 @@ fn known_failure(tool: &str, reply: &Value) -> Option<io::ErrorKind> {
     let failure = strict_json(text.as_bytes()).ok()?;
     match (tool, failure["error"].as_str()?) {
         ("p-999k_send", "conflict") => Some(io::ErrorKind::AlreadyExists),
-        ("p-999k_wait", "wait_busy" | "check_incomplete") => Some(io::ErrorKind::ResourceBusy),
+        ("p-999k_wait", "wait_busy" | "check_incomplete" | "observation_budget_exhausted") => {
+            Some(io::ErrorKind::ResourceBusy)
+        }
         _ => None,
     }
 }
@@ -710,7 +713,11 @@ mod tests {
                 "content":[{"type":"text","text":json!({"error":error}).to_string()}]}})
         };
         let kind = |tool, error| known_failure(tool, &failed(error));
-        for error in ["wait_busy", "check_incomplete"] {
+        for error in [
+            "wait_busy",
+            "check_incomplete",
+            "observation_budget_exhausted",
+        ] {
             assert_eq!(
                 kind("p-999k_wait", error),
                 Some(io::ErrorKind::ResourceBusy)

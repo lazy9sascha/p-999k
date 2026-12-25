@@ -467,7 +467,8 @@ impl HubRoute {
     }
 
     /// Count the result of a tool call. Each handler checks the credential first. A caller
-    /// without one must not change the counts, and a cancelled call is not a failure.
+    /// without one must not change the counts. A cancelled call and a hub without room for a
+    /// blocking wait are not failures of the tool.
     fn count_tool_call(&self, body: &[u8], result: &Result<http::Response<Vec<u8>>, Fault>) {
         #[derive(Deserialize)]
         struct Request {
@@ -488,6 +489,18 @@ impl HubRoute {
             #[serde(default, rename = "isError")]
             is_error: bool,
         }
+        #[derive(Deserialize)]
+        struct Reason {
+            error: String,
+        }
+        /// The hub had no room for a blocking wait. Only the name of the error is read.
+        fn busy(body: &[u8]) -> bool {
+            serde_json::from_slice::<Value>(body).is_ok_and(|response| {
+                let text = response["result"]["content"][0]["text"].as_str();
+                text.and_then(|text| serde_json::from_str::<Reason>(text).ok())
+                    .is_some_and(|reason| reason.error == "wait_busy")
+            })
+        }
         /// Only the code of an error. Its message and data are never kept.
         #[derive(Deserialize)]
         struct Refused {
@@ -497,8 +510,9 @@ impl HubRoute {
         struct Code {
             code: i64,
         }
-        /// Dot gives this code with status 200 when the caller cancelled.
-        const CANCELLED: i64 = -32021;
+        /// Dot gives these codes with status 200 when the caller cancelled, and when the hub
+        /// has no room for the wait.
+        const NOT_FAILED: [i64; 2] = [-32021, -32020];
         let status = match result {
             Ok(response) => response.status().as_u16(),
             Err((status, _)) => *status,
@@ -515,13 +529,17 @@ impl HubRoute {
         let failed = match result {
             Ok(response) if response.status().is_success() => {
                 if serde_json::from_slice::<Refused>(response.body())
-                    .is_ok_and(|refused| refused.error.code == CANCELLED)
+                    .is_ok_and(|refused| NOT_FAILED.contains(&refused.error.code))
                 {
                     return;
                 }
-                serde_json::from_slice::<Response>(response.body()).is_ok_and(|response| {
-                    response.error.is_some() || response.result.is_some_and(|r| r.is_error)
-                })
+                let failed = serde_json::from_slice::<Response>(response.body()).is_ok_and(|r| {
+                    r.error.is_some() || r.result.is_some_and(|outcome| outcome.is_error)
+                });
+                if failed && busy(response.body()) {
+                    return;
+                }
+                failed
             }
             _ => true,
         };
@@ -1884,6 +1902,28 @@ mod tool_failure_tests {
         assert_eq!(counts()["p-999k_read"], count(5, 5));
         route.count_tool_call(read.as_bytes(), &failed(-32603));
         assert_eq!(counts()["p-999k_read"], count(6, 6));
+        // A hub without room for the wait does not start, continue or end a run of failures.
+        let wait = request("tools/call", "p-999k_wait");
+        let busy = |is_error: bool, text: &str| {
+            answer(
+                200,
+                json!({"result":{"isError":is_error,"content":[{"type":"text","text":text}]}}),
+            )
+        };
+        let name = r#"{"error":"wait_busy"}"#;
+        for body in [&read, &wait] {
+            route.count_tool_call(body.as_bytes(), &busy(true, name));
+            route.count_tool_call(body.as_bytes(), &failed(-32020));
+        }
+        assert_eq!(counts()["p-999k_read"], count(6, 6));
+        assert!(!counts().contains_key("p-999k_wait"));
+        // The other names are failures, also when the text contains the name.
+        for text in [r#"{"error":"check_incomplete"}"#, "wait_busy", ""] {
+            route.count_tool_call(wait.as_bytes(), &busy(true, text));
+        }
+        assert_eq!(counts()["p-999k_wait"], count(3, 3));
+        route.count_tool_call(wait.as_bytes(), &busy(true, name));
+        assert_eq!(counts()["p-999k_wait"], count(3, 3));
         route.count_tool_call(read.as_bytes(), &answer(200, json!({"result":{}})));
         assert_eq!(counts()["p-999k_read"], count(6, 0));
         assert_eq!(counts()["unknown"], count(2, 2));

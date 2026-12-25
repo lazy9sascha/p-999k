@@ -102,6 +102,15 @@ impl Entry {
             Some(_) => Err(fail("relay_sender_unknown")),
         }
     }
+
+    /// The phase from which the sweep wakes the chat.
+    fn before_wake(&self) -> Phase {
+        if self.answer_only {
+            Phase::Queued
+        } else {
+            Phase::ReceiptUncertain
+        }
+    }
 }
 
 /// The mailbox pair of one relayed question.
@@ -253,6 +262,16 @@ fn mutate_phase(home: &Path, question_id: &str, phase: Phase) -> io::Result<()> 
 }
 
 /// Move an entry to review with a fixed, redacted code in one write.
+/// The hub was busy or it did not complete the check, so the answer is pending.
+fn no_answer_now<T>(found: &io::Result<T>) -> bool {
+    matches!(found, Err(error) if error.kind() == io::ErrorKind::ResourceBusy)
+}
+
+/// The chat stops on `pending`, so the sweep must wake it again. Nothing claimed the answer.
+fn wake_again(home: &Path, question_id: &str, entry: &Entry) -> io::Result<()> {
+    mutate_phase(home, question_id, entry.before_wake())
+}
+
 fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()> {
     mutate_journal(home, |journal| {
         let entry = journal
@@ -335,8 +354,14 @@ fn ask_with(
         let sender = entry.sender()?;
         let state = match entry.phase {
             Phase::WakeAccepted => {
-                let answer = poll(Pair { sender, peer }, original)?
-                    .ok_or_else(|| fail("linked_answer_unavailable"))?;
+                let found = poll(Pair { sender, peer }, original);
+                if no_answer_now(&found) {
+                    wake_again(home, question_id, entry)?;
+                    return Ok(json!({
+                        "state":"pending","original_id":entry.original_id,"sender":sender
+                    }));
+                }
+                let answer = found?.ok_or_else(|| fail("linked_answer_unavailable"))?;
                 // The answer stays in the queue. A native command completes
                 // it from this chat, so the raw text never crosses a model
                 // or a shell, and the claim is not taken here.
@@ -511,10 +536,16 @@ fn sweep_with_ready(
             Phase::Claimed => {
                 // A completion command claimed the answer. Only the run
                 // inbox decides the outcome; a duplicate always goes to review.
-                let answer = entry
+                let found = entry
                     .original_id
                     .as_deref()
-                    .and_then(|original| poll(pair, original).ok().flatten())
+                    .map(|original| poll(pair, original));
+                if found.as_ref().is_some_and(no_answer_now) {
+                    pending += 1;
+                    continue;
+                }
+                let answer = found
+                    .and_then(|found| found.ok().flatten())
                     .map(|answer| answer.body);
                 // An answer with the acceptance's exact text cannot be told
                 // apart from it in the run inbox.
@@ -797,11 +828,7 @@ fn confirm_undelivered(home: &Path, id: &str) -> io::Result<Value> {
         ) {
             return Err(fail("relay answer is not uncertain"));
         }
-        entry.phase = if entry.answer_only {
-            Phase::Queued
-        } else {
-            Phase::ReceiptUncertain
-        };
+        entry.phase = entry.before_wake();
         entry.attempts = 0;
         entry.updated_at = now();
         Ok(summary(0, 1, 0, 0, 0))
@@ -886,7 +913,12 @@ fn complete_with(
         peer: &entry.peer,
     };
     // Read-only: safe to repeat while nothing has been claimed.
-    let answer = poll(pair, &original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+    let found = poll(pair, &original);
+    if no_answer_now(&found) {
+        wake_again(&home, question_id, &entry)?;
+        return Ok(json!({"state":"pending","sender":sender}));
+    }
+    let answer = found?.ok_or_else(|| fail("linked_answer_unavailable"))?;
     // One write-ahead claim under the lock, before the post attempt. A
     // crash from here on can never silently post a second answer.
     mutate_phase(&home, question_id, Phase::Claimed)?;
@@ -1481,6 +1513,71 @@ mod tests {
         assert_eq!(error.to_string(), "linked_answer_unavailable");
         assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
         drop(guard);
+    }
+
+    /// The chat stops on `pending`. The entry goes back to the sweep, which wakes the chat again.
+    #[test]
+    fn a_busy_hub_leaves_the_answer_pending_and_the_chat_gets_a_new_wake() {
+        let busy = |_: Pair<'_>, _: &str| Err(io::ErrorKind::ResourceBusy.into());
+        for (answer_only, wanted) in [(true, Phase::Queued), (false, Phase::ReceiptUncertain)] {
+            for completes in [false, true] {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::WakeAccepted, "original-1");
+                waiting.answer_only = answer_only;
+                seed(&path, ID, waiting);
+                let receipt = if completes {
+                    complete(&path, Some("fakechat"), busy, |_, _| {
+                        panic!("nothing to post")
+                    })
+                } else {
+                    let resend = |_: &str, _: &str| panic!("an ask with an original sends nothing");
+                    ask_with(&path, "grok-bot", ID, fetch_ok, resend, busy)
+                }
+                .unwrap();
+                assert_eq!(receipt["state"], "pending");
+                assert_eq!(phase_of(&path, ID), wanted);
+                let woken = RefCell::new(0);
+                let swept = sweep_with_ready(
+                    &path,
+                    |_, _| answer("the linked answer"),
+                    |_, _| {
+                        *woken.borrow_mut() += 1;
+                        Ok(())
+                    },
+                    |_, _| Ok(true),
+                    |_, _, _, _, _| panic!("nothing was posted"),
+                )
+                .unwrap();
+                assert_eq!((woken.into_inner(), &swept["pending"]), (1, &json!(1)));
+                assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_hub_does_not_send_a_claimed_answer_to_review() {
+        let (_guard, path) = home();
+        let sweep = |error: io::ErrorKind| {
+            let mut claimed = entry(Phase::Claimed, "original-1");
+            claimed.updated_at = 0;
+            seed(&path, ID, claimed);
+            let result = sweep_with_ready(
+                &path,
+                |_, _| Err(error.into()),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _, _, _, _| panic!("no answer to compare"),
+            )
+            .unwrap();
+            (result, phase_of(&path, ID))
+        };
+        let (result, phase) = sweep(io::ErrorKind::ResourceBusy);
+        assert_eq!((&result["pending"], phase), (&json!(1), Phase::Claimed));
+        let (result, phase) = sweep(io::ErrorKind::Other);
+        assert_eq!(
+            (&result["uncertain"], phase),
+            (&json!(1), Phase::AnswerUncertain)
+        );
     }
 
     fn complete(

@@ -311,7 +311,7 @@ The hub counts the failed calls of each mailbox and tool in memory, also for Mus
 - `consecutive` is the number of failed calls after the last call that succeeded.
 - `unknown` replaces a tool name that is not one of the eight tools.
 
-A call without a valid credential and a cancelled call do not count. The counts contain no message, ID, token or path. Only the private Unix socket serves this path, and only to a process of the same user. All other listeners return `404 route_not_found`. `999k doctor` reads the counts when the hub has that socket.
+A call without a valid credential, a cancelled call and a `wait_busy` do not count. They do not change `consecutive`. The counts contain no message, ID, token or path. Only the private Unix socket serves this path, and only to a process of the same user. All other listeners return `404 route_not_found`. `999k doctor` reads the counts when the hub has that socket.
 
 ### MCP tools
 
