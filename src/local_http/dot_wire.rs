@@ -908,3 +908,59 @@ fn dot_storage_faults_are_retryable_and_correlated() {
         (400, json!({"error":{"code":"request_failed"}}))
     );
 }
+
+/// The caller closes its side during a wait. The answer keeps the code of a cancellation, and
+/// the call changes no failure count.
+#[test]
+fn a_cancelled_dot_wait_is_not_a_failure() {
+    let (_temp, _queue, state) = fixture();
+    let counts = || {
+        let route = state.routes.get(DOT_MCP_PATH).unwrap();
+        route.tool_failures.lock().unwrap().clone()
+    };
+    let refused = json!({"timeout_ms":0,"cursor":"unknown"});
+    post(&state, TOKEN, json!(1), "p-999k_wait", refused);
+    let before = counts();
+    let count = before["p-999k_wait"];
+    assert_eq!((count.failures, count.consecutive), (1, 1));
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let started = Instant::now();
+    let response = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            handle_hub_connection(listener.accept().unwrap().0, &addr.to_string(), &state);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"p-999k_wait","arguments":{"timeout_ms":9000}}})
+        .to_string();
+        write!(client, "POST /dot/mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        response
+    });
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        body["error"],
+        json!({"code":-32021,"message":"wait_cancelled","data":{"reason":"wait_cancelled"}})
+    );
+    assert_eq!(counts(), before);
+    // The route has room for the next wait.
+    let next = post(
+        &state,
+        TOKEN,
+        json!(3),
+        "p-999k_wait",
+        json!({"timeout_ms":1}),
+    );
+    assert_eq!(success(next), json!({"state":"timeout","message":null}));
+}

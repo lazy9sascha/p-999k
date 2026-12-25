@@ -1,10 +1,11 @@
-//! What the clients of Muse and GrokBot get now, as one table of queue state, tool, arguments
-//! and result. `recorded.txt` was written on the commit before these routes moved to the
-//! mailbox engine. A line that changes is a change that a client can see.
+//! What the clients of Muse, GrokBot and Dot get now, as tables of queue state, tool, arguments
+//! and result. Each table was written on the commit before its route moved to the mailbox
+//! engine. A line that changes is a change that a client can see.
 use super::*;
 use std::{cell::RefCell, fmt::Write as _};
 
 const RECORDED: &str = include_str!("recorded.txt");
+const RECORDED_DOT: &str = include_str!("recorded_dot.txt");
 const OPERATIONS: [&str; 4] = ["read", "wait", "reply", "send"];
 
 struct Recorder<'a> {
@@ -22,16 +23,21 @@ impl Recorder<'_> {
         self.profile.id
     }
 
+    fn is_dot(&self) -> bool {
+        self.profile.adapter == Adapter::Dot
+    }
+
     fn table(&self) -> &'static str {
-        if self.me() == "muse" {
-            "muse_mailbox_replies"
-        } else {
-            "grok_mailbox_replies"
+        match self.profile.adapter {
+            Adapter::Muse => "muse_mailbox_replies",
+            Adapter::Grok => "grok_mailbox_replies",
+            _ => "dot_event_replies",
         }
     }
 
     /// Start with an empty queue, all grants and the usual peers.
     fn scenario(&self, name: &str) {
+        self.sql("DROP TABLE IF EXISTS message_participation");
         self.hub.clear();
         self.policy(|_| {});
         self.registry(|_| {});
@@ -41,8 +47,13 @@ impl Recorder<'_> {
 
     fn policy(&self, change: impl FnOnce(&mut Value)) {
         let mut policy = json!({"principal":self.me(),"mailbox":self.me(),
-            "token_sha256":digest(&token(self.profile)),"operations":OPERATIONS,
-            "enabled":true,"expires_at_ms":u64::MAX,"registration":self.registration()});
+            "token_sha256":digest(&token(self.profile)),
+            "enabled":true,"registration":self.registration()});
+        // Dot has no separate grants and no end time.
+        if !self.is_dot() {
+            policy["operations"] = json!(OPERATIONS);
+            policy["expires_at_ms"] = json!(u64::MAX);
+        }
         change(&mut policy);
         private(
             &self.hub.home.path().join(self.profile.policy_file),
@@ -197,6 +208,32 @@ impl Recorder<'_> {
                 };
                 write!(line, " {prefix}{}", self.text(quoted.trim_matches('\''))).unwrap();
             }
+            self.lines.borrow_mut().push(line);
+        }
+    }
+
+    /// Give a stored message the context `value`, as SQL.
+    fn join(&self, id: &str, value: &str) {
+        self.sql(&format!(
+            "CREATE TABLE IF NOT EXISTS message_participation(message_id TEXT PRIMARY KEY
+                 REFERENCES messages(id), context_json TEXT NOT NULL);
+             INSERT INTO message_participation VALUES('{id}',{value})"
+        ));
+    }
+
+    /// Each stored context, in the order of the messages.
+    fn contexts(&self) {
+        let db = Connection::open(&self.hub.db).unwrap();
+        let mut statement = db
+            .prepare(
+                "SELECT p.message_id,p.context_json FROM message_participation p
+                 JOIN messages m ON m.id=p.message_id ORDER BY m.seq",
+            )
+            .unwrap();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let (id, context): (String, String) = (row.get(0).unwrap(), row.get(1).unwrap());
+            let line = format!("   context {} {context}", self.text(&id));
             self.lines.borrow_mut().push(line);
         }
     }
@@ -455,7 +492,8 @@ fn record(r: &Recorder<'_>) {
         }
     }
     r.queue();
-    for operation in OPERATIONS {
+    let grants = if r.is_dot() { &[][..] } else { &OPERATIONS };
+    for operation in grants {
         r.scenario(&format!("arguments, no {operation} grant, empty queue"));
         r.without(operation);
         for (tool, arguments) in arguments(operation) {
@@ -463,7 +501,7 @@ fn record(r: &Recorder<'_>) {
         }
         r.queue();
     }
-    for operation in OPERATIONS {
+    for operation in grants {
         r.scenario(&format!("good calls, no {operation} grant"));
         r.usual();
         r.without(operation);
@@ -691,15 +729,20 @@ fn record(r: &Recorder<'_>) {
     }
     r.queue();
 
-    // An inbox page over such a row is not here, because the engine changes it.
+    // For Muse and GrokBot, an inbox page over such a row is not here, because the engine
+    // changes it.
     for Damage { column, value, .. } in DAMAGES {
         r.scenario(&format!("a request with {column}={value}"));
         r.hub.insert(vec![r.request_row("request")]);
         r.hub.damage("request", column, value);
         r.call("wait", json!({"timeout_ms":0}));
         // A damaged sender is not a permitted one. The engine checks it before the row.
-        if *column != "sender" {
+        if *column != "sender" || r.is_dot() {
             r.on_message("request");
+        }
+        if r.is_dot() {
+            r.hub.insert(vec![r.request_row("good")]);
+            r.call("inbox", json!({}));
         }
         for target in ["one-answer", "one-question"] {
             r.scenario(&format!("{target} with {column}={value}"));
@@ -708,6 +751,10 @@ fn record(r: &Recorder<'_>) {
             r.call("wait", json!({"timeout_ms":0}));
             r.call("wait", json!({"timeout_ms":0,"in_reply_to":"one-question"}));
             r.on_message("one-answer");
+            if r.is_dot() {
+                r.call("inbox", json!({}));
+                r.call("wait", json!({"timeout_ms":0,"cursor":"one-answer"}));
+            }
         }
     }
 
@@ -789,6 +836,9 @@ fn record(r: &Recorder<'_>) {
         }),
     ];
     for (name, change) in states {
+        if name == "an expired policy" && r.is_dot() {
+            continue;
+        }
         r.scenario(name);
         r.usual();
         change(r);
@@ -864,6 +914,9 @@ fn record(r: &Recorder<'_>) {
             r.policy(|policy| policy["enabled"] = json!(false));
         }),
     ] {
+        if name == "the grant is revoked" && r.is_dot() {
+            continue;
+        }
         r.scenario(&format!("during a blocking wait, {name}"));
         thread::scope(|scope| {
             let blocked = scope.spawn(|| hub.post(profile, &token(profile), &blocking));
@@ -904,32 +957,346 @@ fn merged(muse: &[String], grok: &[String]) -> String {
     table
 }
 
-#[test]
-fn the_results_of_muse_and_grok_bot_stay_as_recorded() {
-    let hub = Hub::start();
-    let tables: Vec<Vec<String>> = [("muse", "grok-bot"), ("grok-bot", "muse")]
-        .into_iter()
-        .map(|(id, other)| {
-            let recorder = Recorder {
-                hub: &hub,
-                profile: routes().find(|profile| profile.id == id).unwrap(),
-                other,
-                ids: RefCell::default(),
-                lines: RefCell::default(),
-            };
-            record(&recorder);
-            // The other route needs its usual credentials again.
-            recorder.scenario("end");
-            recorder.lines.into_inner()
-        })
+/// A context that this mailbox can give to a request, or that a peer gave to one.
+fn context(id: &str, participants: &[&str]) -> Value {
+    let participants: Vec<_> = participants
+        .iter()
+        .map(|name| json!({"mailbox":name,"role":"to"}))
         .collect();
-    let found = merged(&tables[0], &tables[1]);
-    if found != RECORDED {
-        let path = std::env::temp_dir().join("999k-recorded-actual.txt");
-        fs::write(&path, &found).unwrap();
+    json!({"conversation_id":id,"participants":participants})
+}
+
+/// The cases that only Dot has: the cursor, the conversation context, the smaller reply, the
+/// strict JSON and the looser names.
+fn record_dot(r: &Recorder<'_>) {
+    let row = |id: &str| r.request_row(id);
+    r.scenario("the cursor of a wait");
+    r.hub.insert(r.answered("one", "peer").into());
+    r.hub.insert(r.answered("two", "other").into());
+    r.hub.insert(r.answered("revoked", "revoked").into());
+    r.hub
+        .insert(r.answered("damaged-revoked", "revoked").into());
+    r.hub.insert(r.answered("damaged", "peer").into());
+    r.hub.damage("damaged-answer", "body", "X'ff00'");
+    r.hub.damage("damaged-revoked-answer", "body", "X'ff00'");
+    let cursors = || {
+        for cursor in [
+            json!(null),
+            json!("one-answer"),
+            json!("two-answer"),
+            json!("one-question"),
+            json!("request"),
+            json!("unknown"),
+            json!("revoked-answer"),
+            json!("damaged-answer"),
+            json!("damaged-revoked-answer"),
+            json!("bad id"),
+            json!(""),
+            json!("x".repeat(129)),
+            json!(7),
+        ] {
+            r.call("wait", json!({"timeout_ms":0,"cursor":cursor}));
+        }
+    };
+    cursors();
+    for (original, cursor) in [
+        ("two-question", "one-answer"),
+        ("two-question", "two-answer"),
+        ("one-question", "two-answer"),
+        ("one-question", "unknown"),
+    ] {
+        r.call(
+            "wait",
+            json!({"timeout_ms":1,"in_reply_to":original,"cursor":cursor}),
+        );
+    }
+    r.call(
+        "wait",
+        json!({"timeout_ms":0,"in_reply_to":null,"cursor":null}),
+    );
+    r.note("a request arrives");
+    r.hub.insert(vec![row("request")]);
+    cursors();
+    r.queue();
+
+    r.scenario("the size of a reply");
+    for bytes in [8192, 8193] {
+        let id = format!("request-{bytes}");
+        r.hub.insert(vec![row(&id)]);
+        let reply = json!({"message_id":id,"body":"x".repeat(bytes)});
+        r.call("reply", reply.clone());
+        r.call("reply", reply);
+    }
+    // The limit is in bytes.
+    r.hub.insert(vec![row("request-wide")]);
+    for characters in [4096, 4097] {
+        r.call(
+            "reply",
+            json!({"message_id":"request-wide","body":"ö".repeat(characters)}),
+        );
+    }
+    r.queue();
+
+    r.scenario("a request with a conversation");
+    let send = |recipient: &str, key: &str, conversation: Value| {
+        r.call(
+            "send",
+            json!({"recipient":recipient,"body":"hello","idempotency_key":key,
+                "conversation":conversation}),
+        );
+    };
+    for _ in 0..2 {
+        send("peer", "one", context("topic", &["peer", "other"]));
+    }
+    send("peer", "one", context("changed", &["peer", "other"]));
+    send("peer,other", "two", context("topic", &["peer", "other"]));
+    send("peer, muse", "odd", context("odd topic", &["peer", "muse"]));
+    send("muse", "odd-muse", context("odd topic", &["muse"]));
+    send("peer", "odd-peer", context("odd topic", &["peer", "muse"]));
+    for (key, participants) in [
+        ("absent", &["other"][..]),
+        ("none", &[]),
+        ("repeated", &["peer", "peer"]),
+        ("stranger", &["peer", "stranger"]),
+        ("revoked", &["peer", "revoked"]),
+        ("private", &["peer", "project-cli"]),
+        ("blank", &["peer", " "]),
+        ("me", &["peer", "dot"]),
+    ] {
+        send("peer", key, context("topic", participants));
+    }
+    send("stranger", "to-stranger", context("topic", &["stranger"]));
+    send("peer", "blank-id", context(" ", &["peer"]));
+    send("peer", "long-id", context(&"c".repeat(129), &["peer"]));
+    send("peer", "null", json!(null));
+    send("peer", "text", json!("topic"));
+    send(
+        "peer",
+        "unknown-field",
+        json!({"conversation_id":"topic","participants":[],"x":1}),
+    );
+    r.call(
+        "send",
+        json!({"recipient":"peer","body":"hello","idempotency_key":"both",
+            "conversation":context("topic", &["peer"]),"continue_from_message_id":"unknown"}),
+    );
+    for tool in ["read", "wait"] {
+        r.call(
+            tool,
+            json!({"message_id":"unknown","timeout_ms":0,"conversation":context("topic", &["peer"])}),
+        );
+    }
+    r.queue();
+    r.contexts();
+
+    r.scenario("received conversation copies");
+    let copy = |id: &str, context: &Value| {
+        r.hub
+            .insert(vec![row(id).set("idempotency_key", format!("key-{id}"))]);
+        r.join(id, &format!("'{context}'"));
+    };
+    let good = context("topic", &["dot", "other"]);
+    copy("good", &good);
+    copy("without-me", &context("topic", &["other"]));
+    copy("wrong-shape", &json!({"x":1}));
+    copy("binary-context", &good);
+    r.sql(
+        "UPDATE message_participation SET context_json=X'ff00' WHERE message_id='binary-context'",
+    );
+    copy("no-key", &good);
+    r.hub.damage("no-key", "idempotency_key", "NULL");
+    copy("binary-key", &good);
+    r.hub.damage("binary-key", "idempotency_key", "X'ff00'");
+    r.hub.insert(r.answered("one", "peer").into());
+    r.join("one-answer", &format!("'{good}'"));
+    r.hub.insert(r.answered("two", "peer").into());
+    r.join("two-question", &format!("'{good}'"));
+    for original in ["one-question", "two-question"] {
+        r.call("wait", json!({"timeout_ms":0,"in_reply_to":original}));
+    }
+    r.call("wait", json!({"timeout_ms":0,"cursor":"one-answer"}));
+    r.call("inbox", json!({}));
+    r.note("no binary context");
+    r.sql("UPDATE message_participation SET context_json='{}' WHERE message_id='binary-context'");
+    r.call("inbox", json!({}));
+    r.sql(
+        "UPDATE message_participation SET context_json=X'ff00' WHERE message_id='binary-context'",
+    );
+    for id in [
+        "good",
+        "without-me",
+        "wrong-shape",
+        "binary-context",
+        "no-key",
+        "binary-key",
+        "one-answer",
+        "two-answer",
+    ] {
+        r.call("wait", json!({"timeout_ms":0}));
+        r.on_message(id);
+        r.call("read", json!({"message_id":id}));
+    }
+    r.queue();
+
+    r.scenario("inconsistent rows");
+    let reply = |id: &str, to: &str, recipient: &str| {
+        Row::new(id, r.me(), recipient)
+            .set("conversation_id", to.to_owned())
+            .set("correlation_id", to.to_owned())
+            .set("in_reply_to", to.to_owned())
+            .set("body", "done".to_owned())
+    };
+    r.hub.insert(vec![
+        row("answered-to-other"),
+        reply("answered-to-other-reply", "answered-to-other", "other"),
+        row("two-replies").handled(),
+        reply("two-replies-one", "two-replies", "peer")
+            .set("idempotency_key", "gw-reply-two-replies".to_owned()),
+        reply("two-replies-two", "two-replies", "other")
+            .set("idempotency_key", "gw-reply-two-replies".to_owned()),
+        row("odd-reply").handled(),
+        reply("odd reply id", "odd-reply", "peer")
+            .set("idempotency_key", "gw-reply-odd-reply".to_owned()),
+        row("no-ack"),
+        reply("no-ack-reply", "no-ack", "peer")
+            .set("idempotency_key", "gw-reply-no-ack".to_owned()),
+        row("binary-receipt"),
+        row("wide-correlation").set("correlation_id", "c".repeat(1024)),
+        row("wider-correlation").set("correlation_id", "c".repeat(1025)),
+        row("control\u{1}"),
+        row("binary-large"),
+        row("text-large"),
+    ]);
+    r.hub
+        .damage("binary-receipt", "receipt", "CAST(X'ff' AS TEXT)");
+    r.hub.damage("binary-large", "body", "zeroblob(20000)");
+    r.hub.damage(
+        "text-large",
+        "body",
+        "CAST(CAST(printf('%.*c',20000,'x') AS BLOB)||X'ff' AS TEXT)",
+    );
+    r.sql(
+        "INSERT INTO {table} VALUES('two-replies','two-replies-one');
+         INSERT INTO {table} VALUES('odd-reply','odd reply id');
+         INSERT INTO {table} VALUES('no-ack','no-ack-reply');",
+    );
+    for id in [
+        "answered-to-other",
+        "two-replies",
+        "odd-reply",
+        "no-ack",
+        "binary-receipt",
+        "wide-correlation",
+        "wider-correlation",
+        "control\u{1}",
+        "binary-large",
+        "text-large",
+    ] {
+        r.call("reply", json!({"message_id":id,"body":"changed"}));
+        r.on_message(id);
+    }
+    r.sql("DELETE FROM messages WHERE id LIKE 'control%'");
+    r.queue();
+
+    r.scenario("damaged rows of senders without access");
+    for sender in ["revoked", "stranger"] {
+        for (column, value) in [
+            ("body", "X'ff00'"),
+            ("body", "''"),
+            ("attempts", "'damaged'"),
+            ("receipt", "X'ff00'"),
+        ] {
+            let id = format!("{sender}-{column}-{}", value.len());
+            r.hub.insert(vec![Row::new(id.clone(), sender, r.me())]);
+            r.hub.damage(&id, column, value);
+            r.on_message(&id);
+        }
+    }
+    r.drain();
+
+    r.scenario("a control character after the first 32");
+    for (field, value) in [
+        ("continue_from_message_id", "\u{7f}"),
+        ("recipient", "peer\u{7f}"),
+        ("idempotency_key", "key\u{7f}"),
+    ] {
+        let mut arguments = json!({"recipient":"peer","body":"hello","idempotency_key":"key"});
+        arguments[field] = json!(value);
+        let response = r.request("send", &arguments);
+        let result = r.result(response);
+        r.note(&format!("send with U+007F in {field} -> {result}"));
+    }
+
+    r.scenario("an empty queue without a reply table");
+    r.sql("DROP TABLE {table}");
+    r.drain();
+    r.sql("CREATE TABLE {table}(message_id TEXT PRIMARY KEY,reply_id TEXT NOT NULL UNIQUE)");
+
+    r.scenario("requests in a wrong form");
+    r.usual();
+    let call = |params: &str| {
+        format!(r#"{{"jsonrpc":"2.0","id":"recorded","method":"tools/call","params":{params}}}"#)
+    };
+    for text in [
+        call(
+            r#"{"name":"p-999k_read","arguments":{"message_id":"request","message_id":"request"}}"#,
+        ),
+        call(r#"{"name":"p-999k_read","name":"p-999k_read","arguments":{"message_id":"request"}}"#),
+        call(r#"{"name":"p-999k_read"}"#),
+        call(r#"{"name":"p-999k_read","arguments":null}"#),
+        call(r#"{"name":"p-999k_read","arguments":[]}"#),
+        call(r#"{"name":"p-999k_read","arguments":{"message_id":"request"},"x":1}"#),
+        call(r#"{"name":"p-999k_read","arguments":{"message_id":"request"},"_meta":7}"#),
+        call(r#"{"name":"p-999k_read","arguments":{"message_id":"request"},"_meta":{}}"#),
+        call(r#"{"name":"p-999k_other","arguments":{}}"#),
+        call(r#"{"name":"pigeonmq_read","arguments":{"message_id":"request"}}"#),
+        call(r#"{"name":"p-999k_wait","arguments":{"timeout_ms":0,"timeout_ms":0}}"#),
+        call(
+            r#"{"name":"p-999k_send","arguments":{"recipient":"peer","body":"x","idempotency_key":"k","conversation":{"conversation_id":"a","conversation_id":"b","participants":[]}}}"#,
+        ),
+        r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/call","params":{}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{},"x":1}"#.into(),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":"{}","method":"tools/call","params":{{}}}}"#,
+            "i".repeat(129)
+        ),
+        "{".into(),
+    ] {
+        let response = r.hub.post_text(r.profile, &token(r.profile), &text);
+        let result = r.result(response);
+        let text = text.replace(&"i".repeat(129), "<129 bytes>");
+        r.note(&format!("{text} -> {result}"));
+    }
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"p-999k_recipients","arguments":{}}});
+    let (status, body) = r.hub.post(r.profile, "wrong", &body);
+    r.note(&format!("a wrong token -> HTTP {status} {body}"));
+}
+
+fn recorder(hub: &Hub, id: &str, other: &'static str) -> Vec<String> {
+    let recorder = Recorder {
+        hub,
+        profile: routes().find(|profile| profile.id == id).unwrap(),
+        other,
+        ids: RefCell::default(),
+        lines: RefCell::default(),
+    };
+    record(&recorder);
+    if recorder.is_dot() {
+        record_dot(&recorder);
+    }
+    // The other route needs its usual credentials again.
+    recorder.scenario("end");
+    recorder.lines.into_inner()
+}
+
+fn unchanged(found: &str, recorded: &str, file: &str) {
+    if found != recorded {
+        let path = std::env::temp_dir().join(file);
+        fs::write(&path, found).unwrap();
         let changed: Vec<_> = found
             .lines()
-            .zip(RECORDED.lines())
+            .zip(recorded.lines())
             .filter(|(found, recorded)| found != recorded)
             .take(20)
             .map(|(found, recorded)| format!("recorded {recorded}\n   found {found}"))
@@ -940,4 +1307,21 @@ fn the_results_of_muse_and_grok_bot_stay_as_recorded() {
             changed.join("\n")
         );
     }
+}
+
+#[test]
+fn the_results_of_muse_and_grok_bot_stay_as_recorded() {
+    let hub = Hub::start();
+    let muse = recorder(&hub, "muse", "grok-bot");
+    let grok = recorder(&hub, "grok-bot", "muse");
+    unchanged(&merged(&muse, &grok), RECORDED, "999k-recorded-actual.txt");
+}
+
+/// Each error is the full JSON-RPC error, with its HTTP status when that is not 200.
+#[test]
+fn the_results_of_dot_stay_as_recorded() {
+    let hub = Hub::start();
+    let mut found = recorder(&hub, "dot", "muse").join("\n");
+    found.push('\n');
+    unchanged(&found, RECORDED_DOT, "999k-recorded-dot-actual.txt");
 }

@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The recorded results of the Muse and GrokBot routes.
+/// The recorded results of the Muse, GrokBot and Dot routes.
 #[path = "mailbox_contract/recorded.rs"]
 mod recorded;
 
@@ -318,7 +318,10 @@ impl Hub {
 
     /// One MCP message, and the HTTP status and body of its response.
     fn post(&self, profile: &HttpProfile, token: &str, body: &Value) -> (String, Value) {
-        let body = body.to_string();
+        self.post_text(profile, token, &body.to_string())
+    }
+
+    fn post_text(&self, profile: &HttpProfile, token: &str, body: &str) -> (String, Value) {
         let host = if profile.private_only {
             "127.0.0.1".into()
         } else {
