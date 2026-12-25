@@ -1412,6 +1412,178 @@ fn a_cancelled_wait_gives_its_room_to_the_next_one_on_every_route() {
     .finish();
 }
 
+/// The type of each field in a message of the contract.
+fn message_fault(message: &Value) -> Option<String> {
+    let text = |name: &str| message[name].is_string();
+    let optional = |name: &str| {
+        message
+            .get(name)
+            .is_some_and(|v| v.is_string() || v.is_null())
+    };
+    for name in [
+        "id",
+        "message_id",
+        "conversation_id",
+        "sender",
+        "recipient",
+        "body",
+        "state",
+    ] {
+        if !text(name) {
+            return Some(format!("{name} is not text"));
+        }
+    }
+    for name in ["correlation_id", "in_reply_to", "reply_id"] {
+        if !optional(name) {
+            return Some(format!("{name} is not text or null"));
+        }
+    }
+    if !message["created_at_ms"].is_i64() {
+        return Some("created_at_ms is not a number".into());
+    }
+    let states = [
+        "pending",
+        "claimed",
+        "acknowledged",
+        "replied",
+        "reply_received",
+        "reconciliation_required",
+    ];
+    if !states.contains(&message["state"].as_str().unwrap_or_default()) {
+        return Some(format!("state is {}", message["state"]));
+    }
+    (message["id"] != message["message_id"]).then(|| "two IDs".into())
+}
+
+/// The value without its message, and the message.
+fn split(mut value: Value) -> (Value, Value) {
+    let message = value["message"].take();
+    (value, message)
+}
+
+/// The result shapes of the contract, as one sequence of calls on every route.
+#[test]
+fn every_route_gives_the_same_result_shapes() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                question_and_answer(p, "one")
+                    .into_iter()
+                    .chain([good(p), open_question(p)])
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        let id = |name: &str| format!("{name}-{}", profile.id);
+        let mut call = |step: &str, tool: &str, arguments: Value| {
+            let value = hub.call(profile, tool, &arguments).value;
+            value.unwrap_or_else(|error| {
+                failures
+                    .0
+                    .push(format!("{} / {step}: {error}", profile.id));
+                json!({})
+            })
+        };
+        let (good, answer) = (id("good"), id("one-answer"));
+        let question = id("one-question");
+        let empty = json!({"state":"timeout","message":null});
+        let request =
+            json!({"recipient":"peer","body":"hello","idempotency_key":"shape","correlation_id":"topic"});
+        // Dot has no `correlation_id` in its send.
+        let request = if profile.adapter == Adapter::Dot {
+            json!({"recipient":"peer","body":"hello","idempotency_key":"shape"})
+        } else {
+            request
+        };
+        let (found, waited) = split(call("wait", "wait", json!({"timeout_ms":0})));
+        let null = json!({"timeout_ms":0,"in_reply_to":null});
+        let with_null = call("wait with null", "wait", null);
+        let read = call("read", "read", json!({"message_id":good}));
+        let filtered = json!({"timeout_ms":0,"in_reply_to":question});
+        let (_, answered) = split(call("wait for an answer", "wait", filtered.clone()));
+        let read_answer = call("read an answer", "read", json!({"message_id":answer}));
+        let reply = json!({"message_id":good,"body":"done"});
+        let replied = call("reply", "reply", reply.clone());
+        let again = call("reply again", "reply", reply);
+        let after = call("read after", "read", json!({"message_id":good}));
+        let confirm = json!({"message_id":answer});
+        let confirmed = call("confirm", "confirm_terminal", confirm.clone());
+        let confirmed_again = call("confirm again", "confirm_terminal", confirm);
+        let nothing = call("wait for nothing", "wait", filtered);
+        let nothing_open = call("no open mail", "wait", json!({"timeout_ms":0}));
+        let (sent, first) = split(call("send", "send", request.clone()));
+        let (sent_again, second) = split(call("send again", "send", request));
+
+        let mut same = |step: &str, got: &Value, wanted: Value| {
+            if *got != wanted {
+                failures.0.push(format!(
+                    "{} / {step}: wanted {wanted}, got {got}",
+                    profile.id
+                ));
+            }
+        };
+        same("wait", &found, json!({"state":"message","message":null}));
+        same("wait with null", &with_null["message"], waited.clone());
+        same("read and wait agree", &read, waited.clone());
+        same("answer", &read_answer, answered.clone());
+        same("empty", &nothing, empty.clone());
+        same("drained", &nothing_open, empty);
+        let reply_id = replied["reply_id"].clone();
+        for (step, value, duplicate) in [("reply", &replied, false), ("again", &again, true)] {
+            let wanted = json!({"state":"replied","reply_id":reply_id,"duplicate":duplicate});
+            same(step, value, wanted);
+        }
+        same("the reply ID", &after["reply_id"], reply_id);
+        for (value, duplicate) in [(&confirmed, false), (&confirmed_again, true)] {
+            let wanted = json!({"state":"acknowledged","message_id":answer,"duplicate":duplicate});
+            same("confirm", value, wanted);
+        }
+        for (value, duplicate) in [(&sent, false), (&sent_again, true)] {
+            let wanted = json!({"state":"queued","message_id":first["id"],
+                "conversation_id":first["id"],"duplicate":duplicate,"message":null});
+            same("send", value, wanted);
+        }
+        same("send again", &second, first.clone());
+        for (step, message, state, sender, recipient, body, original) in [
+            ("wait", &waited, "pending", "peer", profile.id, "synthetic", None),
+            ("after", &after, "replied", "peer", profile.id, "synthetic", None),
+            ("send", &first, "pending", profile.id, "peer", "hello", None),
+            (
+                "answer",
+                &answered,
+                "reply_received",
+                "peer",
+                profile.id,
+                "synthetic",
+                Some(&question),
+            ),
+        ] {
+            same(step, &json!(message_fault(message)), Value::Null);
+            same(
+                step,
+                &json!([
+                    message["state"],
+                    message["sender"],
+                    message["recipient"],
+                    message["body"],
+                    message["in_reply_to"]
+                ]),
+                json!([state, sender, recipient, body, original]),
+            );
+            // The clients of 0.3.19 read these values of the shared routes.
+            if profile.adapter == Adapter::SharedMailbox {
+                let nested = &message["envelope"];
+                for field in ["sender", "recipient", "body", "correlation_id", "in_reply_to"] {
+                    same(step, &nested[field], message[field].clone());
+                }
+                same(step, &json!(nested.is_object()), json!(true));
+            }
+        }
+    })
+    .finish();
+}
+
 /// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form.
 fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
     error.contains(&if profile.adapter == Adapter::Dot {

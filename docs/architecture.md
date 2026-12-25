@@ -289,7 +289,7 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 | Part | Content |
 | --- | --- |
 | Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `waits()` gives the one count of blocking waits that all the routes of the hub share. |
-| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse and Grok Bot. The `dot` flag keeps those of Dot. |
+| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the message of `p-999k_read` and `p-999k_wait`, and `sent_envelope` keeps it in the message of `p-999k_send`. The `registered` flag keeps the error names of Muse and Grok Bot. The `dot` flag keeps those of Dot. |
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 
@@ -317,10 +317,22 @@ A call without a valid credential, a cancelled call and a `wait_busy` do not cou
 
 The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999k_wait`, `p-999k_inbox`, `p-999k_reply`, `p-999k_recipients`, and `p-999k_confirm_terminal` (`src/mcp/mailbox_tools.rs`). `p-999k_send` also accepts `continue_from_message_id`. The policy decides which calls succeed.
 
+The results have one shape on every route:
+
+| Tool | Result |
+| --- | --- |
+| `p-999k_wait` | `state` is `message` or `timeout`. `message` is the message or null. |
+| `p-999k_read` | The message. |
+| `p-999k_reply` | `state` is `replied`. `reply_id` is the ID of the answer. `duplicate` is true for a repeat of the same call. |
+| `p-999k_send` to one recipient | `state` is `queued`. The other fields are `message_id`, `conversation_id`, `duplicate` and `message`. |
+
+A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recipient`, `body`, `correlation_id`, `in_reply_to`, `state`, `reply_id` and `created_at_ms`. An absent value is null. The shared routes also give the older nested `envelope`. New clients do not need it.
+
 `p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender.
 
 - With `in_reply_to`, it returns only the answer to that question. The question
-  has the same limits as for `p-999k_read`.
+  has the same limits as for `p-999k_read`. `in_reply_to: null` is the same as
+  no `in_reply_to`.
 - The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse and Grok Bot, `p-999k_confirm_terminal` calls the error `not_found`.
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.

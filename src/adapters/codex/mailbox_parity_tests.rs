@@ -204,15 +204,15 @@ fn shared_insert_keeps_adapter_wire_shapes_bindings_and_database_identity() {
         let id = f.request(mailbox);
         let first = f.reply(mailbox, &id, "answer 🕊").unwrap();
         let reply_id = first["reply_id"].as_str().unwrap();
+        assert_eq!(
+            first,
+            json!({"state":"replied","reply_id":reply_id,"duplicate":false})
+        );
+        assert_eq!(
+            f.reply(mailbox, &id, "answer 🕊").unwrap(),
+            json!({"state":"replied","reply_id":reply_id,"duplicate":true})
+        );
         if mailbox == "dot" {
-            assert_eq!(
-                first,
-                json!({"state":"replied","reply_id":reply_id,"duplicate":false})
-            );
-            assert_eq!(
-                f.reply(mailbox, &id, "answer 🕊").unwrap(),
-                json!({"state":"replied","reply_id":reply_id,"duplicate":true})
-            );
             let binding: String = f
                 .connection()
                 .query_row(
@@ -223,8 +223,6 @@ fn shared_insert_keeps_adapter_wire_shapes_bindings_and_database_identity() {
                 .unwrap();
             assert_eq!(binding, reply_id);
         } else {
-            assert_eq!(first, json!({"state":"replied","reply_id":reply_id}));
-            assert_eq!(f.reply(mailbox, &id, "answer 🕊").unwrap(), first);
             assert_eq!(
                 f.connection()
                     .query_row::<i64, _, _>(
@@ -505,13 +503,8 @@ fn all_profiles_keep_completion_replay_and_table_ownership() {
         let replay = f.reply(mailbox, &id, "answer 🕊").unwrap();
         assert_eq!(first["reply_id"], replay["reply_id"]);
         assert_eq!(first["state"], "replied");
-        if reply_table(mailbox).is_some() {
-            assert_eq!(first["duplicate"], false);
-            assert_eq!(replay["duplicate"], true);
-        } else {
-            assert!(first.get("duplicate").is_none());
-            assert_eq!(first, replay);
-        }
+        assert_eq!(first["duplicate"], false);
+        assert_eq!(replay["duplicate"], true);
         for table in [
             "muse_mailbox_replies",
             "grok_mailbox_replies",

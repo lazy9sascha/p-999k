@@ -60,6 +60,8 @@ pub struct ObservedMessage {
     pub in_reply_to: Option<String>,
     pub state: &'static str,
     pub reply_id: Option<String>,
+    /// None for a damaged value. These mailboxes do not use it.
+    pub created_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<Context>,
 }
@@ -426,6 +428,11 @@ impl Mailbox {
             "pending"
         };
         let correlation_id = r.correlation().to_owned();
+        let created_at_ms = unused(c.query_row(
+            "SELECT created_at_ms FROM messages WHERE id=?1",
+            [&r.id],
+            |row| row.get(0),
+        ))?;
         Ok(Some(ObservedMessage {
             message_id: r.id.clone(),
             id: r.id,
@@ -437,6 +444,7 @@ impl Mailbox {
             in_reply_to: r.parent,
             state,
             reply_id,
+            created_at_ms,
             conversation,
         }))
     }

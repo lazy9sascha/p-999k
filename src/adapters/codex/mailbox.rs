@@ -169,6 +169,7 @@ impl Profile {
             conversation: false,
             compatibility: engine::Compatibility {
                 envelope: true,
+                sent_envelope: true,
                 registered: false,
                 dot: false,
             },
@@ -825,7 +826,7 @@ mod tests {
         let wait = json!({"timeout_ms":0,"in_reply_to":open});
         assert_eq!(
             p.call(&headers(), "p-999k_wait", wait),
-            Ok(json!({"message":null}))
+            Ok(json!({"state":"timeout","message":null}))
         );
     }
     #[test]
@@ -1017,7 +1018,7 @@ mod tests {
         unreadable.body = "x".repeat(16385);
         q.send(unreadable).unwrap();
         let wait = |timeout_ms| p.call(&headers(), "p-999k_wait", json!({"timeout_ms":timeout_ms}));
-        assert_eq!(wait(0).unwrap(), json!({"message":null}));
+        assert_eq!(wait(0).unwrap(), json!({"state":"timeout","message":null}));
 
         for _ in 0..120 {
             q.send(envelope("unregistered", "codex-cloud")).unwrap();
@@ -1050,10 +1051,10 @@ mod tests {
         let final_reply = p
             .call(&headers(), "p-999k_reply", reply_args.clone())
             .unwrap();
-        assert_eq!(
-            final_reply,
-            p.call(&headers(), "p-999k_reply", reply_args).unwrap()
-        );
+        let again = p.call(&headers(), "p-999k_reply", reply_args).unwrap();
+        assert_eq!(final_reply["duplicate"], false);
+        assert_eq!(again["duplicate"], true);
+        assert_eq!(final_reply["reply_id"], again["reply_id"]);
         assert_eq!(count(&p), (2, 1, 1));
         assert!(
             p.call(

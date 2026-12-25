@@ -17,6 +17,7 @@ pub fn profile() -> Profile {
         conversation: true,
         compatibility: Compatibility {
             envelope: false,
+            sent_envelope: false,
             registered: false,
             dot: true,
         },

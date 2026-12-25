@@ -7,7 +7,7 @@
 use crate::{
     Envelope, Error, Message, Queue,
     conversation::{self, Context, ThreadScope},
-    deferred_mailbox::{self, Mailbox, MailboxError, ObservedMessage},
+    deferred_mailbox::{self, Mailbox, MailboxError},
     inbox_page,
     mailbox_catalog::accepts_requests,
     mailbox_tools::{READ_THREAD, correlation_is_readable},
@@ -104,17 +104,17 @@ pub struct Profile {
 
 /// Old behavior that saved clients use. Each flag leaves when those clients are gone.
 pub struct Compatibility {
-    /// `read` and `wait` give the stored message with its nested `envelope`. Without this flag
-    /// they give the flat message of the contract.
+    /// The message of a `read` and a `wait` also has its nested `envelope`.
     pub envelope: bool,
+    /// The message of a `send` also has its nested `envelope`.
+    pub sent_envelope: bool,
     /// The registered mailboxes, Muse and GrokBot. They keep the names of their argument
-    /// errors, one name for each refused peer, `not_found`, and the `state` of a wait. A queue
-    /// file that others can read stops only `read_thread`.
+    /// errors, one name for each refused peer, and `not_found`. A queue file that others can
+    /// read stops only `read_thread`.
     pub registered: bool,
-    /// Dot. A send gives `state` and the IDs of the message, not the message. A wait has a
-    /// `state`, and an absent `in_reply_to` is not in the result. An error keeps the detailed
-    /// reason of the queue, and `storage_busy` except in `inbox` and `wait`. An exact read
-    /// waits only 50 milliseconds for a lock. A queue file that others can read stops nothing.
+    /// Dot. An error keeps the detailed reason of the queue, and `storage_busy` except in
+    /// `inbox` and `wait`. An exact read waits only 50 milliseconds for a lock. A queue file
+    /// that others can read stops nothing.
     pub dot: bool,
 }
 
@@ -213,17 +213,6 @@ impl<A: Adapter> Call<'_, A> {
         } else {
             deferred_mailbox::LOCK_LIMIT
         }
-    }
-
-    fn observed(&self, message: ObservedMessage) -> Result<Value, Fault> {
-        let mut value = json(message)?;
-        if self.dot()
-            && value["in_reply_to"].is_null()
-            && let Some(fields) = value.as_object_mut()
-        {
-            fields.remove("in_reply_to");
-        }
-        Ok(value)
     }
 
     fn registered(&self) -> bool {
@@ -401,7 +390,7 @@ impl<A: Adapter> Call<'_, A> {
                     return mailbox
                         .check(self.db, senders, select, cursor, self.deadline)
                         .map_err(deferred_fault)?
-                        .map(|message| self.observed(message))
+                        .map(json)
                         .transpose();
                 }
                 let mut queue =
@@ -409,19 +398,24 @@ impl<A: Adapter> Call<'_, A> {
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
                     .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?
-                    .map(|message| self.message(&queue, message))
+                    .map(|message| {
+                        // The check returns only open mail.
+                        let state = if message.envelope.in_reply_to.is_some() {
+                            "reply_received"
+                        } else {
+                            "pending"
+                        };
+                        shown(message, &json!({"state":state}), self.envelope())
+                    })
                     .transpose()
             },
         )?;
-        if self.registered() || self.dot() {
-            let state = if message.is_some() {
-                "message"
-            } else {
-                "timeout"
-            };
-            return Ok(json!({"state":state,"message":message}));
-        }
-        Ok(json!({"message":message}))
+        let state = if message.is_some() {
+            "message"
+        } else {
+            "timeout"
+        };
+        Ok(json!({"state":state,"message":message}))
     }
 
     fn read(&self, read: Read) -> Result<Value, Fault> {
@@ -443,7 +437,7 @@ impl<A: Adapter> Call<'_, A> {
                     NOT_AVAILABLE
                 });
             }
-            return self.observed(message);
+            return json(message);
         }
         let id = read.valid()?;
         let peers = self.enter(&[Operation::Read])?.read_peers;
@@ -459,7 +453,8 @@ impl<A: Adapter> Call<'_, A> {
         if queue.is_dead_lettered(id, self.mailbox).map_err(mapped)? {
             return Err(NOT_AVAILABLE);
         }
-        self.message(&queue, message)
+        let state = delivery(&queue, id, self.mailbox)?;
+        shown(message, &state, self.envelope())
     }
 
     fn confirm_terminal(&self, read: Read) -> Result<Value, Fault> {
@@ -561,7 +556,7 @@ impl<A: Adapter> Call<'_, A> {
         }
         let refused = Refusal::default();
         let stored = queue
-            .reply_unclaimed_checked(
+            .reply_unclaimed(
                 self.mailbox,
                 &id,
                 Envelope {
@@ -575,7 +570,7 @@ impl<A: Adapter> Call<'_, A> {
                 || refused.keep(permitted()),
             )
             .map_err(|error| refused.or(mapped(error)))?;
-        Ok(json!({"state":"replied","reply_id":stored.id}))
+        Ok(json!({"state":"replied","reply_id":stored.message.id,"duplicate":stored.duplicate}))
     }
 
     /// The new request, the message that it continues, and its conversation context.
@@ -684,15 +679,25 @@ impl<A: Adapter> Call<'_, A> {
             (None, None) => queue.send_checked(envelope, authorize),
         }
         .map_err(|error| refused.or(self.mapped(error)))?;
-        if self.dot() {
-            return Ok(json!({
-                "state":"queued",
-                "message_id":sent.message.id,
-                "conversation_id":sent.message.conversation_id,
-                "duplicate":sent.duplicate
-            }));
-        }
-        json(sent)
+        let (id, thread) = (
+            sent.message.id.clone(),
+            sent.message.conversation_id.clone(),
+        );
+        // A repeat finds a message that its recipient can have answered.
+        let state = if sent.duplicate {
+            delivery(&queue, &id, &recipient)?
+        } else {
+            json!({"state":"pending"})
+        };
+        let nested = self.profile.compatibility.sent_envelope;
+        Ok(
+            json!({"state":"queued","message_id":id,"conversation_id":thread,
+            "duplicate":sent.duplicate,"message":shown(sent.message, &state, nested)?}),
+        )
+    }
+
+    fn envelope(&self) -> bool {
+        self.profile.compatibility.envelope
     }
 
     /// The sender is one of `peers`, and an answer belongs to a request of this mailbox.
@@ -722,20 +727,32 @@ impl<A: Adapter> Call<'_, A> {
         }
         Ok(())
     }
+}
 
-    fn message(&self, queue: &Queue, message: Message) -> Result<Value, Fault> {
-        if self.profile.compatibility.envelope {
-            let mut value = json(&message)?;
-            value["message_id"] = json!(message.id);
-            return Ok(value);
-        }
-        let mut value = queue
-            .ordinary_metadata(&message.id, self.mailbox)
-            .map_err(mapped)?;
-        value["body"] = json!(message.envelope.body);
-        value["created_at_ms"] = json!(message.created_at_ms);
-        Ok(value)
+/// The `state` and the `reply_id` of a message that the queue returned. A message that is dead or
+/// damaged since then keeps its place in the result.
+fn delivery(queue: &Queue, id: &str, recipient: &str) -> Result<Value, Fault> {
+    match queue.ordinary_metadata(id, recipient) {
+        Ok(found) if found["state"] != "dead_lettered" => Ok(found),
+        Err(Error::Database(error)) if !is_row_fault(&error) => Err(mapped(Error::Database(error))),
+        _ => Ok(json!({"state":"reconciliation_required"})),
     }
+}
+
+/// The message of the contract. All its fields are present, and an absent value is null.
+fn shown(message: Message, delivery: &Value, nested: bool) -> Result<Value, Fault> {
+    let e = &message.envelope;
+    let mut value = json!({
+        "id":message.id,"message_id":message.id,"conversation_id":message.conversation_id,
+        "sender":e.sender,"recipient":e.recipient,"body":e.body,
+        "correlation_id":e.correlation_id,"in_reply_to":e.in_reply_to,
+        "state":delivery["state"],"reply_id":delivery["reply_id"],
+        "created_at_ms":message.created_at_ms,
+    });
+    if nested {
+        value["envelope"] = json(message.envelope)?;
+    }
+    Ok(value)
 }
 
 /// The reason of the adapter for a refusal inside a queue transaction. The queue itself has

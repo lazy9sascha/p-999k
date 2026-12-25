@@ -24,7 +24,7 @@ Every peer uses the same `timeout_ms`. A current hub checks the full inbox at an
 
 A wait without `in_reply_to` can return an answer only from an older hub. Step 5 gets the answers from every hub. If you lose the list, call `p-999k_inbox`: a message that has a value in `in_reply_to` and the state `pending` is an answer that you did not confirm.
 
-For Codex, `in_reply_to` is in `message.envelope`. A wait without `in_reply_to` returns requests only. To get an answer, pass the ID of your question as `in_reply_to`.
+For Codex, a hub through 0.3.19 gives `in_reply_to` only in `message.envelope`. A wait without `in_reply_to` returns requests only. To get an answer, pass the ID of your question as `in_reply_to`.
 
 ## Tool arguments (Cloud)
 

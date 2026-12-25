@@ -95,6 +95,7 @@ fn profile() -> Profile {
         conversation: false,
         compatibility: Compatibility {
             envelope: true,
+            sent_envelope: true,
             registered: false,
             dot: false,
         },
@@ -199,7 +200,7 @@ fn a_profile_permits_only_its_tools() {
     for tool in TOOLS.into_iter().chain(["p-999k_other"]) {
         let result = run(&Fake::new(), &narrow, &db, tool, json!({}));
         if tool == "p-999k_wait" {
-            assert_eq!(result, Ok(json!({"message":null})));
+            assert_eq!(result, Ok(json!({"state":"timeout","message":null})));
         } else {
             assert_eq!(result, Err((404, "tool_not_found")), "{tool}");
         }
@@ -511,6 +512,7 @@ fn the_envelope_flag_selects_the_shape_of_a_message() {
         let profile = Profile {
             compatibility: Compatibility {
                 envelope,
+                sent_envelope: envelope,
                 registered: false,
                 dot: false,
             },

@@ -215,8 +215,8 @@ grants no new permissions.
    If the tool returns an error, keep the receipt and report the error.
    Do not send another copy.
 
-The answer's `body`, `sender` and `in_reply_to` are under `message` for
-`muse` and `grok-bot`. They are under `message.envelope` for `codex-cloud`,
+The answer's `body`, `sender` and `in_reply_to` are under `message`. Hubs
+through 0.3.19 give them only under `message.envelope` for `codex-cloud`,
 `cue` and `instinct`.
 
 For `muse` and `grok-bot`, update and restart both the hub and the client.

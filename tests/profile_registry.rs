@@ -1756,7 +1756,6 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
             json!("a".repeat(129)),
             json!("has space"),
             json!(5),
-            Value::Null,
         ] {
             let (failed, reply) = call(
                 sender.route,

@@ -324,7 +324,7 @@ fn multiple_runtime_names_share_rmcp_and_keep_credentials_and_peers_separate() {
         let result: Value =
             serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
                 .unwrap();
-        assert_eq!(result, json!({"message":null}));
+        assert_eq!(result, json!({"state":"timeout","message":null}));
     }
     let (_, forbidden) = request(
         port,

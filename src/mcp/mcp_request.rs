@@ -197,6 +197,7 @@ pub(crate) fn registered_wait(
     let timeout = wait_milliseconds(&args["timeout_ms"]).ok_or((400, "invalid_timeout"))?;
     let original = args
         .get("in_reply_to")
+        .filter(|value| !value.is_null())
         .map(|value| {
             value
                 .as_str()

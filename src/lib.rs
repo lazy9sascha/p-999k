@@ -878,6 +878,7 @@ impl Queue {
             reply_envelope,
             |_| authorize(),
         )
+        .map(|stored| stored.message)
     }
     // #FEEDBACK: Muse completes through muse_mailbox::reply. Remove this unused local receiver wrapper. Keep the existing lease-first queue path.
     pub(crate) fn reply_and_ack_scoped(
@@ -895,6 +896,7 @@ impl Queue {
             reply_envelope,
             authorize,
         )
+        .map(|stored| stored.message)
     }
     // #FEEDBACK: Only excluded profiles called this API. Remove this wrapper and its no-receipt branch. Muse uses muse_mailbox::reply, not this transaction.
     /// Deferred final completion. The claim and ordinary atomic completion share
@@ -905,8 +907,19 @@ impl Queue {
         recipient: &str,
         original_id: &str,
         reply_envelope: Envelope,
-        mut authorize: impl FnMut() -> Result<()>,
+        authorize: impl FnMut() -> Result<()>,
     ) -> Result<Message> {
+        self.reply_unclaimed(recipient, original_id, reply_envelope, authorize)
+            .map(|stored| stored.message)
+    }
+    /// [`Self::reply_unclaimed_checked`], and whether the queue already had this reply.
+    pub(crate) fn reply_unclaimed(
+        &mut self,
+        recipient: &str,
+        original_id: &str,
+        reply_envelope: Envelope,
+        mut authorize: impl FnMut() -> Result<()>,
+    ) -> Result<SendResult> {
         self.reply_and_ack_mode(recipient, original_id, None, reply_envelope, |_| {
             authorize()
         })
@@ -918,7 +931,7 @@ impl Queue {
         receipt: Option<&str>,
         reply_envelope: Envelope,
         mut authorize: impl FnMut(&Connection) -> Result<()>,
-    ) -> Result<Message> {
+    ) -> Result<SendResult> {
         nonempty(recipient)?;
         nonempty(original_id)?;
         if let Some(receipt) = receipt {
@@ -1160,7 +1173,10 @@ impl Queue {
                     &mut authorize,
                     Error::from,
                 )?;
-                return Ok(msg);
+                return Ok(SendResult {
+                    message: msg,
+                    duplicate: true,
+                });
             }
             return Err(Error::Invalid("original already acknowledged"));
         }
@@ -1207,7 +1223,10 @@ impl Queue {
             &mut authorize,
             Error::from,
         )?;
-        Ok(reply_msg)
+        Ok(SendResult {
+            message: reply_msg,
+            duplicate: false,
+        })
     }
 
     /// Atomically stores a result and ends the lease. Same receipt/result is retryable.
