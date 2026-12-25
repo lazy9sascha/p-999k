@@ -95,7 +95,7 @@ pub(crate) fn deferred_reader(mailbox: &str) -> bool {
 }
 
 /// The largest new request to `recipient`. It is not a limit of a reader.
-pub(crate) fn request_write_limit(recipient: &str) -> usize {
+pub fn request_write_limit(recipient: &str) -> usize {
     if deferred_reader(recipient) {
         deferred_mailbox::MAX_REQUEST_BYTES
     } else {

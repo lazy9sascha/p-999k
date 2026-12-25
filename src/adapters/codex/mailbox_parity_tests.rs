@@ -24,6 +24,40 @@ fn put(path: &Path, value: Value) {
 fn context() -> Context<'static> {
     Context::new(Instant::now() + Duration::from_secs(10), &|| false)
 }
+/// A mailbox with its own reply table and one permitted peer.
+struct Deferred<'a>(&'a str);
+impl engine::Adapter for Deferred<'_> {
+    fn authorize(&self, _: &[Operation]) -> Result<Authority, Fault> {
+        Ok(Authority {
+            mailbox: self.0.into(),
+            read_peers: vec!["dot".into()],
+            send_peers: vec!["dot".into()],
+            revoked_peers: Vec::new(),
+        })
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+fn deferred_reply(
+    mailbox: &str,
+    profile: engine::Profile,
+    db: &Path,
+    id: &str,
+    body: &str,
+) -> Result<Value, (i32, &'static str)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let arguments = json!({"message_id":id,"body":body});
+    engine::call(
+        &Deferred(mailbox),
+        &profile,
+        db,
+        deadline,
+        "p-999k_reply",
+        arguments,
+    )
+    .map_err(|(_, reason)| (0, reason))
+}
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -94,13 +128,7 @@ impl Fixture {
     }
     fn reply(&self, mailbox: &str, id: &str, body: &str) -> Result<Value, (i32, &'static str)> {
         if mailbox == "muse" {
-            muse::reply(&self.codex.db, id, body, || {
-                Ok(muse::MuseScope {
-                    allowed_senders: vec!["dot".into()],
-                })
-            })
-            .map(|value| serde_json::to_value(value).unwrap())
-            .map_err(|e| (0, e.reason))
+            deferred_reply(mailbox, muse::profile(), &self.codex.db, id, body)
         } else if mailbox == "grok-bot" {
             grok::reply(&self.codex.db, id, body, || {
                 Ok(grok::GrokScope {

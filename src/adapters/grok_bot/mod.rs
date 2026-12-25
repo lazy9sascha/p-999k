@@ -8,7 +8,7 @@ use p_999k::{
     mailbox_tools::registered_mailbox_tools,
     mcp_request::{
         accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
-        registered_wait,
+        registered_send, registered_wait,
     },
 };
 use rmcp::{
@@ -390,7 +390,7 @@ fn call_grok_tool(
             .map_err(grok_fault)?;
             serde_json::to_value(result).map_err(|_| (500, "serialization_failed"))?
         }
-        "p-999k_send" => super::send_registered(
+        "p-999k_send" => send_registered(
             &state.db,
             "grok-bot",
             arguments,
@@ -435,6 +435,46 @@ pub fn prepare_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Resul
     p_999k::grok_mailbox::prepare(db)
         .map_err(|_| io::Error::other("Cloud Grok Bot preparation failed"))
 }
+fn send_registered(
+    db: &std::path::Path,
+    mailbox: &str,
+    arguments: &Value,
+    read_peers: impl FnOnce() -> Result<Vec<String>, Fault>,
+    mut send_checkpoint: impl FnMut(&str, Option<&[String]>) -> Result<(), Fault>,
+) -> Result<Value, Fault> {
+    let (envelope, parent) = registered_send(
+        mailbox,
+        arguments,
+        p_999k::grok_mailbox::request_write_limit,
+    )?;
+    let recipient = envelope.recipient.clone();
+    if !p_999k::mailbox_catalog::accepts_requests(&recipient) {
+        return Err((403, "forbidden"));
+    }
+    let peers = parent.map(|_| read_peers()).transpose()?;
+    let mut fault = None;
+    // The queue calls this before locking, after locking and before committing.
+    // Never carry a policy or registry snapshot across those boundaries.
+    let authorize = || {
+        send_checkpoint(&recipient, peers.as_deref()).map_err(|error| {
+            fault = Some(error);
+            Error::Invalid("forbidden")
+        })
+    };
+    let mut queue = Queue::open_existing(db).map_err(mapped)?;
+    let result = match (parent, peers.as_deref()) {
+        (Some(parent), Some(peers)) => queue.continue_checked(
+            envelope,
+            parent,
+            p_999k::conversation::ThreadScope { mailbox, peers },
+            authorize,
+        ),
+        _ => queue.send_checked(envelope, authorize),
+    };
+    let result = result.map_err(|error| fault.unwrap_or_else(|| mapped(error)))?;
+    serde_json::to_value(result).map_err(|_| (500, "internal_error"))
+}
+
 #[cfg(all(test, unix))]
 mod grok_authority_tests {
     use super::*;

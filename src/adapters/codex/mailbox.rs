@@ -162,8 +162,12 @@ impl Profile {
                 .filter(|name| self.tool_enabled(name))
                 .collect(),
             reply_table: None,
-            request_write_bytes: MAX_REQUEST_WRITE_BYTES,
-            compatibility: engine::Compatibility { envelope: true },
+            request_write_limit: |_| MAX_REQUEST_WRITE_BYTES,
+            plain_wait_returns_answers: false,
+            compatibility: engine::Compatibility {
+                envelope: true,
+                registered: false,
+            },
         }
     }
     #[cfg(test)]

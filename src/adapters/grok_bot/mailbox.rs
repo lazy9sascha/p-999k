@@ -1,7 +1,10 @@
 //! Per-agent compatibility surface for the shared deferred mailbox engine.
 use crate::deferred_mailbox::{self as engine, Mailbox};
+pub use crate::mailbox_tools::request_write_limit;
+use crate::{mailbox_engine::ReplyTable, open_mail::Select};
 use serde::Serialize;
 use std::{path::Path, time::Instant};
+const MAILBOX: Mailbox = Mailbox(ReplyTable::Grok);
 pub const MAX_TEXT: usize = 16384;
 /// Host checks authenticated principal, mailbox and operation before constructing this.
 /// Deliberately not deserializable from client JSON.
@@ -75,13 +78,13 @@ impl From<engine::Completion> for Completion {
     }
 }
 pub fn prepare(p: impl AsRef<Path>) -> Result<()> {
-    Mailbox::Grok.prepare(p).map_err(Into::into)
+    MAILBOX.prepare(p).map_err(Into::into)
 }
 pub fn is_prepared(p: impl AsRef<Path>) -> Result<bool> {
-    Mailbox::Grok.is_prepared(p).map_err(Into::into)
+    MAILBOX.is_prepared(p).map_err(Into::into)
 }
 pub fn read(p: impl AsRef<Path>, id: &str, s: &GrokScope) -> Result<ObservedMessage> {
-    Mailbox::Grok
+    MAILBOX
         .read(p, id, &s.allowed_senders)
         .map(Into::into)
         .map_err(Into::into)
@@ -91,7 +94,7 @@ pub fn wake_candidate(
     id: &str,
     scope: &GrokScope,
 ) -> Result<Option<(String, String)>> {
-    Mailbox::Grok
+    MAILBOX
         .wake_candidate(path, id, &scope.allowed_senders)
         .map_err(Into::into)
 }
@@ -102,8 +105,16 @@ pub fn check(
     original: Option<&str>,
     deadline: Instant,
 ) -> Result<Option<ObservedMessage>> {
-    Mailbox::Grok
-        .check(p, &s.allowed_senders, original, deadline)
+    MAILBOX
+        .check(
+            p,
+            &s.allowed_senders,
+            match original {
+                Some(original) => Select::AnswerTo { original, after: 0 },
+                None => Select::RequestsThenAnswers { after: 0 },
+            },
+            deadline,
+        )
         .map(|message| message.map(Into::into))
         .map_err(Into::into)
 }
@@ -113,7 +124,7 @@ pub fn reply(
     text: &str,
     mut authorize: impl FnMut() -> Result<GrokScope>,
 ) -> Result<Completion> {
-    Mailbox::Grok
+    MAILBOX
         .reply(p, id, text, || {
             authorize()
                 .map(|scope| scope.allowed_senders)

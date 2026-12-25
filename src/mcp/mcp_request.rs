@@ -209,6 +209,7 @@ pub fn registered_wait(arguments: &Value) -> std::result::Result<(u64, Option<&s
 pub fn registered_send<'a>(
     sender: &str,
     arguments: &'a Value,
+    write_limit: fn(&str) -> usize,
 ) -> std::result::Result<(crate::Envelope, Option<&'a str>), HttpFault> {
     let args = registered_mailbox_fields(
         arguments,
@@ -226,8 +227,7 @@ pub fn registered_send<'a>(
     let key = required("idempotency_key")?;
     let correlation = optional("correlation_id")?;
     let parent = optional(crate::mailbox_tools::CONTINUE_FROM)?;
-    crate::deferred_mailbox::body(body, crate::mailbox_tools::request_write_limit(recipient))
-        .map_err(|e| (400, e.reason))?;
+    crate::deferred_mailbox::body(body, write_limit(recipient)).map_err(|e| (400, e.reason))?;
     if crate::py_strip_empty(key) || key.len() > 128 || key.bytes().any(|b| b < b' ') {
         return Err((400, "invalid_idempotency_key"));
     }

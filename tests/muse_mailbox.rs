@@ -1,8 +1,9 @@
-use p_999k::{
-    Envelope, Queue,
-    muse_mailbox::{self as m, MailboxError, MuseScope},
-};
+//! The rules of the Muse mailbox, through the mailbox engine.
+mod engine_route;
+use engine_route::Result;
+use p_999k::{Envelope, Queue, muse_mailbox as m};
 use rusqlite::{Connection, params};
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -12,13 +13,23 @@ struct Fixture {
     path: PathBuf,
     db: Connection,
 }
-fn scope() -> MuseScope {
-    MuseScope {
-        allowed_senders: vec!["alice".into()],
-    }
+fn scope() -> Vec<String> {
+    vec!["alice".into()]
 }
-fn check(path: &Path, scope: &MuseScope) -> m::Result<Option<m::ObservedMessage>> {
-    m::check(path, scope, None, Instant::now() + Duration::from_secs(5))
+fn check(path: &Path, peers: &[String]) -> Result<Option<Value>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    engine_route::check("muse", path, peers, None, deadline)
+}
+fn read(path: &Path, id: &str, peers: &[String]) -> Result<Value> {
+    engine_route::read("muse", path, id, peers)
+}
+fn reply(
+    path: &Path,
+    id: &str,
+    text: &str,
+    authorize: impl FnMut() -> Result<Vec<String>>,
+) -> Result<Value> {
+    engine_route::reply("muse", path, id, text, authorize)
 }
 impl Fixture {
     fn new() -> Self {
@@ -60,8 +71,8 @@ impl Fixture {
     fn request(&self) -> String {
         self.send("alice", "muse", None, None, false)
     }
-    fn reply(&self, id: &str, text: &str) -> m::Result<m::Completion> {
-        m::reply(&self.path, id, text, || Ok(scope()))
+    fn reply(&self, id: &str, text: &str) -> Result<Value> {
+        reply(&self.path, id, text, || Ok(scope()))
     }
     fn count(&self) -> i64 {
         self.db
@@ -86,16 +97,16 @@ fn observation_never_advances_or_claims() {
     let first = f.request();
     let second = f.request();
     for _ in 0..2 {
-        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, first);
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], first);
     }
     assert_eq!(
-        m::read(&f.path, &second, &scope()).unwrap().state,
+        read(&f.path, &second, &scope()).unwrap()["state"],
         "pending"
     );
     f.untouched(&first);
     f.untouched(&second);
     f.reply(&first, "answer").unwrap();
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, second);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], second);
 }
 #[test]
 fn atomic_reply_exact_replay_and_conflict() {
@@ -103,15 +114,12 @@ fn atomic_reply_exact_replay_and_conflict() {
     let id = f.request();
     let a = f.reply(&id, "answer").unwrap();
     let b = f.reply(&id, "answer").unwrap();
-    assert!(!a.duplicate);
-    assert!(b.duplicate);
-    assert_eq!(a.reply_id, b.reply_id);
-    assert_eq!(
-        f.reply(&id, "different").unwrap_err().reason,
-        "reply_conflict"
-    );
+    assert_eq!(a["duplicate"], false);
+    assert_eq!(b["duplicate"], true);
+    assert_eq!(a["reply_id"], b["reply_id"]);
+    assert_eq!(f.reply(&id, "different").unwrap_err(), "reply_conflict");
     assert_eq!(f.count(), 2);
-    let row: (String,String,String,String,String) = f.db.query_row("SELECT sender,recipient,correlation_id,in_reply_to,idempotency_key FROM messages WHERE id=?",[a.reply_id],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+    let row: (String,String,String,String,String) = f.db.query_row("SELECT sender,recipient,correlation_id,in_reply_to,idempotency_key FROM messages WHERE id=?",[a["reply_id"].as_str().unwrap()],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(
         row,
         (
@@ -122,7 +130,7 @@ fn atomic_reply_exact_replay_and_conflict() {
             format!("gw-reply-{id}")
         )
     );
-    assert_eq!(m::read(&f.path, &id, &scope()).unwrap().state, "replied");
+    assert_eq!(read(&f.path, &id, &scope()).unwrap()["state"], "replied");
 }
 #[test]
 fn rpc_sender_mailbox_and_unrelated_replies_are_excluded() {
@@ -134,13 +142,10 @@ fn rpc_sender_mailbox_and_unrelated_replies_are_excluded() {
         f.send("alice", "muse", Some("missing".into()), None, false),
     ] {
         assert_eq!(
-            m::read(&f.path, &id, &scope()).unwrap_err().reason,
+            read(&f.path, &id, &scope()).unwrap_err(),
             "message_not_available"
         );
-        assert_eq!(
-            f.reply(&id, "answer").unwrap_err().reason,
-            "message_not_available"
-        );
+        assert_eq!(f.reply(&id, "answer").unwrap_err(), "message_not_available");
         f.untouched(&id);
     }
     assert!(check(&f.path, &scope()).unwrap().is_none());
@@ -151,14 +156,11 @@ fn terminal_observation_does_not_ack_or_reply() {
     let parent = f.send("muse", "alice", None, None, false);
     let id = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
     assert_eq!(
-        m::read(&f.path, &id, &scope()).unwrap().state,
+        read(&f.path, &id, &scope()).unwrap()["state"],
         "reply_received"
     );
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, id);
-    assert_eq!(
-        f.reply(&id, "answer").unwrap_err().reason,
-        "reply_is_terminal"
-    );
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], id);
+    assert_eq!(f.reply(&id, "answer").unwrap_err(), "reply_is_terminal");
     f.untouched(&id);
 }
 #[test]
@@ -174,11 +176,11 @@ fn expired_claims_and_orphan_receipts_require_reconciliation() {
             .unwrap();
         assert!(check(&f.path, &scope()).unwrap().is_none());
         assert_eq!(
-            m::read(&f.path, &id, &scope()).unwrap().state,
+            read(&f.path, &id, &scope()).unwrap()["state"],
             "reconciliation_required"
         );
         assert_eq!(
-            f.reply(&id, "answer").unwrap_err().reason,
+            f.reply(&id, "answer").unwrap_err(),
             "existing_claim_requires_reconciliation"
         );
         assert_eq!(f.count(), 1);
@@ -194,17 +196,17 @@ fn authorization_is_rechecked_under_write_lock_including_replays() {
         }
         let before = f.count();
         let mut calls = 0;
-        let result = m::reply(&f.path, &id, "answer", || {
+        let result = reply(&f.path, &id, "answer", || {
             calls += 1;
             if calls == 2 {
                 let c = Connection::open(&f.path).unwrap();
                 c.busy_timeout(std::time::Duration::ZERO).unwrap();
                 assert!(c.execute_batch("BEGIN IMMEDIATE").is_err());
-                return Err(MailboxError::new("forbidden"));
+                return Err("forbidden");
             }
             Ok(scope())
         });
-        assert_eq!(result.unwrap_err().reason, "forbidden");
+        assert_eq!(result.unwrap_err(), "forbidden");
         assert_eq!(calls, 2);
         assert_eq!(f.count(), before);
     }
@@ -214,18 +216,16 @@ fn changed_sender_scope_after_lock_blocks_completion() {
     let f = Fixture::new();
     let id = f.request();
     let mut calls = 0;
-    let e = m::reply(&f.path, &id, "answer", || {
+    let e = reply(&f.path, &id, "answer", || {
         calls += 1;
         Ok(if calls == 1 {
             scope()
         } else {
-            MuseScope {
-                allowed_senders: vec!["bob".into()],
-            }
+            vec!["bob".into()]
         })
     })
     .unwrap_err();
-    assert_eq!(e.reason, "message_not_available");
+    assert_eq!(e, "message_not_available");
     f.untouched(&id);
 }
 #[test]
@@ -233,10 +233,7 @@ fn storage_failure_rolls_back_reply_and_ack() {
     let f = Fixture::new();
     let id = f.request();
     f.db.execute_batch("CREATE TRIGGER stop_binding BEFORE INSERT ON muse_mailbox_replies BEGIN SELECT RAISE(ABORT,'synthetic'); END;").unwrap();
-    assert_eq!(
-        f.reply(&id, "answer").unwrap_err().reason,
-        "storage_unavailable"
-    );
+    assert_eq!(f.reply(&id, "answer").unwrap_err(), "storage_unavailable");
     assert_eq!(f.count(), 1);
     f.untouched(&id);
 }
@@ -246,7 +243,7 @@ fn prior_unmatched_reply_requires_reconciliation() {
     let id = f.request();
     f.send("muse", "alice", Some(id.clone()), Some(id.clone()), false);
     assert_eq!(
-        f.reply(&id, "answer").unwrap_err().reason,
+        f.reply(&id, "answer").unwrap_err(),
         "reconciliation_required"
     );
     assert_eq!(f.count(), 2);
@@ -257,20 +254,13 @@ fn input_and_scope_bounds_are_enforced() {
     let f = Fixture::new();
     let id = f.request();
     for body in [" ".to_owned(), "\u{1c}".to_owned(), "é".repeat(8193)] {
-        assert_eq!(f.reply(&id, &body).unwrap_err().reason, "invalid_body");
+        assert_eq!(f.reply(&id, &body).unwrap_err(), "invalid_body");
     }
-    for scope in [
-        MuseScope {
-            allowed_senders: vec!["muse".into()],
-        },
-        MuseScope {
-            allowed_senders: vec!["bad sender".into()],
-        },
-    ] {
-        assert_eq!(check(&f.path, &scope).unwrap_err().reason, "forbidden");
+    for scope in [vec!["muse".into()], vec!["bad sender".into()]] {
+        assert_eq!(check(&f.path, &scope).unwrap_err(), "forbidden");
     }
     assert_eq!(
-        m::read(&f.path, "bad id", &scope()).unwrap_err().reason,
+        read(&f.path, "bad id", &scope()).unwrap_err(),
         "invalid_identifier"
     );
     f.db.execute(
@@ -313,7 +303,7 @@ fn malformed_rows_do_not_hide_pending_requests() {
     assert!(check(&f.path, &scope()).unwrap().is_none());
     let good = f.request();
     for _ in 0..2 {
-        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, good);
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], good);
     }
     f.untouched(&good);
 }
@@ -331,8 +321,8 @@ fn a_check_that_the_deadline_stops_is_never_an_empty_result() {
         .unwrap();
     }
     tx.commit().unwrap();
-    let stopped = m::check(&f.path, &scope(), None, Instant::now());
-    assert_eq!(stopped.unwrap_err().reason, "check_incomplete");
+    let stopped = engine_route::check("muse", &f.path, &scope(), None, Instant::now());
+    assert_eq!(stopped.unwrap_err(), "check_incomplete");
     assert!(check(&f.path, &scope()).unwrap().is_none());
 }
 
@@ -342,10 +332,10 @@ fn pending_request_precedes_older_terminal_and_terminal_repeats_without_ack() {
     let parent = f.send("muse", "alice", None, None, false);
     let terminal = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
     let pending = f.request();
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, pending);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], pending);
     f.reply(&pending, "answer").unwrap();
     for _ in 0..2 {
-        assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, terminal);
+        assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], terminal);
         f.untouched(&terminal);
     }
 }
@@ -369,7 +359,7 @@ fn old_mail_does_not_hide_a_pending_request() {
     old_rows(&f);
     assert!(check(&f.path, &scope()).unwrap().is_none());
     let pending = f.request();
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().id, pending);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], pending);
     f.untouched(&pending);
 }
 
@@ -388,8 +378,8 @@ fn old_requests_do_not_hide_an_answer() {
         false,
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    let found = m::check(&f.path, &scope(), Some(&original), deadline).unwrap();
-    assert_eq!(found.unwrap().id, answer);
+    let found = engine_route::check("muse", &f.path, &scope(), Some(&original), deadline).unwrap();
+    assert_eq!(found.unwrap()["id"], answer);
     f.untouched(&answer);
 }
 
@@ -404,22 +394,20 @@ fn final_authorization_failure_rolls_back_new_completion_and_blocks_replay() {
             }
             let before = f.count();
             let mut calls = 0;
-            let error = m::reply(&f.path, &id, "answer", || {
+            let error = reply(&f.path, &id, "answer", || {
                 calls += 1;
                 if calls == 3 {
                     if revoke_sender {
-                        return Ok(MuseScope {
-                            allowed_senders: vec!["bob".into()],
-                        });
+                        return Ok(vec!["bob".into()]);
                     }
-                    return Err(MailboxError::new("forbidden"));
+                    return Err("forbidden");
                 }
                 Ok(scope())
             })
             .unwrap_err();
             assert_eq!(calls, 3);
             assert_eq!(
-                error.reason,
+                error,
                 if revoke_sender {
                     "message_not_available"
                 } else {
@@ -447,22 +435,22 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     let answer = "é".repeat(8192);
     assert_eq!(answer.len(), 16384);
     assert_eq!(
-        f.reply(&id, &format!("{answer}x")).unwrap_err().reason,
+        f.reply(&id, &format!("{answer}x")).unwrap_err(),
         "invalid_body"
     );
     f.untouched(&id);
     let first = f.reply(&id, &answer).unwrap();
     let retry = f.reply(&id, &answer).unwrap();
-    assert!(retry.duplicate);
-    assert_eq!(first.reply_id, retry.reply_id);
+    assert_eq!(retry["duplicate"], true);
+    assert_eq!(first["reply_id"], retry["reply_id"]);
     let request = f.request();
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
         params![answer, request],
     )
     .unwrap();
-    assert_eq!(m::read(&f.path, &request, &scope()).unwrap().body, answer);
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().body, answer);
+    assert_eq!(read(&f.path, &request, &scope()).unwrap()["body"], answer);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["body"], answer);
     f.untouched(&request);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -470,7 +458,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     )
     .unwrap();
     assert_eq!(
-        m::read(&f.path, &request, &scope()).unwrap_err().reason,
+        read(&f.path, &request, &scope()).unwrap_err(),
         "invalid_body"
     );
     f.untouched(&request);
@@ -487,8 +475,8 @@ fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
         params![answer, terminal],
     )
     .unwrap();
-    assert_eq!(m::read(&f.path, &terminal, &scope()).unwrap().body, answer);
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap().body, answer);
+    assert_eq!(read(&f.path, &terminal, &scope()).unwrap()["body"], answer);
+    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["body"], answer);
     f.untouched(&terminal);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -496,7 +484,7 @@ fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     )
     .unwrap();
     assert_eq!(
-        m::read(&f.path, &terminal, &scope()).unwrap_err().reason,
+        read(&f.path, &terminal, &scope()).unwrap_err(),
         "invalid_body"
     );
     f.untouched(&terminal);
@@ -506,27 +494,23 @@ fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
 fn empty_and_large_peer_sets_preserve_sender_isolation() {
     let f = Fixture::new();
     let id = f.request();
-    let mut scope = MuseScope {
-        allowed_senders: vec![],
-    };
+    let mut scope = vec![];
     assert!(check(&f.path, &scope).unwrap().is_none());
     assert_eq!(
-        m::read(&f.path, &id, &scope).unwrap_err().reason,
+        read(&f.path, &id, &scope).unwrap_err(),
         "message_not_available"
     );
-    assert!(m::reply(&f.path, &id, "answer", || Ok(scope.clone())).is_err());
-    scope.allowed_senders = (0..33).map(|i| format!("peer-{i}")).collect();
+    assert!(reply(&f.path, &id, "answer", || Ok(scope.clone())).is_err());
+    scope = (0..33).map(|i| format!("peer-{i}")).collect();
     assert!(check(&f.path, &scope).unwrap().is_none());
-    scope.allowed_senders.push("alice".into());
-    assert_eq!(m::read(&f.path, &id, &scope).unwrap().id, id);
-    assert_eq!(check(&f.path, &scope).unwrap().unwrap().id, id);
-    let first = m::reply(&f.path, &id, "answer", || Ok(scope.clone())).unwrap();
-    scope.allowed_senders.retain(|peer| peer != "alice");
+    scope.push("alice".into());
+    assert_eq!(read(&f.path, &id, &scope).unwrap()["id"], id);
+    assert_eq!(check(&f.path, &scope).unwrap().unwrap()["id"], id);
+    let first = reply(&f.path, &id, "answer", || Ok(scope.clone())).unwrap();
+    scope.retain(|peer| peer != "alice");
     assert_eq!(
-        m::reply(&f.path, &id, "answer", || Ok(scope.clone()))
-            .unwrap_err()
-            .reason,
+        reply(&f.path, &id, "answer", || Ok(scope.clone())).unwrap_err(),
         "message_not_available"
     );
-    assert!(!first.duplicate);
+    assert_eq!(first["duplicate"], false);
 }

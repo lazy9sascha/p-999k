@@ -19,6 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The recorded results of the Muse and GrokBot routes.
+#[path = "mailbox_contract/recorded.rs"]
+mod recorded;
+
 const TIMEOUTS: [u64; 3] = [0, 1, 1000];
 /// Time for one request on a busy test computer, on top of the wait itself.
 const OVERHEAD: Duration = Duration::from_millis(1500);
@@ -269,7 +273,8 @@ impl Hub {
         db.busy_timeout(Duration::from_secs(10)).unwrap();
         db.execute_batch(
             "DELETE FROM muse_mailbox_replies; DELETE FROM grok_mailbox_replies;
-             DELETE FROM dot_event_replies; DELETE FROM messages;",
+             DELETE FROM dot_event_replies; DELETE FROM rpc_requests;
+             DELETE FROM messages;",
         )
         .unwrap();
     }
@@ -294,21 +299,37 @@ impl Hub {
         static ID: AtomicU64 = AtomicU64::new(1);
         let id = ID.fetch_add(1, Ordering::Relaxed);
         let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-            "params":{"name":format!("p-999k_{tool}"),"arguments":arguments}})
-        .to_string();
+            "params":{"name":format!("p-999k_{tool}"),"arguments":arguments}});
+        let started = Instant::now();
+        let (status, response) = self.post(profile, &token(profile), &body);
+        let took = started.elapsed();
+        let value = response["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let failed = response["result"]["isError"] == true;
+        Reply {
+            took,
+            value: match value {
+                Some(value) if status == "200" && !failed => Ok(value),
+                _ => Err(format!("HTTP {status} {response}")),
+            },
+        }
+    }
+
+    /// One MCP message, and the HTTP status and body of its response.
+    fn post(&self, profile: &HttpProfile, token: &str, body: &Value) -> (String, Value) {
+        let body = body.to_string();
         let host = if profile.private_only {
             "127.0.0.1".into()
         } else {
             format!("127.0.0.1:{}", self.port)
         };
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\np999k-tool-names: 1\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\np999k-tool-names: 1\r\nContent-Length: {}\r\n\r\n{body}",
             profile.route,
-            token(profile),
             body.len()
         );
         let limit = Some(Duration::from_secs(25));
-        let started = Instant::now();
         let mut text = String::new();
         if profile.private_only {
             let mut stream = UnixStream::connect(self.home.path().join("mcp.sock")).unwrap();
@@ -321,22 +342,11 @@ impl Hub {
             stream.write_all(request.as_bytes()).unwrap();
             stream.read_to_string(&mut text).unwrap();
         }
-        let took = started.elapsed();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         // A busy hub answers with a status and no body.
         let status = head.split(' ').nth(1).unwrap_or("?");
-        let response: Value = serde_json::from_str(body).unwrap_or_else(|_| json!(body));
-        let value = response["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let failed = response["result"]["isError"] == true;
-        Reply {
-            took,
-            value: match value {
-                Some(value) if status == "200" && !failed => Ok(value),
-                _ => Err(format!("HTTP {status} {response}")),
-            },
-        }
+        let response = serde_json::from_str(body).unwrap_or_else(|_| json!(body));
+        (status.into(), response)
     }
 }
 
@@ -1175,9 +1185,10 @@ fn a_zero_check_and_other_calls_work_during_blocking_waits() {
 }
 
 /// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
-/// Muse, GrokBot and Dot keep their present errors.
+/// Muse and GrokBot call it `not_found` in a confirmation, and their wait ends with a timeout.
+/// Dot keeps its present errors.
 #[test]
-fn a_shared_route_does_not_show_which_original_exists() {
+fn a_route_does_not_show_which_original_exists() {
     let hub = Hub::start();
     hub.insert(
         routes()
@@ -1198,7 +1209,7 @@ fn a_shared_route_does_not_show_which_original_exists() {
             .collect(),
     );
     on_every_route(|profile, failures| {
-        if profile.adapter != Adapter::SharedMailbox {
+        if profile.adapter == Adapter::Dot {
             return;
         }
         let received = &[
@@ -1225,10 +1236,21 @@ fn a_shared_route_does_not_show_which_original_exists() {
                     json!({"message_id":id})
                 };
                 let reply = hub.call(profile, tool, &arguments);
-                let uniform = reply
-                    .value
-                    .as_ref()
-                    .is_err_and(|error| error.contains(r#"{\"error\":\"message_not_available\"}"#));
+                let shared = profile.adapter == Adapter::SharedMailbox;
+                let uniform = if tool == "wait" && !shared {
+                    reply.value == Ok(json!({"state":"timeout","message":null}))
+                } else {
+                    let hidden = if tool == "confirm_terminal" && !shared {
+                        "not_found"
+                    } else {
+                        "message_not_available"
+                    };
+                    let hidden = format!(r#"{{\"error\":\"{hidden}\"}}"#);
+                    reply
+                        .value
+                        .as_ref()
+                        .is_err_and(|error| error.contains(&hidden))
+                };
                 if !uniform {
                     failures
                         .0
@@ -1424,9 +1446,9 @@ fn the_inbox_shows_sent_mail_up_to_the_largest_body() {
     .finish();
 }
 
-/// No wait returns a dead letter. A shared route does not show one to `read` either.
+/// No wait returns a dead letter. Only Dot shows one to `read`.
 #[test]
-fn a_shared_route_does_not_read_a_dead_letter() {
+fn a_route_does_not_read_a_dead_letter() {
     let hub = Hub::start();
     hub.insert(
         routes()
@@ -1441,7 +1463,7 @@ fn a_shared_route_does_not_read_a_dead_letter() {
     );
     let before = hub.delivery_state();
     on_every_route(|profile, failures| {
-        if profile.adapter != Adapter::SharedMailbox {
+        if profile.adapter == Adapter::Dot {
             return;
         }
         let read = |name: &str| {
@@ -1462,4 +1484,156 @@ fn a_shared_route_does_not_read_a_dead_letter() {
     })
     .finish();
     assert_eq!(hub.delivery_state(), before);
+}
+
+/// One damaged received row must not hide the others. GrokBot and Dot keep their present error.
+#[test]
+fn a_damaged_received_row_does_not_hide_the_others() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (column, value) in [
+        ("body", "X'ff00'"),
+        ("attempts", "'damaged'"),
+        ("receipt", "X'ff00'"),
+        ("conversation_id", "X'ff00'"),
+    ] {
+        for kind in ["request", "answer"] {
+            hub.insert(
+                routes()
+                    .flat_map(|p| {
+                        let id = |name: &str| format!("{name}-{}", p.id);
+                        let [question, answer] = question_and_answer(p, "bad");
+                        let request = Row::new(id("bad-request"), "peer", p.id);
+                        [
+                            Row::new(id("first"), "peer", p.id),
+                            question,
+                            answer,
+                            request,
+                            Row::new(id("last"), "peer", p.id),
+                        ]
+                    })
+                    .collect(),
+            );
+            for profile in routes() {
+                hub.damage(&format!("bad-{kind}-{}", profile.id), column, value);
+            }
+            let before = hub.delivery_state();
+            let broken = on_every_route(|profile, failures| {
+                if matches!(profile.adapter, Adapter::Dot | Adapter::Grok) {
+                    return;
+                }
+                for scope in ["inbox", "all"] {
+                    let good = if kind == "request" {
+                        "answer"
+                    } else {
+                        "request"
+                    };
+                    let mut wanted = vec![
+                        format!("first-{}", profile.id),
+                        format!("bad-{good}-{}", profile.id),
+                        format!("last-{}", profile.id),
+                    ];
+                    if scope == "all" {
+                        wanted.insert(1, format!("bad-question-{}", profile.id));
+                    }
+                    // The damaged row keeps its position, so two pages lose no row.
+                    let mut arguments = json!({"scope":scope,"order":"oldest","limit":2});
+                    let mut listed = Vec::new();
+                    loop {
+                        let page = hub.call(profile, "inbox", &arguments);
+                        match page_ids(&page, "id") {
+                            Ok(ids) => listed.extend(ids),
+                            Err(error) => {
+                                listed.push(error);
+                                break;
+                            }
+                        }
+                        let next = &page.value.as_ref().unwrap()["next_continuation"];
+                        if next.is_null() {
+                            break;
+                        }
+                        arguments["continuation"] = next.clone();
+                    }
+                    if listed != wanted {
+                        failures.0.push(format!(
+                            "{} / {kind} {column}={value} / {scope}: {listed:?}",
+                            profile.id
+                        ));
+                    }
+                }
+            });
+            failures.0.extend(broken.0);
+            assert_eq!(hub.delivery_state(), before);
+            hub.clear();
+        }
+    }
+    failures.finish();
+}
+
+/// A sender without access gives one error, so that the damage of its row does not show.
+/// Dot keeps its present errors.
+#[test]
+fn a_damaged_row_of_a_sender_without_access_does_not_show() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (column, value) in [
+        ("body", "X'ff00'"),
+        ("body", "''"),
+        ("attempts", "'damaged'"),
+        ("receipt", "X'ff00'"),
+        ("conversation_id", "X'ff00'"),
+    ] {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    ["revoked", "stranger"].into_iter().flat_map(|sender| {
+                        ["intact", "damaged"].map(|state| {
+                            Row::new(format!("{state}-{sender}-{}", p.id), sender, p.id)
+                        })
+                    })
+                })
+                .collect(),
+        );
+        for profile in routes() {
+            for sender in ["revoked", "stranger"] {
+                hub.damage(&format!("damaged-{sender}-{}", profile.id), column, value);
+            }
+        }
+        let before = hub.delivery_state();
+        let broken = on_every_route(|profile, failures| {
+            if profile.adapter == Adapter::Dot {
+                return;
+            }
+            for sender in ["revoked", "stranger"] {
+                for tool in ["read", "reply", "confirm_terminal"] {
+                    let result = |state: &str| {
+                        let mut arguments =
+                            json!({"message_id":format!("{state}-{sender}-{}", profile.id)});
+                        if tool == "reply" {
+                            arguments["body"] = json!("done");
+                        }
+                        let error = hub.call(profile, tool, &arguments).value.unwrap_err();
+                        // The ID of the JSON-RPC request is different in each call.
+                        error.split_once("\"result\":").map(|(_, r)| r.to_owned())
+                    };
+                    let (intact, damaged) = (result("intact"), result("damaged"));
+                    let hidden = match (profile.adapter, tool) {
+                        (Adapter::SharedMailbox, "reply") => "sender_",
+                        (Adapter::Muse | Adapter::Grok, "confirm_terminal") => "not_found",
+                        _ => "message_not_available",
+                    };
+                    if damaged != intact || !damaged.as_ref().is_some_and(|e| e.contains(hidden)) {
+                        failures.0.push(format!(
+                            "{} / {tool} {column}={value} of {sender}: {damaged:?}, not {intact:?}",
+                            profile.id
+                        ));
+                    }
+                }
+            }
+        });
+        failures.0.extend(broken.0);
+        assert_eq!(hub.delivery_state(), before);
+        hub.clear();
+    }
+    failures.finish();
 }

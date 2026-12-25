@@ -38,7 +38,7 @@ mod dot_wire;
 mod muse;
 #[cfg(test)]
 mod tests;
-use muse::{MuseState, dispatch_muse, send_registered};
+use muse::{MuseState, dispatch_muse};
 pub use muse::{check_muse, prepare_muse};
 pub(crate) mod demo;
 mod transport;

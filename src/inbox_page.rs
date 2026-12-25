@@ -161,67 +161,6 @@ pub fn metadata_fields(value: &Value) -> Value {
         "state": value["state"], "reply_id": value["reply_id"],
     })
 }
-fn muse_metadata(
-    db: &Path,
-    mailbox: &str,
-    id: &str,
-    allowed: &[String],
-) -> Result<Option<Value>, Fault> {
-    if allowed.is_empty() {
-        return Ok(None);
-    }
-    // Reuse exact-read eligibility, terminal relationship checks and state projection.
-    // The bounded body is discarded here and never enters the page response.
-    let observed = match mailbox {
-        "muse" => crate::muse_mailbox::read(
-            db,
-            id,
-            &crate::muse_mailbox::MuseScope {
-                allowed_senders: allowed.to_vec(),
-            },
-        )
-        .map_err(|e| e.reason)
-        .and_then(|m| serde_json::to_value(m).map_err(|_| "serialization_failed")),
-
-        _ => return Err((403, "forbidden")),
-    };
-    match observed {
-        Ok(value) => Ok(Some(metadata_fields(&value))),
-        Err("message_not_available" | "invalid_body" | "invalid_identifier") => Ok(None),
-        Err("forbidden") => Err((403, "forbidden")),
-        Err(reason) => Err((503, reason)),
-    }
-}
-
-pub fn list_muse(
-    db: &Path,
-    mailbox: &str,
-    arguments: &Value,
-    deadline: Instant,
-    authorize: impl FnMut() -> Result<Vec<String>, Fault>,
-) -> Result<Value, Fault> {
-    list_with(
-        db,
-        mailbox,
-        arguments,
-        deadline,
-        authorize,
-        || {
-            let prepared = match mailbox {
-                "muse" => crate::muse_mailbox::is_prepared(db).map_err(|e| (503, e.reason))?,
-
-                _ => return Err((403, "forbidden")),
-            };
-            if prepared {
-                Ok(())
-            } else {
-                Err((503, "mailbox_not_prepared"))
-            }
-        },
-        |id, allowed| muse_metadata(db, mailbox, id, allowed),
-    )
-}
-
 /// One page. `ready` runs one time after the first authorization, and `read` gives the
 /// metadata of a received message, or none for a message that the page does not show.
 pub fn list_with(

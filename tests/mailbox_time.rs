@@ -1,11 +1,11 @@
 //! The time limits of one mailbox check.
+mod engine_route;
 use p_999k::{
     Envelope, Queue,
     dot_mcp_host::{Backend, Context, Fault, Host},
     dot_profile,
     grok_mailbox::{self, GrokScope},
-    mailbox_generation,
-    muse_mailbox::{self, MuseScope},
+    mailbox_generation, muse_mailbox,
     open_mail::{self, Select},
 };
 use rusqlite::Connection;
@@ -241,10 +241,7 @@ fn a_lock_wait_ends_with_the_request() {
         assert!((100..600).contains(&took.as_millis()), "{name}: {took:?}");
     };
     in_time("muse", &|| {
-        let scope = MuseScope {
-            allowed_senders: senders.clone(),
-        };
-        muse_mailbox::check(&db, &scope, None, soon(100)).is_err()
+        engine_route::check("muse", &db, &senders, None, soon(100)).is_err()
     });
     in_time("grok-bot", &|| {
         let scope = GrokScope {

@@ -12,6 +12,7 @@ enum Check {
 }
 
 struct Fake {
+    me: &'static str,
     /// Each check, in order, with the operations of an authorization.
     seen: RefCell<Vec<(Check, Vec<Operation>)>>,
     /// The check with this number and all later ones refuse.
@@ -20,7 +21,11 @@ struct Fake {
 }
 impl Fake {
     fn new() -> Self {
+        Self::of(ME)
+    }
+    fn of(me: &'static str) -> Self {
         Self {
+            me,
             seen: RefCell::default(),
             fails: None,
             revoked: false,
@@ -52,13 +57,19 @@ impl Fake {
 impl Adapter for Fake {
     fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
         self.see(Check::Authorize, operations)?;
-        let (active, revoked) = if self.revoked {
-            (vec![ME.into()], vec![PEER.into()])
+        // The registered mailboxes are not peers of themselves.
+        let mut active: Vec<String> = Vec::new();
+        if self.me == ME {
+            active.push(ME.into());
+        }
+        let mut revoked = Vec::new();
+        if self.revoked {
+            revoked.push(PEER.into());
         } else {
-            (vec![ME.into(), PEER.into()], vec![])
-        };
+            active.push(PEER.into());
+        }
         Ok(Authority {
-            mailbox: ME.into(),
+            mailbox: self.me.into(),
             read_peers: active.clone(),
             send_peers: active,
             revoked_peers: revoked,
@@ -73,9 +84,32 @@ fn profile() -> Profile {
     Profile {
         tools: TOOLS.to_vec(),
         reply_table: None,
-        request_write_bytes: 8192,
-        compatibility: Compatibility { envelope: true },
+        request_write_limit: |_| 8192,
+        plain_wait_returns_answers: false,
+        compatibility: Compatibility {
+            envelope: true,
+            registered: false,
+        },
     }
+}
+
+/// Each mailbox with a profile of its own.
+fn routes() -> Vec<(&'static str, Profile)> {
+    vec![(ME, profile()), ("muse", crate::muse_mailbox::profile())]
+}
+
+/// A confirmation of a row that the caller cannot see.
+fn hidden(me: &str) -> &'static str {
+    if me == ME {
+        "message_not_available"
+    } else {
+        "not_found"
+    }
+}
+
+/// The name of an error. The status of a reply error is not a part of the present contract.
+fn name(result: Result<Value, Fault>) -> Result<Value, &'static str> {
+    result.map_err(|(_, name)| name)
 }
 
 fn queue() -> (tempfile::TempDir, PathBuf) {
@@ -87,6 +121,7 @@ fn queue() -> (tempfile::TempDir, PathBuf) {
     let db = directory.path().join("queue.db");
     Queue::open(&db).unwrap();
     private(&db, 0o600);
+    crate::muse_mailbox::prepare(&db).unwrap();
     (directory, db)
 }
 
@@ -160,15 +195,21 @@ fn a_closed_request_and_a_refused_credential_come_before_every_other_error() {
 /// gives that fault, and no message or answer.
 #[test]
 fn each_tool_stops_at_each_refused_check() {
+    for (me, profile) in routes() {
+        stops_at_each_refused_check(me, profile);
+    }
+}
+
+fn stops_at_each_refused_check(me: &'static str, profile: Profile) {
     let (_directory, db) = queue();
-    let request = store(&db, envelope(PEER, ME));
+    let request = store(&db, envelope(PEER, me));
     let thread = Queue::open_existing(&db)
         .unwrap()
-        .ordinary_metadata(&request, ME)
+        .ordinary_metadata(&request, me)
         .unwrap()["conversation_id"]
         .clone();
-    let mine = store(&db, envelope(ME, PEER));
-    let mut answer = envelope(PEER, ME);
+    let mine = store(&db, envelope(me, PEER));
+    let mut answer = envelope(PEER, me);
     answer.in_reply_to = Some(mine.clone());
     answer.correlation_id = Some(mine.clone());
     let answer = store(&db, answer);
@@ -176,11 +217,16 @@ fn each_tool_stops_at_each_refused_check() {
     let mut continued = send.clone();
     continued["continue_from_message_id"] = json!(request);
     use Operation::*;
-    let cases: [(&str, Value, &[Operation]); 10] = [
+    let cases: [(&str, Value, &[Operation]); 11] = [
         ("p-999k_inbox", json!({}), &[Read]),
         ("p-999k_recipients", json!({}), &[Send]),
-        ("p-999k_wait", json!({}), &[Wait]),
-        ("p-999k_wait", json!({"in_reply_to":mine}), &[Wait]),
+        ("p-999k_wait", json!({"timeout_ms":0}), &[Wait]),
+        ("p-999k_wait", json!({"timeout_ms":1}), &[Wait]),
+        (
+            "p-999k_wait",
+            json!({"timeout_ms":0,"in_reply_to":mine}),
+            &[Wait],
+        ),
         ("p-999k_read", json!({"message_id":request}), &[Read]),
         (READ_THREAD, json!({"conversation_id":thread}), &[Read]),
         ("p-999k_send", send, &[Send]),
@@ -203,8 +249,8 @@ fn each_tool_stops_at_each_refused_check() {
             std::fs::copy(&db, &copy).unwrap();
         };
         fresh();
-        let open = Fake::new();
-        let accepted = run(&open, &profile(), &copy, tool, arguments.clone());
+        let open = Fake::of(me);
+        let accepted = run(&open, &profile, &copy, tool, arguments.clone());
         assert!(accepted.is_ok(), "{tool} {arguments} {accepted:?}");
         for (check, seen) in &open.seen.borrow()[2..] {
             assert!(*check == Check::Open || seen == operations, "{tool}");
@@ -216,13 +262,16 @@ fn each_tool_stops_at_each_refused_check() {
             for number in 1..=open.count(check) {
                 fresh();
                 let before = rows(&copy);
-                let adapter = Fake::failing(number, check, fault);
+                let adapter = Fake {
+                    me,
+                    ..Fake::failing(number, check, fault)
+                };
                 assert_eq!(
-                    run(&adapter, &profile(), &copy, tool, arguments.clone()),
-                    Err(fault),
-                    "{tool} {check:?} {number}"
+                    name(run(&adapter, &profile, &copy, tool, arguments.clone())),
+                    Err(fault.1),
+                    "{me} {tool} {check:?} {number}"
                 );
-                assert_eq!(rows(&copy), before, "{tool} {check:?} {number}");
+                assert_eq!(rows(&copy), before, "{me} {tool} {check:?} {number}");
                 let acknowledged: i64 = Connection::open(&copy)
                     .unwrap()
                     .query_row(
@@ -231,7 +280,7 @@ fn each_tool_stops_at_each_refused_check() {
                         |row| row.get(0),
                     )
                     .unwrap();
-                assert_eq!(acknowledged, 0, "{tool} {check:?} {number}");
+                assert_eq!(acknowledged, 0, "{me} {tool} {check:?} {number}");
             }
         }
     }
@@ -284,7 +333,7 @@ fn a_revoked_peer_keeps_the_error_names() {
 fn the_request_limit_of_the_profile_applies_to_a_send() {
     let (_directory, db) = queue();
     let small = Profile {
-        request_write_bytes: 16,
+        request_write_limit: |_| 16,
         ..profile()
     };
     let send =
@@ -298,19 +347,42 @@ fn the_request_limit_of_the_profile_applies_to_a_send() {
 
 /// A route with its own reply table must not get a reply without its row.
 #[test]
-fn a_profile_with_a_reply_table_stores_no_reply_yet() {
-    let (_directory, db) = queue();
-    let request = store(&db, envelope(PEER, ME));
-    let bound = Profile {
-        reply_table: Some(ReplyTable::Muse),
-        ..profile()
-    };
-    let arguments = json!({"message_id":request,"body":"done"});
-    assert_eq!(
-        run(&Fake::new(), &bound, &db, "p-999k_reply", arguments),
-        Err((503, "mailbox_not_prepared"))
-    );
-    assert_eq!(rows(&db), 1);
+fn a_profile_whose_reply_table_is_absent_changes_nothing() {
+    for (me, profile) in routes() {
+        let Some(table) = profile.reply_table else {
+            continue;
+        };
+        let (_directory, db) = queue();
+        let request = store(&db, envelope(PEER, me));
+        let mine = store(&db, envelope(me, PEER));
+        let answer = store(&db, answer_between(me, PEER, &mine));
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(&format!("DROP TABLE {}", table.name()))
+            .unwrap();
+        for (tool, arguments) in [
+            ("p-999k_inbox", json!({})),
+            ("p-999k_wait", json!({"timeout_ms":0})),
+            ("p-999k_read", json!({"message_id":request})),
+            ("p-999k_reply", json!({"message_id":request,"body":"done"})),
+            ("p-999k_confirm_terminal", json!({"message_id":answer})),
+        ] {
+            assert_eq!(
+                run(&Fake::of(me), &profile, &db, tool, arguments),
+                Err((503, "mailbox_not_prepared")),
+                "{me} {tool}"
+            );
+        }
+        let changed: i64 = Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE acknowledged_at_ms IS NOT NULL OR attempts>0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!((rows(&db), changed), (3, 0), "{me}");
+    }
 }
 
 #[test]
@@ -319,7 +391,10 @@ fn the_envelope_flag_selects_the_shape_of_a_message() {
     let request = store(&db, envelope(PEER, ME));
     let read = |envelope| {
         let profile = Profile {
-            compatibility: Compatibility { envelope },
+            compatibility: Compatibility {
+                envelope,
+                registered: false,
+            },
             ..profile()
         };
         let arguments = json!({"message_id":request});
@@ -348,10 +423,15 @@ fn damage(db: &Path, id: &str) {
 }
 
 fn answer_to(original: &str) -> Envelope {
+    answer_between(ME, PEER, original)
+}
+
+/// The answer of `peer` to a request of `me`.
+fn answer_between(me: &str, peer: &str, original: &str) -> Envelope {
     Envelope {
         in_reply_to: Some(original.into()),
         correlation_id: Some(original.into()),
-        ..envelope(PEER, ME)
+        ..envelope(peer, me)
     }
 }
 
@@ -516,30 +596,25 @@ fn only_a_wrong_stored_value_is_a_row_fault() {
 }
 
 const DAMAGED: Fault = (503, "storage_unavailable");
-const REVOKED: Fault = (403, "sender_revoked_or_mailbox_mismatch");
-const UNREGISTERED: Fault = (403, "sender_not_registered");
 
-/// A request, an answer, a dead letter and a damaged row from `sender`, by name.
-fn row_kinds(db: &Path, sender: &str) -> [(&'static str, String); 5] {
-    let request = store(db, envelope(sender, ME));
-    let mine = store(db, envelope(ME, sender));
-    let answer = Envelope {
-        sender: sender.into(),
-        ..answer_to(&mine)
-    };
+/// A request, an answer, a dead letter and a damaged row from `sender` to `me`, by name.
+fn row_kinds(db: &Path, me: &str, sender: &str) -> [(&'static str, String); 5] {
+    let request = store(db, envelope(sender, me));
+    let mine = store(db, envelope(me, sender));
+    let answer = answer_between(me, sender, &mine);
     let terminal = store(db, answer.clone());
-    let dead = store(db, envelope(sender, ME));
-    Connection::open(db)
-        .unwrap()
-        .execute(
-            "UPDATE messages SET dead_lettered_at_ms=1 WHERE id=?1",
-            [&dead],
-        )
-        .unwrap();
-    let damaged = store(db, envelope(sender, ME));
-    damage(db, &damaged);
+    let dead = store(db, envelope(sender, me));
+    let damaged = store(db, envelope(sender, me));
     let damaged_answer = store(db, answer);
-    damage(db, &damaged_answer);
+    let connection = Connection::open(db).unwrap();
+    let set = |change: &str, id: &str| {
+        let sql = format!("UPDATE messages SET {change} WHERE id=?1");
+        assert_eq!(connection.execute(&sql, [id]).unwrap(), 1);
+    };
+    set("dead_lettered_at_ms=1", &dead);
+    // Every reader uses the body.
+    set("body=X'ff00'", &damaged);
+    set("body=X'ff00'", &damaged_answer);
     [
         ("request", request),
         ("answer", terminal),
@@ -549,33 +624,49 @@ fn row_kinds(db: &Path, sender: &str) -> [(&'static str, String); 5] {
     ]
 }
 
+const BY_ID: [&str; 3] = ["p-999k_reply", "p-999k_read", "p-999k_confirm_terminal"];
+
+/// One call of a tool that names a stored message.
+fn by_id(
+    adapter: &Fake,
+    profile: &Profile,
+    db: &Path,
+    tool: &str,
+    id: &str,
+) -> Result<Value, &'static str> {
+    let mut arguments = json!({"message_id":id});
+    if tool == "p-999k_reply" {
+        arguments["body"] = json!("done");
+    }
+    name(run(adapter, profile, db, tool, arguments))
+}
+
 /// The kind of a row and its damage do not show for a sender without access.
 #[test]
 fn the_sender_comes_before_the_row() {
-    for (sender, revoked, refused) in [
-        (PEER, true, REVOKED),
-        ("stranger", false, UNREGISTERED),
-        ("stranger", true, UNREGISTERED),
-    ] {
-        let (_directory, db) = queue();
-        for (kind, id) in row_kinds(&db, sender) {
-            for (tool, fault) in [
-                ("p-999k_reply", refused),
-                ("p-999k_read", NOT_AVAILABLE),
-                ("p-999k_confirm_terminal", NOT_AVAILABLE),
-            ] {
-                let mut arguments = json!({"message_id":id});
-                if tool == "p-999k_reply" {
-                    arguments["body"] = json!("done");
+    for (me, profile) in routes() {
+        for (sender, revoked, refused) in [
+            (PEER, true, "sender_revoked_or_mailbox_mismatch"),
+            ("stranger", false, "sender_not_registered"),
+            ("stranger", true, "sender_not_registered"),
+        ] {
+            let (_directory, db) = queue();
+            for (kind, id) in row_kinds(&db, me, sender) {
+                for tool in BY_ID {
+                    let fault = match tool {
+                        "p-999k_reply" if me == ME => refused,
+                        "p-999k_confirm_terminal" => hidden(me),
+                        _ => "message_not_available",
+                    };
+                    let adapter = Fake {
+                        revoked,
+                        ..Fake::of(me)
+                    };
+                    let before = rows(&db);
+                    let result = by_id(&adapter, &profile, &db, tool, &id);
+                    assert_eq!(result, Err(fault), "{me} {tool} {kind} of {sender}");
+                    assert_eq!(rows(&db), before, "{me} {tool} {kind} of {sender}");
                 }
-                let adapter = Fake {
-                    revoked,
-                    ..Fake::new()
-                };
-                let before = rows(&db);
-                let result = run(&adapter, &profile(), &db, tool, arguments);
-                assert_eq!(result, Err(fault), "{tool} {kind} of {sender}");
-                assert_eq!(rows(&db), before, "{tool} {kind} of {sender}");
             }
         }
     }
@@ -583,22 +674,21 @@ fn the_sender_comes_before_the_row() {
 
 #[test]
 fn a_damaged_row_of_a_permitted_sender_stays_a_storage_fault() {
-    let (_directory, db) = queue();
-    for (kind, id) in row_kinds(&db, PEER) {
-        for tool in ["p-999k_reply", "p-999k_read", "p-999k_confirm_terminal"] {
-            let mut arguments = json!({"message_id":id});
-            if tool == "p-999k_reply" {
-                arguments["body"] = json!("done");
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        for (kind, id) in row_kinds(&db, me, PEER) {
+            for tool in BY_ID {
+                let fault = match (kind, tool) {
+                    ("damaged request" | "damaged answer", _) => Some("storage_unavailable"),
+                    ("dead letter", "p-999k_confirm_terminal") => Some(hidden(me)),
+                    ("dead letter", _) => Some("message_not_available"),
+                    ("answer", "p-999k_reply") => Some("reply_is_terminal"),
+                    ("request", "p-999k_confirm_terminal") => Some("terminal_answer_required"),
+                    _ => None,
+                };
+                let result = by_id(&Fake::of(me), &profile, &db, tool, &id);
+                assert_eq!(result.err(), fault, "{me} {tool} {kind}");
             }
-            let result = run(&Fake::new(), &profile(), &db, tool, arguments);
-            let fault = match (kind, tool) {
-                ("damaged request" | "damaged answer", _) => Some(DAMAGED),
-                ("dead letter", _) => Some(NOT_AVAILABLE),
-                ("answer", "p-999k_reply") => Some((409, "reply_is_terminal")),
-                ("request", "p-999k_confirm_terminal") => Some((400, "terminal_answer_required")),
-                _ => None,
-            };
-            assert_eq!(result.err(), fault, "{tool} {kind}");
         }
     }
 }
@@ -606,23 +696,26 @@ fn a_damaged_row_of_a_permitted_sender_stays_a_storage_fault() {
 /// Nobody sent such a row, so no tool shows that it exists.
 #[test]
 fn a_sender_that_is_not_text_makes_the_row_unavailable() {
-    for value in ["X'ff00'", "CAST(X'ff' AS TEXT)", "X'68656c706572'"] {
-        let (_directory, db) = queue();
-        let id = store(&db, envelope(PEER, ME));
-        Connection::open(&db)
-            .unwrap()
-            .execute(
-                &format!("UPDATE messages SET sender={value} WHERE id=?1"),
-                [&id],
-            )
-            .unwrap();
-        for tool in ["p-999k_reply", "p-999k_read", "p-999k_confirm_terminal"] {
-            let mut arguments = json!({"message_id":id});
-            if tool == "p-999k_reply" {
-                arguments["body"] = json!("done");
+    for (me, profile) in routes() {
+        for value in ["X'ff00'", "CAST(X'ff' AS TEXT)", "X'68656c706572'"] {
+            let (_directory, db) = queue();
+            let id = store(&db, envelope(PEER, me));
+            Connection::open(&db)
+                .unwrap()
+                .execute(
+                    &format!("UPDATE messages SET sender={value} WHERE id=?1"),
+                    [&id],
+                )
+                .unwrap();
+            for tool in BY_ID {
+                let fault = if tool == "p-999k_confirm_terminal" {
+                    hidden(me)
+                } else {
+                    "message_not_available"
+                };
+                let result = by_id(&Fake::of(me), &profile, &db, tool, &id);
+                assert_eq!(result, Err(fault), "{me} {tool} {value}");
             }
-            let result = run(&Fake::new(), &profile(), &db, tool, arguments);
-            assert_eq!(result, Err(NOT_AVAILABLE), "{tool} {value}");
         }
     }
 }
@@ -637,9 +730,9 @@ struct Writer {
     release: RefCell<Option<std::thread::JoinHandle<()>>>,
 }
 impl Writer {
-    fn new(db: &Path, at: usize, held: Duration) -> Self {
+    fn new(me: &'static str, db: &Path, at: usize, held: Duration) -> Self {
         Self {
-            inner: Fake::new(),
+            inner: Fake::of(me),
             db: db.into(),
             at,
             held,
@@ -675,29 +768,31 @@ impl Adapter for Writer {
 /// The write can start before each step of the page, also between two rows.
 #[test]
 fn an_inbox_page_waits_for_a_short_write() {
-    let (_directory, db) = queue();
-    let wanted = [
-        store(&db, envelope(ME, PEER)),
-        store(&db, envelope(PEER, ME)),
-    ];
-    let arguments = json!({"scope":"all","order":"oldest"});
-    let quiet = Fake::new();
-    let page = run(&quiet, &profile(), &db, "p-999k_inbox", arguments.clone()).unwrap();
-    for at in 1..=quiet.count(Check::Authorize) {
-        let adapter = Writer::new(&db, at, Duration::from_millis(60));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let found = call(
-            &adapter,
-            &profile(),
-            &db,
-            deadline,
-            "p-999k_inbox",
-            arguments.clone(),
-        );
-        adapter.finish();
-        assert_eq!(found.as_ref(), Ok(&page), "authorization {at}");
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let wanted = [
+            store(&db, envelope(me, PEER)),
+            store(&db, envelope(PEER, me)),
+        ];
+        let arguments = json!({"scope":"all","order":"oldest"});
+        let quiet = Fake::of(me);
+        let page = run(&quiet, &profile, &db, "p-999k_inbox", arguments.clone()).unwrap();
         for (message, id) in page["messages"].as_array().unwrap().iter().zip(&wanted) {
-            assert_eq!(message["id"], *id);
+            assert_eq!(message["id"], *id, "{me}");
+        }
+        for at in 1..=quiet.count(Check::Authorize) {
+            let adapter = Writer::new(me, &db, at, Duration::from_millis(60));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let found = call(
+                &adapter,
+                &profile,
+                &db,
+                deadline,
+                "p-999k_inbox",
+                arguments.clone(),
+            );
+            adapter.finish();
+            assert_eq!(found.as_ref(), Ok(&page), "{me} authorization {at}");
         }
     }
 }
@@ -706,53 +801,81 @@ fn an_inbox_page_waits_for_a_short_write() {
 /// the request.
 #[test]
 fn an_inbox_page_does_not_wait_longer_than_the_request() {
-    let (_directory, db) = queue();
-    store(&db, envelope(ME, PEER));
-    store(&db, envelope(PEER, ME));
-    let quiet = Fake::new();
-    let arguments = json!({"scope":"all"});
-    run(&quiet, &profile(), &db, "p-999k_inbox", arguments.clone()).unwrap();
-    // After the last authorization, the page reads no more rows.
-    for at in 1..quiet.count(Check::Authorize) {
-        let adapter = Writer::new(&db, at, Duration::from_millis(600));
-        let started = Instant::now();
-        let found = call(
-            &adapter,
-            &profile(),
-            &db,
-            started + Duration::from_millis(150),
-            "p-999k_inbox",
-            arguments.clone(),
-        );
-        let took = started.elapsed().as_millis();
-        adapter.finish();
-        assert_eq!(found, Err(DAMAGED), "authorization {at}");
-        assert!((150..450).contains(&took), "authorization {at}: {took} ms");
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        store(&db, envelope(me, PEER));
+        store(&db, envelope(PEER, me));
+        let quiet = Fake::of(me);
+        let arguments = json!({"scope":"all"});
+        run(&quiet, &profile, &db, "p-999k_inbox", arguments.clone()).unwrap();
+        // After the last authorization, the page reads no more rows.
+        for at in 1..quiet.count(Check::Authorize) {
+            let adapter = Writer::new(me, &db, at, Duration::from_millis(600));
+            let started = Instant::now();
+            let found = call(
+                &adapter,
+                &profile,
+                &db,
+                started + Duration::from_millis(150),
+                "p-999k_inbox",
+                arguments.clone(),
+            );
+            let took = started.elapsed().as_millis();
+            adapter.finish();
+            assert_eq!(found, Err(DAMAGED), "{me} authorization {at}");
+            assert!(
+                (150..450).contains(&took),
+                "{me} authorization {at}: {took} ms"
+            );
+        }
     }
+}
+
+/// The lock wait of a page and of a wait has the time of the request, not a shorter limit.
+#[test]
+fn a_page_and_a_wait_can_wait_for_a_write_of_two_seconds() {
+    std::thread::scope(|scope| {
+        for (me, _) in routes() {
+            for tool in ["p-999k_inbox", "p-999k_wait"] {
+                scope.spawn(move || {
+                    let (_, profile) = routes().into_iter().find(|(id, _)| *id == me).unwrap();
+                    let (_directory, db) = queue();
+                    let request = store(&db, envelope(PEER, me));
+                    let arguments = if tool == "p-999k_wait" {
+                        json!({"timeout_ms":0})
+                    } else {
+                        json!({})
+                    };
+                    let adapter = Writer::new(me, &db, 2, Duration::from_millis(2300));
+                    let deadline = Instant::now() + Duration::from_secs(9);
+                    let found = call(&adapter, &profile, &db, deadline, tool, arguments);
+                    adapter.finish();
+                    let found = found.unwrap_or_else(|fault| panic!("{me} {tool} {fault:?}"));
+                    assert!(found.to_string().contains(&request), "{me} {tool} {found}");
+                });
+            }
+        }
+    });
 }
 
 /// After the check found a message, the wait needs no lock. A second open of the queue would
 /// wait for this writer.
 #[test]
 fn a_found_message_does_not_wait_for_a_later_write() {
-    let (_directory, db) = queue();
-    let request = store(&db, envelope(PEER, ME));
-    let quiet = Fake::new();
-    run(&quiet, &profile(), &db, "p-999k_wait", json!({})).unwrap();
-    let last = quiet.count(Check::Authorize);
-    let adapter = Writer::new(&db, last, Duration::from_millis(600));
-    let started = Instant::now();
-    let deadline = started + Duration::from_secs(5);
-    let found = call(
-        &adapter,
-        &profile(),
-        &db,
-        deadline,
-        "p-999k_wait",
-        json!({}),
-    );
-    let took = started.elapsed();
-    adapter.finish();
-    assert_eq!(found.unwrap()["message"]["id"], request);
-    assert!(took < Duration::from_millis(400), "{took:?}");
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let request = store(&db, envelope(PEER, me));
+        let arguments = json!({"timeout_ms":0});
+        let quiet = Fake::of(me);
+        run(&quiet, &profile, &db, "p-999k_wait", arguments.clone()).unwrap();
+        let last = quiet.count(Check::Authorize);
+        let adapter = Writer::new(me, &db, last, Duration::from_millis(600));
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(5);
+        let found = call(&adapter, &profile, &db, deadline, "p-999k_wait", arguments);
+        let took = started.elapsed();
+        adapter.finish();
+        assert_eq!(found.unwrap()["message"]["id"], request, "{me}");
+        assert!(took < Duration::from_millis(400), "{me} {took:?}");
+    }
 }
