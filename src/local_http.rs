@@ -495,6 +495,17 @@ impl HubRoute {
             #[serde(default, rename = "isError")]
             is_error: bool,
         }
+        /// Only the code of an error. Its message and data are never kept.
+        #[derive(Deserialize)]
+        struct Refused {
+            error: Code,
+        }
+        #[derive(Deserialize)]
+        struct Code {
+            code: i64,
+        }
+        /// Dot gives this code with status 200 when the caller cancelled.
+        const CANCELLED: i64 = -32021;
         let status = match result {
             Ok(response) => response.status().as_u16(),
             Err((status, _)) => *status,
@@ -510,6 +521,11 @@ impl HubRoute {
         }
         let failed = match result {
             Ok(response) if response.status().is_success() => {
+                if serde_json::from_slice::<Refused>(response.body())
+                    .is_ok_and(|refused| refused.error.code == CANCELLED)
+                {
+                    return;
+                }
                 serde_json::from_slice::<Response>(response.body()).is_ok_and(|response| {
                     response.error.is_some() || response.result.is_some_and(|r| r.is_error)
                 })
@@ -1849,8 +1865,20 @@ mod tool_failure_tests {
             counts(),
             BTreeMap::from([("p-999k_read", count(5, 5)), ("unknown", count(2, 2))])
         );
+        // Dot reports a cancellation in an answer with status 200. It is not a failure, and it
+        // does not end a run of failures.
+        let failed = |code: i64| {
+            answer(
+                200,
+                json!({"error":{"code":code,"message":"private-text","data":{"x":1}}}),
+            )
+        };
+        route.count_tool_call(read.as_bytes(), &failed(-32021));
+        assert_eq!(counts()["p-999k_read"], count(5, 5));
+        route.count_tool_call(read.as_bytes(), &failed(-32603));
+        assert_eq!(counts()["p-999k_read"], count(6, 6));
         route.count_tool_call(read.as_bytes(), &answer(200, json!({"result":{}})));
-        assert_eq!(counts()["p-999k_read"], count(5, 0));
+        assert_eq!(counts()["p-999k_read"], count(6, 0));
         assert_eq!(counts()["unknown"], count(2, 2));
     }
 
