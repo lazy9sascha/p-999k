@@ -112,7 +112,12 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   16384 bytes for Muse and Grok Bot. The `correlation_id` has a maximum of 128
   bytes. A larger or blank value gives `invalid_input`. A repeat of a message
   that the queue already has continues to operate.
-- Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
+- Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself. Grok Bot
+  cannot send to itself, and it does not see an old message that it sent to
+  itself.
+- If the queue file becomes readable by other users while the hub runs, each
+  mailbox tool on every route gives HTTP 503 `auth_unavailable`. Set the mode
+  of the file to 600.
 - The mailbox tools give the same [error names](architecture.md#error-names) on
   every route. If a client of yours reads one of the old names, accept both:
 

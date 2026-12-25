@@ -50,6 +50,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("queue.db");
     let mut queue = Queue::open(&path).unwrap();
+    engine_route::private(&path);
     m::prepare(&path).unwrap();
     let body = "é".repeat(8192);
     assert_eq!(body.len(), 16384);
@@ -97,6 +98,7 @@ fn old_mail_does_not_hide_a_pending_request() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("queue.db");
     let mut queue = Queue::open(&path).unwrap();
+    engine_route::private(&path);
     m::prepare(&path).unwrap();
     for _ in 0..150 {
         queue.send(envelope("alice", "elsewhere")).unwrap();
@@ -137,6 +139,7 @@ fn grok_wake_accepts_pending_ordinary_and_valid_terminal_in_the_same_scope() {
         .unwrap();
     let db = dir.path().join("queue.db");
     let mut queue = Queue::open(&db).unwrap();
+    engine_route::private(&db);
     m::prepare(&db).unwrap();
     let ordinary = queue.send(envelope("alice", "grok-bot")).unwrap().message;
     let parent = queue.send(envelope("grok-bot", "alice")).unwrap().message;

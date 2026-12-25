@@ -3,7 +3,7 @@ use super::Fault;
 use crate::auth::{
     RETIRED_SENDERS_CODE, presented_token_digest, public_policy_fault, retired_senders_present,
 };
-use p_999k::{grok_mailbox::GrokScope, registration::load_registrations};
+use p_999k::{grok_mailbox::GrokScope, registration::active_peers};
 use serde::Deserialize;
 use std::{collections::HashSet, path::Path};
 use subtle::ConstantTimeEq;
@@ -72,14 +72,6 @@ impl GrokPrincipal {
     }
 }
 
-fn grok_sender(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-}
-
 // FIXME(yagni): load_grok/authenticate_grok copy load_muse/authenticate_muse in auth.rs - one shared single-principal loader is enough
 fn load_grok(path: &Path) -> Result<(GrokPrincipal, [u8; 32]), Fault> {
     let fail = (503, "auth_unavailable");
@@ -145,27 +137,12 @@ pub(super) fn local_grok_scope(path: &Path, operation: GrokOperation) -> Result<
     load_grok(path)?.0.scope(operation)
 }
 
+/// The active peers. GrokBot is not its own peer.
 fn grok_registered_peers(principal: &GrokPrincipal) -> Result<Vec<String>, Fault> {
     let path = principal
         .registration_path()
-        .map(Path::new)
-        .filter(|path| path.is_absolute())
         .ok_or((503, "auth_unavailable"))?;
-    let registered = load_registrations(path)?;
-    if !registered
-        .0
-        .get("grok-bot")
-        .is_some_and(|e| !e.revoked && e.mailbox == "grok-bot")
-    {
-        return Err((403, "forbidden"));
-    }
-    Ok(registered
-        .0
-        .into_iter()
-        .filter_map(|(id, entry)| {
-            (!entry.revoked && entry.mailbox == id && grok_sender(&id)).then_some(id)
-        })
-        .collect())
+    active_peers(Path::new(path), "grok-bot")
 }
 
 #[cfg(test)]

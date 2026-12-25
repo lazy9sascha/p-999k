@@ -18,8 +18,6 @@ pub fn profile() -> Profile {
         compatibility: Compatibility {
             envelope: false,
             sent_envelope: false,
-            registered: false,
-            dot: true,
         },
     }
 }

@@ -41,6 +41,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("queue.db");
         drop(Queue::open(&path).unwrap());
+        engine_route::private(&path);
         assert!(!m::is_prepared(&path).unwrap());
         m::prepare(&path).unwrap();
         assert!(m::is_prepared(&path).unwrap());

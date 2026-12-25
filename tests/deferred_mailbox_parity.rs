@@ -42,6 +42,7 @@ fn agents_share_queue_but_not_messages_or_reply_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("queue.db");
     let mut queue = Queue::open(&db).unwrap();
+    engine_route::private(&db);
     for mailbox in ["muse", "grok-bot"] {
         prepare(&db, mailbox);
     }
@@ -82,22 +83,18 @@ fn deadline() -> std::time::Instant {
 }
 
 #[test]
-fn existing_scope_differences_and_unbounded_peer_counts_remain() {
+fn a_mailbox_is_not_its_own_peer_and_the_number_of_peers_has_no_limit() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("queue.db");
     drop(Queue::open(&db).unwrap());
+    engine_route::private(&db);
     for mailbox in ["muse", "grok-bot"] {
         prepare(&db, mailbox);
+        assert_eq!(
+            engine_route::check(mailbox, &db, &[mailbox.into()], None, deadline()).unwrap_err(),
+            "forbidden"
+        );
     }
-    assert_eq!(
-        engine_route::check("muse", &db, &["muse".into()], None, deadline()).unwrap_err(),
-        "forbidden"
-    );
-    assert!(
-        engine_route::check("grok-bot", &db, &["grok-bot".into()], None, deadline())
-            .unwrap()
-            .is_none()
-    );
     for peers in [vec![], (0..64).map(|i| format!("peer-{i}")).collect()] {
         assert!(
             engine_route::check("muse", &db, &peers, None, deadline())
@@ -118,6 +115,7 @@ fn both_agents_roll_back_reply_and_ack_on_final_authority_failure() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("queue.db");
         let mut queue = Queue::open(&db).unwrap();
+        engine_route::private(&db);
         prepare(&db, mailbox);
         let id = send(&mut queue, mailbox);
         let mut checks = 0;

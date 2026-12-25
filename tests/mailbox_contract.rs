@@ -703,6 +703,86 @@ fn no_mailbox_is_its_own_recipient() {
     .finish();
 }
 
+/// A mailbox with a reply table is not its own peer, and the private routes accept no request.
+#[test]
+fn a_mailbox_with_a_reply_table_cannot_send_to_itself() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        if !has_reply_table(profile) && !profile.private_only {
+            return;
+        }
+        let sent = json!({"recipient":profile.id,"body":"hello","idempotency_key":"self"});
+        let reply = hub.call(profile, "send", &sent).value;
+        if !reply
+            .as_ref()
+            .is_err_and(|error| refuses(error, "forbidden"))
+        {
+            failures.0.push(format!("{}: {reply:?}", profile.id));
+        }
+    })
+    .finish();
+    assert!(hub.delivery_state().is_empty());
+}
+
+/// The hub does not start with a queue file that others can read, and no tool uses it later.
+#[test]
+fn a_queue_file_that_others_can_read_stops_every_route() {
+    let hub = Hub::start();
+    hub.insert(routes().map(good).collect());
+    let before = hub.delivery_state();
+    let mode = |mode| fs::set_permissions(&hub.db, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o640);
+    on_every_route(|profile, failures| {
+        let id = format!("good-{}", profile.id);
+        for (tool, arguments) in [
+            ("inbox", json!({})),
+            ("recipients", json!({})),
+            ("wait", json!({"timeout_ms":0})),
+            ("read", json!({"message_id":id})),
+            ("read_thread", json!({"conversation_id":id})),
+            ("confirm_terminal", json!({"message_id":id})),
+            ("reply", json!({"message_id":id,"body":"done"})),
+            (
+                "send",
+                json!({"recipient":"peer","body":"hello","idempotency_key":"key"}),
+            ),
+        ] {
+            let reply = hub.call(profile, tool, &arguments).value;
+            if !reply.as_ref().is_err_and(|error| {
+                error.starts_with("HTTP 503 ") && error.contains("auth_unavailable")
+            }) {
+                failures
+                    .0
+                    .push(format!("{} / {tool}: {reply:?}", profile.id));
+            }
+        }
+    })
+    .finish();
+    let start = Command::new(env!("CARGO_BIN_EXE_999k"))
+        .env_clear()
+        .args(["serve-hub", "--queue"])
+        .arg(&hub.db)
+        .args(["--port", "1", "--seconds", "1", "--profiles-file"])
+        .arg(hub.home.path().join("profiles.json"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&start.stderr);
+    assert!(
+        !start.status.success() && error.contains("private database required"),
+        "{error}"
+    );
+    mode(0o600);
+    assert_eq!(hub.delivery_state(), before);
+    on_every_route(|profile, failures| {
+        let arguments = json!({"message_id":format!("good-{}", profile.id)});
+        if let Err(error) = hub.call(profile, "read", &arguments).value {
+            failures.0.push(format!("{}: {error}", profile.id));
+        }
+    })
+    .finish();
+}
+
 /// One stored value that is wrong, as the SQL that writes it. `open` is false when the
 /// value itself says that the row is handled or dead.
 struct Damage {

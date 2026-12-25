@@ -289,7 +289,9 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 | Part | Content |
 | --- | --- |
 | Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `waits()` gives the one count of blocking waits that all the routes of the hub share. |
-| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the message of `p-999k_read` and `p-999k_wait`, and `sent_envelope` keeps it in the message of `p-999k_send`. The `registered` and `dot` flags keep the old checks of the queue file. |
+| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the message of `p-999k_read` and `p-999k_wait`, and `sent_envelope` keeps it in the message of `p-999k_send`. |
+
+The hub does not start with a queue file that other users can read. The engine also checks the file at each call, and gives HTTP 503 `auth_unavailable`.
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 

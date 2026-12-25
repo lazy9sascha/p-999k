@@ -278,10 +278,9 @@ impl Mailbox {
         plain
     }
     fn scope_valid(&self, s: &[String]) -> Result<()> {
-        if s.iter().any(|value| {
-            identifier(value).is_err()
-                || matches!(self.table, ReplyTable::Muse) && value == self.name()
-        }) {
+        if s.iter()
+            .any(|value| identifier(value).is_err() || value == self.name())
+        {
             return Err(MailboxError::new("forbidden"));
         }
         Ok(())

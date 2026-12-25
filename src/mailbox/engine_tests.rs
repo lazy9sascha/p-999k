@@ -92,8 +92,6 @@ fn profile() -> Profile {
         compatibility: Compatibility {
             envelope: true,
             sent_envelope: true,
-            registered: false,
-            dot: false,
         },
     }
 }
@@ -478,7 +476,7 @@ fn a_profile_whose_reply_table_is_absent_changes_nothing() {
     }
 }
 
-/// A different process holds the queue for longer than the call waits.
+/// A different process holds the queue for longer than the request.
 #[test]
 fn a_locked_queue_is_a_storage_fault_on_every_route() {
     let routes = routes();
@@ -499,7 +497,8 @@ fn a_locked_queue_is_a_storage_fault_on_every_route() {
                     ),
                     ("p-999k_read_thread", json!({"conversation_id":id})),
                 ] {
-                    let result = run(&Fake::of(me), profile, &db, tool, arguments);
+                    let deadline = Instant::now() + Duration::from_millis(100);
+                    let result = call(&Fake::of(me), profile, &db, deadline, tool, arguments);
                     assert_eq!(result, Err(STORAGE), "{me} {tool}");
                 }
             });
@@ -516,8 +515,6 @@ fn the_envelope_flag_selects_the_shape_of_a_message() {
             compatibility: Compatibility {
                 envelope,
                 sent_envelope: envelope,
-                registered: false,
-                dot: false,
             },
             ..profile()
         };

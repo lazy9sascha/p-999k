@@ -274,6 +274,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         drop(Queue::open(&db).unwrap());
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         grok_mailbox::prepare(&db).unwrap();
         let policy = dir.path().join("policy.json");
         let registry = dir.path().join("registration.json");
@@ -341,6 +342,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         let mut queue = Queue::open(&db).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         grok_mailbox::prepare(&db).unwrap();
         let registry = dir.path().join("registration.json");
         let mut entries = json!({"grok-bot":{"mailbox":"grok-bot","revoked":false},"hermes":{"mailbox":"hermes","revoked":false}});
@@ -545,6 +547,7 @@ mod grok_authority_tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         drop(Queue::open(&db).unwrap());
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         grok_mailbox::prepare(&db).unwrap();
         let registry = dir.path().join("registration.json");
         let policy = dir.path().join("policy.json");

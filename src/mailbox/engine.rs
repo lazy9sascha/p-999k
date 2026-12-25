@@ -39,8 +39,6 @@ const INTERNAL: Fault = (500, "internal_error");
 /// The largest answer that a route can store, except where the profile gives a smaller limit.
 pub const MAX_REPLY_BYTES: usize = 16384;
 const MAX_ID_BYTES: usize = 128;
-/// The lock wait of one exact read by a client with [`Compatibility::dot`].
-const DOT_READ_LOCK_LIMIT: Duration = Duration::from_millis(50);
 
 /// The eight mailbox tools.
 pub const TOOLS: [&str; 8] = [
@@ -109,12 +107,6 @@ pub struct Compatibility {
     pub envelope: bool,
     /// The message of a `send` also has its nested `envelope`.
     pub sent_envelope: bool,
-    /// The registered mailboxes, Muse and GrokBot. A queue file that others can read stops only
-    /// `read_thread`.
-    pub registered: bool,
-    /// Dot. An exact read waits only 50 milliseconds for a lock. A queue file that others can
-    /// read stops nothing.
-    pub dot: bool,
 }
 
 /// Run one tool call for the route of `adapter`.
@@ -134,9 +126,8 @@ pub fn call(
     if !arguments.is_object() {
         return Err(INVALID_FIELDS);
     }
-    if !profile.compatibility.registered && !profile.compatibility.dot {
-        private_file::open_private_file(db)?;
-    }
+    // The hub also refuses to start with a queue file that others can read.
+    private_file::open_private_file(db)?;
     let call = Call {
         adapter,
         profile,
@@ -172,13 +163,9 @@ impl<A: Adapter> Call<'_, A> {
         self.adapter.authorize(operations)
     }
 
+    /// The queue. Its lock waits end with the request.
     fn queue(&self) -> Result<Queue, Fault> {
-        Queue::open_existing(self.db).map_err(|_| STORAGE)
-    }
-
-    /// The queue of a check or a page. Its lock waits end with the request.
-    fn queue_until(&self, deadline: Instant) -> Result<Queue, Fault> {
-        Queue::open_existing_until(self.db, deadline).map_err(|_| STORAGE)
+        Queue::open_existing_until(self.db, self.deadline).map_err(|_| STORAGE)
     }
 
     /// The reader and the reply transaction of a mailbox with its own reply table.
@@ -189,17 +176,9 @@ impl<A: Adapter> Call<'_, A> {
         })
     }
 
-    fn dot(&self) -> bool {
-        self.profile.compatibility.dot
-    }
-
-    /// The lock wait of an operation. Only Dot limits it to the time of the request.
-    fn lock_wait(&self, limit: Duration) -> Duration {
-        if self.dot() {
-            lock_budget(self.deadline, limit)
-        } else {
-            deferred_mailbox::LOCK_LIMIT
-        }
+    /// The lock wait of one operation on a reply table. It ends with the request.
+    fn lock_wait(&self) -> Duration {
+        lock_budget(self.deadline, deferred_mailbox::LOCK_LIMIT)
     }
 
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
@@ -207,7 +186,7 @@ impl<A: Adapter> Call<'_, A> {
             return self.deferred_inbox(mailbox, arguments);
         }
         self.enter(&[Operation::Read])?;
-        let queue = self.queue_until(self.deadline)?;
+        let queue = self.queue()?;
         inbox_page::list_with(
             self.db,
             self.mailbox,
@@ -249,10 +228,7 @@ impl<A: Adapter> Call<'_, A> {
             arguments,
             self.deadline,
             || Ok(self.enter(&[Operation::Read])?.read_peers),
-            || {
-                // Dot gives an empty page also when its reply table does not exist.
-                if self.dot() { Ok(()) } else { open().map(drop) }
-            },
+            || open().map(drop),
             |id, peers| {
                 mailbox
                     .listed(open()?, id, peers, self.deadline)
@@ -325,7 +301,7 @@ impl<A: Adapter> Call<'_, A> {
                         .map(json)
                         .transpose();
                 }
-                let mut queue = self.queue_until(self.deadline)?;
+                let mut queue = self.queue()?;
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
                     .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?
@@ -349,7 +325,7 @@ impl<A: Adapter> Call<'_, A> {
         if let Some(mailbox) = self.deferred() {
             let peers = self.enter(&[Operation::Read])?.read_peers;
             let message = mailbox
-                .read(self.db, id, &peers, self.lock_wait(DOT_READ_LOCK_LIMIT))
+                .read(self.db, id, &peers, self.lock_wait())
                 .map_err(deferred_fault)?;
             let peers = self.enter(&[Operation::Read])?.read_peers;
             if !peers.contains(&message.sender) {
@@ -387,30 +363,18 @@ impl<A: Adapter> Call<'_, A> {
             }
         };
         if let Some(mailbox) = self.deferred() {
-            // Its reader has stricter limits. A confirmation must not show a row that a read
-            // refuses.
-            let lock_wait = self.lock_wait(deferred_mailbox::LOCK_LIMIT);
-            let (sender, answer) = if self.dot() {
-                // It also confirms an answer with a damaged conversation context.
-                mailbox.kind(self.db, id, &peers, lock_wait)
-            } else {
-                mailbox
-                    .read(self.db, id, &peers, lock_wait)
-                    .map(|message| (message.sender, message.in_reply_to.is_some()))
-            }
-            .map_err(deferred_fault)?;
+            // This reader has stricter limits, and a confirmation must not show a message that it
+            // refuses. A damaged reply table or conversation context does not stop a confirmation.
+            let (sender, answer) = mailbox
+                .kind(self.db, id, &peers, self.lock_wait())
+                .map_err(deferred_fault)?;
             if !answer {
                 visible(&sender)?;
                 return Err((400, "terminal_answer_required"));
             }
         }
         let refused = Refusal::default();
-        let mut queue = if self.dot() {
-            let until = Instant::now() + deferred_mailbox::LOCK_LIMIT;
-            self.queue_until(self.deadline.min(until))?
-        } else {
-            self.queue()?
-        };
+        let mut queue = self.queue()?;
         let duplicate = queue
             .confirm_terminal_checked(self.mailbox, id, |sender| refused.keep(visible(sender)))
             .map_err(|error| refused.or(confirmation_fault(error)))?;
@@ -435,7 +399,7 @@ impl<A: Adapter> Call<'_, A> {
                     self.db,
                     &id,
                     (&reply.body, self.profile.reply_limit),
-                    self.lock_wait(deferred_mailbox::LOCK_LIMIT),
+                    self.lock_wait(),
                     authorize,
                 )
                 .map_err(deferred_fault)

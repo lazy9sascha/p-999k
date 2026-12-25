@@ -10,11 +10,20 @@ use p_999k::{
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
+    fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant},
 };
 
 pub type Result<T> = std::result::Result<T, &'static str>;
+
+/// Make the queue file private, as the hub and the engine need it.
+pub fn private(db: &Path) {
+    let mode = |path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    mode(db.parent().unwrap(), 0o700);
+    mode(db, 0o600);
+}
 
 struct Route<'a, F> {
     mailbox: &'a str,

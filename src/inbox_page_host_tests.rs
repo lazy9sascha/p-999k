@@ -22,6 +22,7 @@ impl Fixture {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         let mut q = Queue::open(&db).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         for sender in ["dot", "blocked", "dot"] {
             q.send(Envelope {
                 sender: sender.into(),

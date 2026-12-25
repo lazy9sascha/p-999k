@@ -168,8 +168,6 @@ impl Profile {
             compatibility: engine::Compatibility {
                 envelope: true,
                 sent_envelope: true,
-                registered: false,
-                dot: false,
             },
         }
     }
