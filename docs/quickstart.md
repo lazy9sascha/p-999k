@@ -107,6 +107,11 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   or use `timeout_ms: 0`. A wait with `in_reply_to` no longer meets the other
   wait of its mailbox.
 - Two linked answers to one question give the error `reconciliation_required`.
+- The generic `/messages/send` and the `p-999k_send` tool of `/mcp` obey the
+  limits of the mailbox tools. A new request has a maximum of 8192 bytes, or
+  16384 bytes for Muse and Grok Bot. The `correlation_id` has a maximum of 128
+  bytes. A larger or blank value gives `invalid_input`. A repeat of a message
+  that the queue already has continues to operate.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).

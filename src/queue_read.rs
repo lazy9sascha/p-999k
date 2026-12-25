@@ -3,10 +3,10 @@ use crate::conversation::{
     ThreadMessage, ThreadPage, ThreadRead, ThreadScope, VISIBLE, identifier,
 };
 use crate::{
-    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
-    MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue, Result, nonempty,
-    now_ms, open_mail::is_row_fault, private_file, py_strip_empty, read_message, runtime_admission,
-    validate_queue_journal, validate_schema,
+    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Envelope, Error,
+    LinkedReplyTrace, MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue,
+    Result, nonempty, now_ms, open_mail::is_row_fault, private_file, py_strip_empty, read_message,
+    runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -122,6 +122,19 @@ pub(crate) fn sent_request_available(
 }
 
 impl Queue {
+    /// Whether the queue has a message with the sender, the recipient and the key of this one.
+    pub fn has_key_of(&self, envelope: &Envelope) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages
+             WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)",
+            params![
+                envelope.sender,
+                envelope.recipient,
+                envelope.idempotency_key
+            ],
+            |row| row.get(0),
+        )?)
+    }
     pub fn check_pending_limit(
         &self,
         sender: &str,

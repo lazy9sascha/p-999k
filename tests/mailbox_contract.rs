@@ -1499,54 +1499,161 @@ fn a_route_does_not_show_which_original_exists() {
     .finish();
 }
 
-/// The limits of the generic routes apply to new messages. A sender that lost its receipt
-/// can repeat a stored message that a peer route does not accept.
-#[test]
-fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
+/// A hub with the generic routes. `sender` can send to each mailbox.
+fn generic_hub() -> Hub {
     let (home, db) = empty_home();
     let policy = home.path().join("generic.json");
+    let recipients: Vec<_> = routes().map(|profile| profile.id).collect();
     private(
         &policy,
         &json!({"principals":[{"id":"sender","token_sha256":digest("test-generic"),
-            "operations":["send"],"send_to":["codex-cloud"],"mailboxes":[],"revoked":false}]}),
+            "operations":["send"],"send_to":recipients,"mailboxes":[],"revoked":false}]}),
     );
-    let hub = Hub::serve(home, db, &["--auth-policy", policy.to_str().unwrap()]);
-    let stored = Envelope {
-        sender: "sender".into(),
-        recipient: "codex-cloud".into(),
-        body: "x".repeat(9000),
-        correlation_id: Some("c".repeat(200)),
-        in_reply_to: None,
-        idempotency_key: Some("one-key".into()),
+    Hub::serve(home, db, &["--auth-policy", policy.to_str().unwrap()])
+}
+
+fn generic_send(hub: &Hub, envelope: &Envelope) -> (u16, Value) {
+    p_999k::hub_http::post(
+        hub.port,
+        "/messages/send",
+        "test-generic",
+        &serde_json::to_value(envelope).unwrap(),
+    )
+    .unwrap()
+}
+
+/// The generic send stores a new message only when the peer routes can store one like it.
+#[test]
+fn the_generic_send_obeys_the_limits_of_the_peer_routes() {
+    let hub = generic_hub();
+    let stored = || -> i64 {
+        Connection::open(&hub.db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .unwrap()
     };
-    let id = Queue::open_existing(&hub.db)
-        .unwrap()
-        .send(stored.clone())
-        .unwrap()
-        .message
-        .id;
-    let send = |envelope: &Envelope| {
-        p_999k::hub_http::post(
-            hub.port,
-            "/messages/send",
-            "test-generic",
-            &serde_json::to_value(envelope).unwrap(),
-        )
-        .unwrap()
-    };
-    let (status, repeated) = send(&stored);
-    assert_eq!(status, 200, "{repeated}");
-    assert_eq!(repeated["duplicate"], true);
-    assert_eq!(repeated["message"]["id"], id);
-    let changed = Envelope {
-        body: "changed".into(),
-        ..stored
-    };
-    let (status, conflict) = send(&changed);
-    assert_eq!(
-        (status, &conflict["error"]["code"]),
-        (409, &json!("conflict"))
-    );
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let strict = matches!(profile.adapter, Adapter::Muse | Adapter::Grok);
+        // The body, the correlation, the link, and whether the queue stores the message.
+        for (name, body, correlation, linked, accepted) in [
+            ("a blank body", " \n".to_owned(), None, false, false),
+            ("the largest body", "x".repeat(8192), None, false, true),
+            (
+                "two bytes for a letter",
+                "é".repeat(4097),
+                None,
+                false,
+                strict,
+            ),
+            ("one byte more", "x".repeat(8193), None, false, strict),
+            ("a larger answer", "x".repeat(8193), None, true, true),
+            ("a blank answer", " ".to_owned(), None, true, false),
+            (
+                "a correlation",
+                "x".into(),
+                Some("c".repeat(128)),
+                false,
+                true,
+            ),
+            (
+                "a long correlation",
+                "x".into(),
+                Some("c".repeat(129)),
+                false,
+                false,
+            ),
+            (
+                "a blank correlation",
+                "x".into(),
+                Some(" ".into()),
+                false,
+                false,
+            ),
+            (
+                "a space in it",
+                "x".into(),
+                Some("a b".into()),
+                false,
+                !strict,
+            ),
+        ] {
+            for key in [None, Some(format!("{name}-{}", profile.id))] {
+                let before = stored();
+                let (status, reply) = generic_send(
+                    &hub,
+                    &Envelope {
+                        sender: "sender".into(),
+                        recipient: profile.id.into(),
+                        body: body.clone(),
+                        correlation_id: correlation.clone(),
+                        in_reply_to: linked.then(|| "a-question".into()),
+                        idempotency_key: key,
+                    },
+                );
+                let as_wanted = if accepted {
+                    status == 200 && stored() == before + 1
+                } else {
+                    (status, &reply["error"]["code"]) == (400, &json!("invalid_input"))
+                        && stored() == before
+                };
+                if !as_wanted {
+                    failures
+                        .0
+                        .push(format!("{} / {name}: HTTP {status}", profile.id));
+                }
+            }
+        }
+    }
+    failures.finish();
+}
+
+/// An older hub accepted larger messages. Their repeats have no limit, and a changed one is
+/// a conflict.
+#[test]
+fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
+    let hub = generic_hub();
+    for profile in routes() {
+        let stored = Envelope {
+            sender: "sender".into(),
+            recipient: profile.id.into(),
+            body: "x".repeat(9000),
+            correlation_id: Some("c".repeat(200)),
+            in_reply_to: None,
+            idempotency_key: Some("one-key".into()),
+        };
+        let id = Queue::open_existing(&hub.db)
+            .unwrap()
+            .send(stored.clone())
+            .unwrap()
+            .message
+            .id;
+        let (status, repeated) = generic_send(&hub, &stored);
+        assert_eq!(status, 200, "{}: {repeated}", profile.id);
+        assert_eq!(repeated["duplicate"], true);
+        assert_eq!(repeated["message"]["id"], id);
+        for body in ["changed".to_owned(), "y".repeat(9000)] {
+            let changed = Envelope {
+                body,
+                ..stored.clone()
+            };
+            let (status, conflict) = generic_send(&hub, &changed);
+            let code = &conflict["error"]["code"];
+            assert_eq!((status, code), (409, &json!("conflict")), "{}", profile.id);
+        }
+        let other_key = Envelope {
+            idempotency_key: Some("other-key".into()),
+            ..stored
+        };
+        let (status, refused) = generic_send(&hub, &other_key);
+        let code = &refused["error"]["code"];
+        assert_eq!(
+            (status, code),
+            (400, &json!("invalid_input")),
+            "{}",
+            profile.id
+        );
+    }
 }
 
 /// The size of a stored request, and whether each reader shows it.

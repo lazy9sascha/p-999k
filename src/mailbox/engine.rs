@@ -805,7 +805,7 @@ fn json(value: impl Serialize) -> Result<Value, Fault> {
     serde_json::to_value(value).map_err(|_| INTERNAL)
 }
 
-fn valid_name(value: &str) -> bool {
+pub(crate) fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
 }
 

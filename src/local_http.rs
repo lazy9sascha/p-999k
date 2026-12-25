@@ -9,7 +9,10 @@ use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
 };
-use p_999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
+use p_999k::{
+    mailbox_tools::generic_message_is_writable, mcp_request::check_streamable_mailbox_body,
+    muse_mailbox,
+};
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
@@ -229,19 +232,19 @@ fn send_message(
     principal.operation(Operation::Send)?;
     principal.identity(&body.sender)?;
     principal.target(&body.recipient)?;
-    serde_json::to_value(
-        queue
-            .send(Envelope {
-                sender: body.sender,
-                recipient: body.recipient,
-                body: body.body,
-                correlation_id: body.correlation_id,
-                in_reply_to: body.in_reply_to,
-                idempotency_key: body.idempotency_key,
-            })
-            .map_err(mapped)?,
-    )
-    .map_err(|_| (500, "internal_error"))
+    let envelope = Envelope {
+        sender: body.sender,
+        recipient: body.recipient,
+        body: body.body,
+        correlation_id: body.correlation_id,
+        in_reply_to: body.in_reply_to,
+        idempotency_key: body.idempotency_key,
+    };
+    // The limits are for new messages. The queue decides about the repeat of a stored one.
+    if !generic_message_is_writable(&envelope) && !queue.has_key_of(&envelope).map_err(mapped)? {
+        return Err((400, "invalid_input"));
+    }
+    serde_json::to_value(queue.send(envelope).map_err(mapped)?).map_err(|_| (500, "internal_error"))
 }
 
 fn dispatch(

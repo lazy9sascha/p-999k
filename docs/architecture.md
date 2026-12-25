@@ -274,7 +274,11 @@ adapter's mailbox policy, registration, and limits.
 A route whose policy is missing returns `404 profile_disabled`.
 `run` loads the configured profiles. `serve-hub` accepts explicit policy
 and registration paths. The older generic routes (`/mcp`, `/rpc/*`,
-and `/messages/send`) require `--auth-policy`.
+and `/messages/send`) require `--auth-policy`. A new message through
+`/messages/send` or the `p-999k_send` tool of `/mcp` obeys the body and
+`correlation_id` limits of the mailbox tools. A linked message has the limit of
+an answer. A message above a limit gives `invalid_input`. The limits do not
+apply to a repeat with the idempotency key of a stored message.
 
 For sandbox use, named local profiles are registered from a dedicated private home and share the same mailbox handler. They are not in the built-in catalog and are never loaded by the runner. The explicit bounded loopback listener keeps them separate from built-in roles. See [local mailbox setup](configuration.md#stage-local-mailboxes).
 

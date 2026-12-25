@@ -1,7 +1,8 @@
 //! Common ordinary-mailbox MCP catalog. Native adapters only adapt host binding.
 use crate::{
-    MAX_REQUEST_WRITE_BYTES, deferred_mailbox,
+    Envelope, MAX_REQUEST_WRITE_BYTES, deferred_mailbox, dot_mailbox,
     mailbox_catalog::{self, Adapter},
+    mailbox_engine::{self, valid_name},
     old_names,
 };
 use serde_json::{Value, json};
@@ -112,6 +113,20 @@ pub fn correlation_is_readable(sender: &str, recipient: &str, value: &str) -> bo
 /// Match the common write limit of a request and the existing mailbox definition of blank.
 pub fn common_ordinary_body_is_valid(body: &str) -> bool {
     deferred_mailbox::body(body, MAX_REQUEST_WRITE_BYTES).is_ok()
+}
+
+/// Whether the body and the correlation of a new generic message obey the limits of the
+/// mailbox tools. A linked message has the limit of an answer from the same sender.
+pub fn generic_message_is_writable(message: &Envelope) -> bool {
+    let limit = match (&message.in_reply_to, message.sender.as_str()) {
+        (None, _) => request_write_limit(&message.recipient),
+        (Some(_), "dot") => dot_mailbox::MAX_REPLY_BYTES,
+        (Some(_), _) => mailbox_engine::MAX_REPLY_BYTES,
+    };
+    deferred_mailbox::body(&message.body, limit).is_ok()
+        && message.correlation_id.as_deref().is_none_or(|value| {
+            valid_name(value) && correlation_is_readable(&message.sender, &message.recipient, value)
+        })
 }
 
 pub const READ_THREAD: &str = "p-999k_read_thread";
