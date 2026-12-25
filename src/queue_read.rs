@@ -198,8 +198,8 @@ impl Queue {
         nonempty(recipient)?;
         let message = ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)?;
         runtime_admission::validate_terminal(&self.connection, id, recipient)?;
-        let (acked, attempts, lease_until, reply_id, dead_lettered): (bool, i64, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
-            "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN
+        let (acked, claimed, lease_until, reply_id, dead_lettered): (bool, bool, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
+            "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts<>0 OR m.receipt IS NOT NULL,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN
              (SELECT r.id FROM messages r WHERE r.sender=m.recipient AND r.recipient=m.sender AND r.in_reply_to=m.id
               AND r.correlation_id=COALESCE(m.correlation_id,m.id) AND r.idempotency_key='gw-reply-'||m.id
               AND length(CAST(r.id AS BLOB))<=128 AND NOT EXISTS(SELECT 1 FROM rpc_requests p WHERE p.message_id=r.id) LIMIT 1) END,
@@ -208,6 +208,7 @@ impl Queue {
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
         )?;
         let observed_at = now_ms()?;
+        let leased = lease_until.is_some_and(|until| until > observed_at);
         let e = message.envelope;
         let state = if dead_lettered.is_some() {
             "dead_lettered"
@@ -217,12 +218,10 @@ impl Queue {
             "replied"
         } else if acked {
             "acknowledged"
-        } else if attempts > 0 {
-            if lease_until.is_some_and(|until| until > observed_at) {
-                "claimed"
-            } else {
-                "reconciliation_required"
-            }
+        } else if leased {
+            "claimed"
+        } else if claimed || self.has_linked_message(id, &e.sender, recipient)? {
+            "reconciliation_required"
         } else {
             "pending"
         };
@@ -230,6 +229,18 @@ impl Queue {
             serde_json::json!({"id":message.id,"sender":e.sender,"recipient":e.recipient,
             "message_id":message.id,"conversation_id":message.conversation_id,"correlation_id":e.correlation_id,"in_reply_to":e.in_reply_to,"state":state,"reply_id":reply_id}),
         )
+    }
+    /// Whether a message already answers the open request `id`, or has the key of its answer. A
+    /// reply stores the answer with the ACK, so this one came from a different path. Then
+    /// `p-999k_reply` refuses a new answer.
+    fn has_linked_message(&self, id: &str, sender: &str, recipient: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE in_reply_to=?1)
+             OR EXISTS(SELECT 1 FROM messages WHERE sender=?3 AND recipient=?2
+                 AND idempotency_key='gw-reply-'||?1)",
+            params![id, sender, recipient],
+            |row| row.get(0),
+        )?)
     }
     /// Newest page first; each returned page is in queue order.
     /// Zero visible rows are indistinguishable from an unknown conversation.

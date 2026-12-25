@@ -328,6 +328,19 @@ The results have one shape on every route:
 
 A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recipient`, `body`, `correlation_id`, `in_reply_to`, `state`, `reply_id` and `created_at_ms`. An absent value is null. The shared routes also give the older nested `envelope`. New clients do not need it.
 
+`state` in a message or an inbox entry has one meaning on every route:
+
+| `state` | Meaning |
+| --- | --- |
+| `pending` | An open request. `p-999k_wait` can return it, and `p-999k_reply` can accept an answer. |
+| `claimed` | A different worker holds the request. |
+| `acknowledged` | The request is complete without a stored answer. |
+| `replied` | The answer is stored. `reply_id` is its ID. |
+| `reply_received` | An answer to a request of this mailbox. |
+| `reconciliation_required` | `p-999k_reply` refuses the request, because its stored values do not agree. For example, it has an answer without an ACK. A wait can still return that request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+
+`claimed` on Dot includes a claim that ended. The shared routes call that `reconciliation_required`.
+
 `p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender.
 
 - With `in_reply_to`, it returns only the answer to that question. The question

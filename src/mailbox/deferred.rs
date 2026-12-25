@@ -202,7 +202,7 @@ impl Original {
 }
 
 /// The mailbox that owns a reply table. The table also selects the rules for a stored row: Dot
-/// has rows from a time when its names had fewer limits, and shows no claim of its requests.
+/// has rows from a time when its names had fewer limits, and names a claimed or acknowledged request.
 #[derive(Clone, Copy)]
 pub(crate) struct Mailbox {
     pub table: ReplyTable,
@@ -384,6 +384,26 @@ impl Mailbox {
         )
         .optional()
     }
+    /// Whether this mailbox has an answer to the request `id` that `reply` did not store. Then
+    /// `reply` refuses a new one.
+    fn has_other_answer(&self, c: &Connection, id: &str, sender: &str) -> rusqlite::Result<bool> {
+        // For Dot, a stored answer to a different peer also stops a second one.
+        let to_sender = if self.is_dot() {
+            ""
+        } else {
+            "AND recipient=?2"
+        };
+        c.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE sender='{mailbox}'
+                 AND (in_reply_to=?1 {to_sender}
+                     OR recipient=?2 AND idempotency_key='gw-reply-'||?1))",
+                mailbox = self.name()
+            ),
+            [id, sender],
+            |r| r.get(0),
+        )
+    }
     /// What a client sees, or none when a value that it needs is damaged.
     fn observed(
         &self,
@@ -422,7 +442,15 @@ impl Mailbox {
             "reply_received"
         } else if reply_id.is_some() {
             "replied"
-        } else if !self.is_dot() && r.claimed(now_ms()?) {
+        } else if self.is_dot() && r.acknowledged.is_some() {
+            "acknowledged"
+        } else if r.claimed(now_ms()?) {
+            if self.is_dot() {
+                "claimed"
+            } else {
+                "reconciliation_required"
+            }
+        } else if self.has_other_answer(c, &r.id, &r.sender)? {
             "reconciliation_required"
         } else {
             "pending"

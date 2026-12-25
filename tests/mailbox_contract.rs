@@ -1584,6 +1584,111 @@ fn every_route_gives_the_same_result_shapes() {
     .finish();
 }
 
+/// `pending` has one meaning: a wait returns the request and `reply` accepts it.
+#[test]
+fn a_pending_request_can_have_a_reply_on_every_route() {
+    type Set = fn(Row) -> Row;
+    // The name of the case, its values, and its state on the shared routes, on Dot, and on
+    // Muse and GrokBot.
+    let refused = "reconciliation_required";
+    let cases: [(&str, Set, [&str; 3]); 10] = [
+        ("open", |row| row, ["pending"; 3]),
+        (
+            "an ended lease",
+            |row| row.set("lease_until_ms", 1_i64),
+            ["pending"; 3],
+        ),
+        (
+            "a live claim",
+            |row| {
+                row.set("receipt", "held".to_owned())
+                    .set("attempts", 1_i64)
+                    .set("lease_until_ms", i64::MAX)
+            },
+            ["claimed", "claimed", refused],
+        ),
+        (
+            "an ended claim",
+            |row| {
+                row.set("receipt", "held".to_owned())
+                    .set("attempts", 1_i64)
+                    .set("lease_until_ms", 1_i64)
+            },
+            [refused, "claimed", refused],
+        ),
+        (
+            "only a receipt",
+            |row| row.set("receipt", "held".to_owned()),
+            [refused, "claimed", refused],
+        ),
+        (
+            "only an attempt",
+            |row| row.set("attempts", 1_i64),
+            [refused, "claimed", refused],
+        ),
+        (
+            "only a live lease",
+            |row| row.set("lease_until_ms", i64::MAX),
+            ["claimed", "claimed", refused],
+        ),
+        (
+            "only an ACK",
+            |row| row.set("acknowledged_at_ms", 1_i64),
+            ["acknowledged", "acknowledged", refused],
+        ),
+        (
+            "handled",
+            Row::handled,
+            ["acknowledged", "acknowledged", refused],
+        ),
+        ("an answer without the ACK", |row| row, [refused; 3]),
+    ];
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (name, set, states) in cases {
+        let id = |profile: &HttpProfile| format!("good-{}", profile.id);
+        hub.insert(routes().map(|profile| set(good(profile))).collect());
+        if name == "an answer without the ACK" {
+            let answer = |profile: &HttpProfile| {
+                Row::new(format!("answer-{}", profile.id), profile.id, "peer")
+                    .set("in_reply_to", id(profile))
+                    .set("correlation_id", id(profile))
+            };
+            hub.insert(routes().map(answer).collect());
+        }
+        let broken = on_every_route(|profile, failures| {
+            let id = id(profile);
+            let wanted = match profile.adapter {
+                Adapter::Dot => states[1],
+                Adapter::Muse | Adapter::Grok => states[2],
+                Adapter::SharedMailbox | Adapter::Receiver => states[0],
+            };
+            let call = |tool, arguments| hub.call(profile, tool, &arguments).value;
+            let read = call("read", json!({"message_id":id})).unwrap_or_default();
+            let page = call("inbox", json!({})).unwrap_or_default();
+            let wait = call("wait", json!({"timeout_ms":0})).unwrap_or_default();
+            let reply = call("reply", json!({"message_id":id,"body":"done"}));
+            let mut check = |what: &str, fits: bool| {
+                if !fits {
+                    failures.0.push(format!(
+                        "{} / {name}: {what}: read {read}, inbox {page}, wait {wait}, reply {reply:?}",
+                        profile.id
+                    ));
+                }
+            };
+            check("state", read["state"] == wanted);
+            check("inbox", page["messages"][0]["state"] == wanted);
+            let found = &wait["message"];
+            check("wait", found.is_null() || found["state"] == wanted);
+            check("found", wanted != "pending" || found["id"] == id.as_str());
+            check("reply", reply.is_ok() == (wanted == "pending"));
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
 /// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form.
 fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
     error.contains(&if profile.adapter == Adapter::Dot {

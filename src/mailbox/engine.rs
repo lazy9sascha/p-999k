@@ -399,13 +399,8 @@ impl<A: Adapter> Call<'_, A> {
                     .open_mail(self.mailbox, senders, select, self.deadline)
                     .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?
                     .map(|message| {
-                        // The check returns only open mail.
-                        let state = if message.envelope.in_reply_to.is_some() {
-                            "reply_received"
-                        } else {
-                            "pending"
-                        };
-                        shown(message, &json!({"state":state}), self.envelope())
+                        let state = delivery(&queue, &message.id, self.mailbox)?;
+                        shown(message, &state, self.envelope())
                     })
                     .transpose()
             },
