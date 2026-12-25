@@ -1,16 +1,19 @@
 use super::{QUEUE, RUNTIME_STATE_LIMIT, STATE_FILE, report, state_file, tunnel_health};
+use crate::local_http::{FailureSummary, TOOL_FAILURES_PATH};
 use crate::mailbox_startup::{Manifest, selected_policy};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
 use p_999k::old_names::{self, file};
 use p_999k::{
     DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
-    mailbox_catalog, mailbox_generation, mcp_request, open_mail, private_file, registration,
+    mailbox_catalog, mailbox_engine, mailbox_generation, mcp_request, open_mail, private_file,
+    registration,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -18,6 +21,8 @@ use std::{
 const KNOWN_PEERS: &[&str] = &["dot", "muse", "grok-bot", "cue", "instinct"];
 const STALE_UNCLAIMED_SECS: i64 = 300;
 const STORAGE_CHECK_BUDGET: Duration = Duration::from_secs(5);
+/// This number of failed calls in sequence is more than one mistake of a client.
+const REPEATED_TOOL_FAILURES: u64 = 3;
 const LATEST_RELEASE_URL: &str = "https://github.com/lazy9sascha/p-999k/releases/latest";
 const RELEASE_CHECK_BUDGET: Duration = Duration::from_secs(2);
 
@@ -582,6 +587,8 @@ impl Enabled {
         };
         match read_private_json_value(&policy)?
             .ok_or(())?
+            .as_object()
+            .ok_or(())?
             .get("registration")
         {
             None | Some(Value::Null) => Ok(None),
@@ -721,6 +728,70 @@ fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<Peer
         return (json!({"state":"unavailable"}), warnings);
     }
     (json!({"state":"checked","by_mailbox":by_mailbox}), warnings)
+}
+
+/// The failed tool calls that a running hub counted. An earlier hub does not serve them, and
+/// without the private socket nobody can ask, so their absence is not a warning.
+fn tool_failures(home: &Path) -> (Value, Vec<PeerWarning>) {
+    let Some(summary) = read_tool_failures(&stdio_mcp::socket_path(home)) else {
+        return (json!({"state":"unavailable"}), vec![]);
+    };
+    let warnings = summary
+        .iter()
+        .flat_map(|(mailbox, tools)| tools.iter().map(move |(tool, count)| (mailbox, tool, count)))
+        .filter(|(_, _, count)| count.consecutive >= REPEATED_TOOL_FAILURES)
+        .map(|(mailbox, tool, count)| PeerWarning {
+            peer: mailbox.clone(),
+            state: PeerLiveness::Attention,
+            hint: format!(
+                "The last {} calls of {tool} failed. Read the error that this client got. Then check its arguments, its permitted operations and the queue database.",
+                count.consecutive
+            ),
+        })
+        .collect();
+    (json!({"state":"checked","by_mailbox":summary}), warnings)
+}
+
+fn read_tool_failures(socket: &Path) -> Option<FailureSummary> {
+    const LIMIT: u64 = 64 * 1024;
+    #[derive(Deserialize)]
+    struct Status {
+        tool_failures: FailureSummary,
+    }
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let limit = Some(Duration::from_secs(2));
+    stream.set_read_timeout(limit).ok()?;
+    stream.set_write_timeout(limit).ok()?;
+    let request = format!(
+        "POST {TOOL_FAILURES_PATH} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}",
+        stdio_mcp::AUTHORITY
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    stream.take(LIMIT).read_to_string(&mut response).ok()?;
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    if head.split(' ').nth(1) != Some("200") {
+        return None;
+    }
+    let status: Status = serde_json::from_str(body).ok()?;
+    Some(status.tool_failures)
+}
+
+/// An answer that did not acknowledge its original request leaves that request open.
+fn unacknowledged_links(home: &Path) -> (Value, Option<PeerWarning>) {
+    let deadline = Instant::now() + STORAGE_CHECK_BUDGET;
+    // Other checks warn about a queue that cannot be read.
+    let Ok(count) = mailbox_engine::unacknowledged_links(&file(home, QUEUE), deadline) else {
+        return (json!({"state":"unavailable"}), None);
+    };
+    let warning = (count > 0).then(|| PeerWarning {
+        peer: "queue".to_owned(),
+        state: PeerLiveness::Attention,
+        hint: format!(
+            "{count} answers did not acknowledge their request, so that request still looks open. They did not come from p-999k_reply. Ask each peer to answer with p-999k_reply."
+        ),
+    });
+    (json!({"state":"checked","count":count}), warning)
 }
 
 const RETIRED_LEGACY_FILES: &[&str] = &[
@@ -955,6 +1026,16 @@ pub(crate) fn doctor(home: &Path, profiles_file: Option<&Path>, probe_public: bo
         let (checks, found) = storage_checks(&home, profiles_file);
         result["peers"]["storage_checks"] = checks;
         warnings.extend(found);
+        let (links, found) = unacknowledged_links(&home);
+        result["peers"]["unacknowledged_links"] = links;
+        warnings.extend(found);
+        let socket = runtime.block_on(stdio_mcp::socket_state(&home));
+        let (tool_failures, found) = if socket == "ready" {
+            tool_failures(&home)
+        } else {
+            (json!({"state":"unavailable"}), vec![])
+        };
+        warnings.extend(found);
         warnings.sort_by(|a, b| a.peer.cmp(&b.peer));
         if let Some(warning) = relay_warning(&result["orca_relay"]) {
             warnings.push(warning);
@@ -1013,7 +1094,6 @@ pub(crate) fn doctor(home: &Path, profiles_file: Option<&Path>, probe_public: bo
                 Err(_) => hub = "managed_config_unavailable",
             }
         }
-        let socket = runtime.block_on(stdio_mcp::socket_state(&home));
         let hosted_state = match hosted_enrollment::staged_unix(&home) {
             Ok(None) => None,
             Err(_) => Some("invalid"),
@@ -1055,7 +1135,7 @@ pub(crate) fn doctor(home: &Path, profiles_file: Option<&Path>, probe_public: bo
                     Some("auth_stage_reached" | "skipped")
                 ));
         result["healthy"] = Value::Bool(healthy);
-        result["hub"]["state"] = json!(hub);
+        result["hub"] = json!({"state":hub,"tool_failures":tool_failures});
         result["tunnel"] = tunnel;
         result["socket"]["state"] = json!(socket);
         result["hosted_registration"]["state"] = json!(registration);
@@ -1817,6 +1897,46 @@ mod tests {
             json!({"codex-cloud":{"state":"complete","damaged":0}})
         );
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn only_repeated_tool_failures_become_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |answer: &'static str| {
+            let socket = stdio_mcp::socket_path(dir.path());
+            let _ = std::fs::remove_file(&socket);
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let hub = std::thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let mut request = [0; 512];
+                let read = stream.read(&mut request).unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+                String::from_utf8(request[..read].to_vec()).unwrap()
+            });
+            let found = tool_failures(dir.path());
+            let request = hub.join().unwrap();
+            assert!(request.starts_with("POST /status/tool-failures HTTP/1.1\r\n"));
+            found
+        };
+        let (report, warnings) = ask(
+            "HTTP/1.1 200 OK\r\n\r\n{\"tool_failures\":{\"cue\":{\"p-999k_read\":{\"failures\":9,\"consecutive\":2},\"p-999k_wait\":{\"failures\":3,\"consecutive\":3}}}}",
+        );
+        assert_eq!(
+            report["by_mailbox"]["cue"]["p-999k_read"],
+            json!({"failures":9,"consecutive":2})
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].peer, "cue");
+        assert_eq!(warnings[0].state, PeerLiveness::Attention);
+        assert!(warnings[0].hint.contains("last 3 calls of p-999k_wait"));
+
+        // An earlier hub has no such path. Doctor also passes on no field that it does not know.
+        for answer in [
+            "HTTP/1.1 404 Not Found\r\n\r\n{\"error\":\"route_not_found\"}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"tool_failures\":{\"cue\":{\"p-999k_read\":{\"failures\":9,\"consecutive\":9,\"body\":\"private-fixture\"}}}}",
+        ] {
+            assert_eq!(ask(answer), (json!({"state":"unavailable"}), vec![]));
+        }
     }
 
     #[test]

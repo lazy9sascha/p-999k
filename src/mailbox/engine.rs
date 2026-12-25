@@ -521,6 +521,23 @@ pub fn terminal_confirmation_fault(error: Error, mapped: fn(Error) -> Fault) -> 
     }
 }
 
+/// The number of answers whose original request has no ACK. [`commit_reply`] stores both in one
+/// transaction, so such an answer came from a different path. RPC work has its own state.
+pub fn unacknowledged_links(db: &Path, deadline: Instant) -> crate::Result<u64> {
+    let mut connection = Queue::open_inspection_queue(db)?;
+    connection.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM messages r JOIN messages p ON p.id=r.in_reply_to
+         WHERE r.sender=p.recipient AND r.recipient=p.sender
+         AND r.dead_lettered_at_ms IS NULL
+         AND p.in_reply_to IS NULL AND p.acknowledged_at_ms IS NULL
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests q WHERE q.message_id IN (r.id,p.id))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count.unsigned_abs())
+}
+
 // Transaction machinery. Each caller keeps its validation, connection setup, replay
 // decisions and authorization timing.
 pub(crate) const PLAIN_MESSAGE: &str = "(m.in_reply_to IS NULL OR EXISTS (

@@ -12,10 +12,13 @@ use p_999k::{
     mailbox_engine::terminal_confirmation_fault, mcp_request::check_streamable_mailbox_body,
     muse_mailbox,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{File, OpenOptions},
     io::{self, Write},
     net::{Ipv4Addr, TcpListener},
@@ -24,7 +27,7 @@ use std::{
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 pub mod a2a_inbound;
@@ -437,6 +440,138 @@ struct HubRoute {
     access: Option<access::MailboxAccess>,
     /// Served on the private socket only; TCP and hosted listeners answer 404.
     private_only: bool,
+    tool_failures: Mutex<BTreeMap<&'static str, ToolFailures>>,
+}
+
+/// The failed calls of one tool since this hub started. Counts only: no message, ID, token,
+/// path or caller text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolFailures {
+    pub(crate) failures: u64,
+    /// The failures after the last call that succeeded.
+    pub(crate) consecutive: u64,
+}
+/// The failures of each tool of each mailbox.
+pub(crate) type FailureSummary = BTreeMap<String, BTreeMap<String, ToolFailures>>;
+
+/// The private socket serves [`FailureSummary`] on this path to a process of the same user.
+pub(crate) const TOOL_FAILURES_PATH: &str = "/status/tool-failures";
+
+impl HubRoute {
+    /// The mailbox whose tools this route serves. The generic routes have no fixed mailbox.
+    fn mailbox(&self) -> Option<&str> {
+        match &self.handler {
+            RouteHandler::Muse(_) => Some("muse"),
+            RouteHandler::Grok(_) => Some("grok-bot"),
+            RouteHandler::Dot(_) => Some("dot"),
+            RouteHandler::Mailbox(profile, _) => Some(profile.mailbox()),
+            RouteHandler::A2a(_)
+            | RouteHandler::Disabled
+            | RouteHandler::Generic(_)
+            | RouteHandler::Receiver(_) => None,
+        }
+    }
+
+    /// Count the result of a tool call. Each handler checks the credential first. A caller
+    /// without one must not change the counts, and a cancelled call is not a failure.
+    fn count_tool_call(&self, body: &[u8], result: &Result<http::Response<Vec<u8>>, Fault>) {
+        #[derive(Deserialize)]
+        struct Request {
+            method: String,
+            params: Params,
+        }
+        #[derive(Deserialize)]
+        struct Params {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            result: Option<Outcome>,
+            error: Option<IgnoredAny>,
+        }
+        #[derive(Deserialize)]
+        struct Outcome {
+            #[serde(default, rename = "isError")]
+            is_error: bool,
+        }
+        let status = match result {
+            Ok(response) => response.status().as_u16(),
+            Err((status, _)) => *status,
+        };
+        if matches!(status, 401 | 499) {
+            return;
+        }
+        let Ok(request) = serde_json::from_slice::<Request>(body) else {
+            return;
+        };
+        if request.method != "tools/call" {
+            return;
+        }
+        let failed = match result {
+            Ok(response) if response.status().is_success() => {
+                serde_json::from_slice::<Response>(response.body()).is_ok_and(|response| {
+                    response.error.is_some() || response.result.is_some_and(|r| r.is_error)
+                })
+            }
+            _ => true,
+        };
+        // The caller selects the name, so only a known one is a key.
+        let name = p_999k::mailbox_tools::canonical_tool_name(&request.params.name);
+        let tool = p_999k::mailbox_engine::TOOLS
+            .into_iter()
+            .find(|tool| *tool == name)
+            .unwrap_or("unknown");
+        let mut counts = self
+            .tool_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if failed {
+            let count = counts.entry(tool).or_default();
+            count.failures = count.failures.saturating_add(1);
+            count.consecutive = count.consecutive.saturating_add(1);
+        } else if let Some(count) = counts.get_mut(tool) {
+            count.consecutive = 0;
+        }
+    }
+}
+
+/// The kernel tells which user opened this Unix socket.
+fn same_user(socket: &impl AsRawFd) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: The descriptor is open and both results are live. geteuid cannot fail.
+        unsafe {
+            libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut length = std::mem::size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: The kernel writes only into the live buffer of the declared length.
+        unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut length,
+            ) == 0
+                && length as usize == std::mem::size_of_val(&peer)
+                && peer.uid == libc::geteuid()
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = socket;
+        false
+    }
 }
 
 #[derive(Default)]
@@ -464,6 +599,7 @@ impl HubRoutes {
             generation,
             access: None,
             private_only: false,
+            tool_failures: Mutex::default(),
         });
         Ok(())
     }
@@ -495,6 +631,27 @@ impl HubRoutes {
 
     fn get(&self, path: &str) -> Result<&HubRoute, Fault> {
         self.0.get(path).ok_or((404, "route_not_found"))
+    }
+
+    fn failure_summary(&self) -> FailureSummary {
+        let mut summary = FailureSummary::new();
+        for route in self.0.values() {
+            let counts = route
+                .tool_failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(mailbox) = route.mailbox().filter(|_| !counts.is_empty()) else {
+                continue;
+            };
+            // More than one route can serve a mailbox.
+            let tools = summary.entry(mailbox.into()).or_default();
+            for (tool, count) in counts.iter() {
+                let total = tools.entry((*tool).into()).or_default();
+                total.failures = total.failures.saturating_add(count.failures);
+                total.consecutive = total.consecutive.max(count.consecutive);
+            }
+        }
+        summary
     }
 }
 
@@ -761,7 +918,7 @@ fn dispatch_hub_request(
             };
             return (Ok(Some(value)), status).into();
         }
-        RouteHandler::Disabled => Err((404, "profile_disabled")),
+        RouteHandler::Disabled => return (Err((404, "profile_disabled")), 200).into(),
         RouteHandler::Generic(policy) => {
             return dispatch_generic_hub(
                 state,
@@ -774,25 +931,17 @@ fn dispatch_hub_request(
             .unwrap_or_else(|fault| (Err(fault), 200).into());
         }
         RouteHandler::Receiver(receiver) => {
-            dispatch_receiver(state, receiver, input, body, &context).map(Some)
+            let result = dispatch_receiver(state, receiver, input, body, &context);
+            return (result.map(Some), 200).into();
         }
         RouteHandler::Muse(muse) => {
-            return match dispatch_muse(muse, authority, input, body, (route.body_limit, deadline)) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            dispatch_muse(muse, authority, input, body, (route.body_limit, deadline))
         }
         RouteHandler::Grok(grok) => {
-            return match grok_bot::dispatch_grok(grok, authority, input, body, route.body_limit) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            grok_bot::dispatch_grok(grok, authority, input, body, route.body_limit)
         }
         RouteHandler::Dot(host) => {
-            return match dispatch_dot(host, authority, input, authorization, body, &context) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            dispatch_dot(host, authority, input, authorization, body, &context)
         }
         RouteHandler::Mailbox(profile, events) => {
             let scoped_profile;
@@ -805,20 +954,21 @@ fn dispatch_hub_request(
             } else {
                 (profile, events.as_deref())
             };
-            return match profile.dispatch_streamable_http(
+            profile.dispatch_streamable_http(
                 (authority, &input.path),
                 &input.sdk_headers,
                 authorization,
                 body,
                 events,
                 (route.body_limit, &context),
-            ) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            )
         }
     };
-    (result, 200).into()
+    route.count_tool_call(body, &result);
+    match result {
+        Ok(response) => transport::WireResponse::Sdk(response),
+        Err(error) => (Err(error), 200).into(),
+    }
 }
 
 fn dispatch_dot(
@@ -868,11 +1018,16 @@ fn handle_hub_routes(
 ) {
     let dot_oauth_only =
         |path: &str| path == DOT_MCP_PATH && hosted.is_some_and(|ingress| ingress.dot_oauth_only);
+    // The permission of the owner-private socket and this check are the credential.
+    let reads_status = private_socket && same_user(&stream);
     transport::handle_connection(
         stream,
         authority,
         hosted.map(|ingress| ingress.authority),
         |path| {
+            if path == TOOL_FAILURES_PATH && reads_status {
+                return Ok("{}".len());
+            }
             let pairing = crate::pairing::by_path(path);
             let mcp = pairing.map_or(path, |(_, mcp)| mcp);
             if (private_socket && pairing.is_some())
@@ -892,6 +1047,10 @@ fn handle_hub_routes(
             })
         },
         |input, body, peer_closed| {
+            if input.path == TOOL_FAILURES_PATH && reads_status {
+                let summary = json!({"tool_failures":state.routes.failure_summary()});
+                return (Ok(Some(summary)), 200).into();
+            }
             let hosted = hosted.map(|ingress| ingress.installation);
             if dot_oauth_only(&input.path) {
                 if input.access_assertions.is_empty() {
@@ -1602,4 +1761,112 @@ fn serve_hub_on(
             next_refresh = Instant::now() + Duration::from_secs(3600);
         }
     })
+}
+
+#[cfg(test)]
+mod tool_failure_tests {
+    use super::*;
+
+    fn route(tools: &[(&'static str, u64, u64)]) -> HubRoute {
+        HubRoute {
+            body_limit: 0,
+            handler: RouteHandler::Disabled,
+            generation: None,
+            access: None,
+            private_only: false,
+            tool_failures: Mutex::new(
+                tools
+                    .iter()
+                    .map(|&(tool, failures, consecutive)| {
+                        (
+                            tool,
+                            ToolFailures {
+                                failures,
+                                consecutive,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn answer(status: u16, body: Value) -> Result<http::Response<Vec<u8>>, Fault> {
+        Ok(http::Response::builder()
+            .status(status)
+            .body(body.to_string().into_bytes())
+            .unwrap())
+    }
+
+    #[test]
+    fn only_the_result_of_an_authenticated_tool_call_changes_a_count() {
+        let route = route(&[]);
+        let request = |method: &str, name: &str| {
+            json!({"jsonrpc":"2.0","id":1,"method":method,
+                "params":{"name":name,"arguments":{"body":"private-text"}}})
+            .to_string()
+        };
+        let read = request("tools/call", "p-999k_read");
+        let refused = || {
+            answer(
+                200,
+                json!({"result":{"isError":true,"content":["private-text"]}}),
+            )
+        };
+        for (body, result) in [
+            (read.as_str(), Err((401, "unauthorized"))),
+            (&read, Err((499, "request_cancelled"))),
+            (&read, answer(401, json!({}))),
+            (&read, answer(200, json!({"result":{"content":[]}}))),
+            (&request("tools/list", "p-999k_read"), refused()),
+            ("private-text", refused()),
+        ] {
+            route.count_tool_call(body.as_bytes(), &result);
+        }
+        assert!(route.tool_failures.lock().unwrap().is_empty());
+
+        for result in [
+            refused(),
+            answer(
+                200,
+                json!({"error":{"code":-32602,"message":"private-text"}}),
+            ),
+            answer(400, json!({"error":"private-text"})),
+            Err((503, "auth_unavailable")),
+        ] {
+            route.count_tool_call(read.as_bytes(), &result);
+        }
+        // The old name of a tool counts for the tool. The text of a caller is never a key.
+        for name in ["pigeonmq_read", "private-text", "/private/path"] {
+            route.count_tool_call(request("tools/call", name).as_bytes(), &refused());
+        }
+        let count = |failures, consecutive| ToolFailures {
+            failures,
+            consecutive,
+        };
+        let counts = || route.tool_failures.lock().unwrap().clone();
+        assert_eq!(
+            counts(),
+            BTreeMap::from([("p-999k_read", count(5, 5)), ("unknown", count(2, 2))])
+        );
+        route.count_tool_call(read.as_bytes(), &answer(200, json!({"result":{}})));
+        assert_eq!(counts()["p-999k_read"], count(5, 0));
+        assert_eq!(counts()["unknown"], count(2, 2));
+    }
+
+    #[test]
+    fn the_summary_leaves_out_a_route_without_a_fixed_mailbox() {
+        let routes = HubRoutes(HashMap::from([(
+            "/mcp".to_owned(),
+            route(&[("p-999k_read", 1, 1)]),
+        )]));
+        assert!(routes.failure_summary().is_empty());
+    }
+
+    #[test]
+    fn the_kernel_names_the_user_of_a_socket() {
+        let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(same_user(&ours));
+        assert!(!same_user(&File::open("/dev/null").unwrap()));
+    }
 }

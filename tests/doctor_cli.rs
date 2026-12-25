@@ -712,3 +712,243 @@ fn storage_checks_use_the_registration_that_each_route_uses() {
         json!({"state":"checked","by_mailbox":{"cue":failed,"muse":failed}})
     );
 }
+
+/// The hub counts the failed calls of each tool. Doctor reads the counts over the private
+/// socket. They tell no message, ID or token, and no other listener serves them.
+#[test]
+fn doctor_warns_about_repeated_tool_failures_with_counts_only() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpStream,
+        os::unix::{fs::PermissionsExt, net::UnixStream},
+    };
+    const TOKEN: &str = "secret-token-xyz";
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    mode(home, 0o700);
+    let write = |name: &str, value: Value| {
+        private_file::replace_private(&home.join(name), value.to_string().as_bytes()).unwrap();
+    };
+    let digest: String = Sha256::digest(TOKEN)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    write(
+        "999k-cloud-registration.json",
+        json!({"cue":{"mailbox":"cue","revoked":false},"sender":{"mailbox":"sender","revoked":false}}),
+    );
+    write(
+        "999k-cloud-cue-policy.json",
+        json!({"principals":[{"id":"cue","token_sha256":digest,"operations":["read","wait"],
+            "send_to":[],"mailboxes":["cue"],"revoked":false}]}),
+    );
+    write(
+        "profiles.json",
+        json!({"profiles":[{"adapter":"cue","route":"/cue/mcp","policy":"999k-cloud-cue-policy.json"}]}),
+    );
+    let db = home.join(QUEUE);
+    let id = Queue::open(&db)
+        .unwrap()
+        .send(Envelope {
+            sender: "sender".into(),
+            recipient: "cue".into(),
+            body: BODY.into(),
+            correlation_id: None,
+            in_reply_to: None,
+            idempotency_key: None,
+        })
+        .unwrap()
+        .message
+        .id;
+    mode(&db, 0o600);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut hub = Command::new(BIN)
+        .env_clear()
+        .args(["serve-hub", "--queue"])
+        .arg(&db)
+        .args(["--port", &port.to_string(), "--seconds", "120"])
+        .arg("--profiles-file")
+        .arg(home.join("profiles.json"))
+        .arg("--stdio-socket")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(hub.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let _hub = Runner(hub);
+    assert!(!ready.is_empty(), "the synthetic hub did not start");
+
+    let request = |route: &str, host: &str, token: &str, body: &str| {
+        format!(
+            "POST {route} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let tcp = |route: &str, token: &str, body: &str| {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let host = format!("127.0.0.1:{port}");
+        stream
+            .write_all(request(route, &host, token, body).as_bytes())
+            .unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        text
+    };
+    let call = |token: &str, tool: &str, arguments: Value| {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":arguments}});
+        tcp("/cue/mcp", token, &body.to_string())
+    };
+    let failures = || {
+        let state = doctor(home, &[]).1;
+        let warned: Vec<_> = state["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|warning| warning["hint"].as_str().unwrap().contains("p-999k_read"))
+            .cloned()
+            .collect();
+        assert!(!state.to_string().contains(&id), "a message ID in stdout");
+        (state["hub"]["tool_failures"].clone(), warned)
+    };
+    let checked = |by_mailbox: Value| json!({"state":"checked","by_mailbox":by_mailbox});
+    assert_eq!(failures(), (checked(json!({})), vec![]));
+
+    // A caller without the credential must not change the counts.
+    for _ in 0..3 {
+        assert!(call("wrong", "p-999k_read", json!({"message_id":BODY})).contains(" 401 "));
+    }
+    let failed = json!({"message_id":BODY});
+    for _ in 0..2 {
+        assert!(call(TOKEN, "p-999k_read", failed.clone()).contains("message_not_available"));
+    }
+    call(TOKEN, "p-999k_read", json!({"message_id":1})); // A protocol error counts too.
+    call(TOKEN, BODY, json!({})); // The name of an unknown tool is the text of the caller.
+    call(TOKEN, "p-999k_wait", json!({"timeout_ms":0}));
+    let (counts, warned) = failures();
+    assert_eq!(
+        counts,
+        checked(json!({"cue":{
+            "p-999k_read":{"failures":3,"consecutive":3},
+            "unknown":{"failures":1,"consecutive":1}}}))
+    );
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0]["peer"], "cue");
+    assert_eq!(warned[0]["state"], "attention");
+
+    // A call that succeeds ends the warning. The count of the failures stays.
+    assert!(call(TOKEN, "p-999k_read", json!({"message_id":id})).contains(BODY));
+    let (counts, warned) = failures();
+    assert_eq!(
+        counts["by_mailbox"]["cue"]["p-999k_read"],
+        json!({"failures":3,"consecutive":0})
+    );
+    assert!(warned.is_empty(), "{warned:?}");
+
+    // Only the private socket serves the counts.
+    const STATUS: &str = "/status/tool-failures";
+    let refused = tcp(STATUS, TOKEN, "{}");
+    assert!(refused.starts_with("HTTP/1.1 404 "), "{refused}");
+    let mut socket = UnixStream::connect(home.join("mcp.sock")).unwrap();
+    socket
+        .write_all(request(STATUS, "127.0.0.1", "", "{}").as_bytes())
+        .unwrap();
+    let mut text = String::new();
+    socket.read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 "), "{text}");
+    for private in [BODY, TOKEN, &id, home.to_str().unwrap()] {
+        assert!(!text.contains(private), "{text}");
+    }
+}
+
+/// Each reply path stores an answer and the ACK of its original in one transaction. An
+/// answer without that ACK came from a different path, so that its original stays open.
+#[test]
+fn doctor_warns_about_an_answer_whose_original_has_no_ack() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = home.join(QUEUE);
+    let mut queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut send = |from: &str, to: &str, original: Option<&str>| {
+        let envelope = Envelope {
+            sender: from.into(),
+            recipient: to.into(),
+            body: BODY.into(),
+            correlation_id: original.map(str::to_owned),
+            in_reply_to: original.map(str::to_owned),
+            idempotency_key: None,
+        };
+        queue.send(envelope).unwrap().message.id
+    };
+    let answered = send("private-sender", "private-helper", None);
+    let open = send("private-sender", "private-helper", None);
+    send("private-helper", "private-sender", Some(&answered));
+    send("private-helper", "private-sender", Some(&open));
+    // The sender of the original cannot answer it.
+    send("private-sender", "private-helper", Some(&open));
+    let acknowledge = |id: &str| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE messages SET acknowledged_at_ms=1 WHERE id=?", [id])
+            .unwrap();
+    };
+    let check = || {
+        let state = doctor(home, &[]).1;
+        let text = state.to_string();
+        for private in ["private-sender", "private-helper", &open, &answered] {
+            assert!(!text.contains(private), "message data in stdout");
+        }
+        let warnings = state["warnings"].as_array().unwrap().clone();
+        (state["peers"]["unacknowledged_links"].clone(), warnings)
+    };
+    acknowledge(&answered);
+    let (links, warnings) = check();
+    assert_eq!(links, json!({"state":"checked","count":1}));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["peer"], "queue");
+    assert_eq!(warnings[0]["state"], "attention");
+    acknowledge(&open);
+    assert_eq!(check(), (json!({"state":"checked","count":0}), vec![]));
+}
+
+/// A policy that is not a JSON object names no registration. Doctor must not use the
+/// conventional file in its place.
+#[test]
+fn storage_checks_refuse_a_policy_that_is_not_an_object() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = home.join(QUEUE);
+    drop(Queue::open(&db).unwrap());
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let write = |name: &str, value: &Value| {
+        private_file::replace_private(&home.join(name), value.to_string().as_bytes()).unwrap();
+    };
+    write(
+        "999k-cloud-registration.json",
+        &json!({"muse":{"mailbox":"muse","revoked":false}}),
+    );
+    for policy in [json!([]), json!("registration"), json!(1), Value::Null] {
+        write("999k-cloud-muse-policy.json", &policy);
+        let state = doctor(home, &[]).1;
+        assert_eq!(
+            state["peers"]["storage_checks"]["by_mailbox"]["muse"],
+            json!({"state":"failed","error":"registration_unavailable"}),
+            "{policy}"
+        );
+    }
+}
