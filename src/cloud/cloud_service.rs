@@ -342,6 +342,19 @@ async fn preflight(a: &Args) -> Result<(), &'static str> {
     }
     Ok(())
 }
+/// What the running host serves and delivers, for the state file. Doctor reads it.
+pub(crate) fn delivery_enabled(readiness: &Value) -> Value {
+    let mut enabled = json!({
+        "grok_wake": readiness["grok_wake_enabled"].as_bool(),
+        "dot_events": readiness["dot_events_enabled"].as_bool(),
+        "codex_events": readiness["codex_events_enabled"].as_bool(),
+    });
+    for profile in catalog::http_profiles() {
+        enabled[profile.enabled_key] = json!(readiness[profile.enabled_key].as_bool());
+    }
+    enabled
+}
+
 fn public_health_paths(a: &Args, readiness: &Value) -> Value {
     let mut paths = serde_json::Map::new();
     for entry in catalog::http_profiles() {
@@ -721,11 +734,7 @@ async fn run_with(
                     .map_err(|_| "transient_host_start")?;
             }
             Ok((
-                json!({
-                    "grok_wake": readiness["grok_wake_enabled"].as_bool(),
-                    "dot_events": readiness["dot_events_enabled"].as_bool(),
-                    "codex_events": readiness["codex_events_enabled"].as_bool(),
-                }),
+                delivery_enabled(&readiness),
                 public_health_paths(&a, &readiness),
             ))
         };

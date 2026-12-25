@@ -1787,7 +1787,11 @@ mod tests {
             (true, (failed(), 1)),
             (false, (json!({"state":"not_prepared"}), 0)),
         ] {
-            let state = json!({"delivery_enabled":{(key):enabled}}).to_string();
+            // The supervisor saves this value from the ready line of the host.
+            let readiness = json!({(key):enabled,"grok_wake_enabled":false});
+            let written = crate::cloud_service::delivery_enabled(&readiness);
+            assert_eq!(written["grok_wake"], false);
+            let state = json!({ "delivery_enabled": written }).to_string();
             let path = home.join(STATE_FILE);
             private_file::replace_private(&path, state.as_bytes()).unwrap();
             assert_eq!(unprepared(home, None), expected);
