@@ -5,9 +5,7 @@
 //! answer, once, and it posts under that chat's own identity. Pending stays local.
 use crate::orca_onboard::{LEGACY_SENDER, RELAY_SENDER};
 use crate::{ask, cloud_setup, orca_mail, orca_onboard, stdio_mcp};
-use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file,
-};
+use p_999k::{MAX_REQUEST_WRITE_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -269,7 +267,7 @@ fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()
 }
 
 fn check_body(body: &str) -> io::Result<()> {
-    if body.len() > MAX_ORDINARY_REQUEST_BYTES || !common_ordinary_body_is_valid(body) {
+    if body.len() > MAX_REQUEST_WRITE_BYTES || !common_ordinary_body_is_valid(body) {
         return Err(fail("invalid_question_body"));
     }
     Ok(())
@@ -1129,7 +1127,7 @@ mod tests {
     #[test]
     fn invalid_question_body_is_rejected_before_anything_is_recorded() {
         let (guard, path) = home();
-        let big = "x".repeat(MAX_ORDINARY_REQUEST_BYTES + 1);
+        let big = "x".repeat(MAX_REQUEST_WRITE_BYTES + 1);
         let fetch = |_: &str, _: &str| {
             Ok(orca_mail::Question {
                 handle: HANDLE.to_owned(),

@@ -345,13 +345,18 @@ The opt-in generic MCP routes use rmcp core dispatch behind a separate HTTP adap
 
 ### Mailbox body limits
 
-The Muse and GrokBot adapters accept decoded request and reply bodies up
-to 16 KiB (16384 UTF-8 bytes). They apply this limit during mailbox
-observation and reply. The HTTP envelope allows extra bytes for fields
-and JSON escaping. These limits apply to the 999K adapters.
+The limits are in UTF-8 bytes of the decoded body. The HTTP envelope allows
+extra bytes for fields and JSON escaping.
 
-The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The shared Codex request reader uses the same bound. Terminal replies can hold up to 16 KiB.
-The other engine routes have the same limits. On these routes, `p-999k_inbox` with `scope: all` also shows sent requests of up to 16 KiB.
+| Limit | Bytes | Where |
+| --- | --- | --- |
+| Read a request or an answer | 16384 | Every mailbox tool, `999k doctor` and the Events delivery (`MAX_BODY_READ_BYTES`) |
+| Send a request to Muse or GrokBot, from Muse or GrokBot | 16384 | `p-999k_send` |
+| Send any other request | 8192 | `p-999k_send`, `999k ask` and the relay (`MAX_REQUEST_WRITE_BYTES`) |
+| Store a reply | 16384, or 8192 for Dot | `p-999k_reply` |
+
+`/receiver` has no read limit of its own.
+A send has a smaller limit than a read, because the readers of 0.3.19 refuse a larger request. After a rollback to 0.3.19, they could not show it.
 
 ### Queue schema essentials
 

@@ -270,17 +270,13 @@ fn call_muse_tool(
             })?;
             json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
         }
-        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
-            &state.db,
-            "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
-            arguments,
-            || {
+        p_999k::mailbox_tools::READ_THREAD => {
+            p_999k::conversation::read_thread_tool(&state.db, "muse", arguments, || {
                 state
                     .scope(authorization, auth::MuseOperation::Read, active, deadline)
                     .map(|s| s.allowed_senders)
-            },
-        )?,
+            })?
+        }
         "p-999k_read" => {
             let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
             let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
@@ -344,7 +340,6 @@ fn call_muse_tool(
         "p-999k_send" => send_registered(
             &state.db,
             "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
             arguments,
             || {
                 state
@@ -362,7 +357,6 @@ fn call_muse_tool(
 pub(super) fn send_registered(
     db: &std::path::Path,
     mailbox: &str,
-    request_bytes: i64,
     arguments: &Value,
     read_peers: impl FnOnce() -> Result<Vec<String>, Fault>,
     mut send_checkpoint: impl FnMut(&str, Option<&[String]>) -> Result<(), Fault>,
@@ -387,11 +381,7 @@ pub(super) fn send_registered(
         (Some(parent), Some(peers)) => queue.continue_checked(
             envelope,
             parent,
-            p_999k::conversation::ThreadScope {
-                mailbox,
-                peers,
-                request_bytes,
-            },
+            p_999k::conversation::ThreadScope { mailbox, peers },
             authorize,
         ),
         _ => queue.send_checked(envelope, authorize),

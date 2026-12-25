@@ -2,7 +2,7 @@
 //! completion and its reply binding share the original SQLite transaction.
 use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
 use crate::{
-    MAX_ORDINARY_REQUEST_BYTES,
+    MAX_BODY_READ_BYTES, MAX_REQUEST_WRITE_BYTES,
     dot_mcp_host::{Context, Fault},
     dot_service_preflight::DotPolicy,
     mailbox_tools::correlation_is_readable,
@@ -67,12 +67,7 @@ fn now() -> Result<i64> {
         .ok_or_else(|| fault("setup_or_storage_error"))
 }
 fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<()> {
-    let limit = if links[1].is_some() {
-        16384
-    } else {
-        MAX_ORDINARY_REQUEST_BYTES
-    };
-    body(text, limit)?;
+    body(text, MAX_BODY_READ_BYTES)?;
     ids.into_iter()
         .chain(links.into_iter().flatten().map(String::as_str))
         .try_for_each(|value| identifier(value, 1024))
@@ -309,7 +304,6 @@ impl Mailbox {
             crate::conversation::ThreadScope {
                 mailbox: "dot",
                 peers: policy.allowed_senders(),
-                request_bytes: 8192,
             },
             &read,
         )
@@ -517,7 +511,7 @@ impl Mailbox {
             }
         }
         identifier(key, 128)?;
-        body(text, MAX_ORDINARY_REQUEST_BYTES)?;
+        body(text, MAX_REQUEST_WRITE_BYTES)?;
         if participation
             .as_ref()
             .is_some_and(|p| !correlation_is_readable("dot", recipient, &p.conversation_id))
@@ -578,7 +572,6 @@ impl Mailbox {
                 crate::conversation::ThreadScope {
                     mailbox: "dot",
                     peers: policy.allowed_senders(),
-                    request_bytes: 8192,
                 },
                 || check(recipient),
             ),

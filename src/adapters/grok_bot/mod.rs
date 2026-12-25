@@ -315,17 +315,13 @@ fn call_grok_tool(
             })?;
             json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
         }
-        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
-            &state.db,
-            "grok-bot",
-            p_999k::grok_mailbox::MAX_TEXT as i64,
-            arguments,
-            || {
+        p_999k::mailbox_tools::READ_THREAD => {
+            p_999k::conversation::read_thread_tool(&state.db, "grok-bot", arguments, || {
                 state
                     .scope(authorization, policy::GrokOperation::Read, active, deadline)
                     .map(|s| s.allowed_senders)
-            },
-        )?,
+            })?
+        }
         "p-999k_read" => {
             let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
             let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
@@ -397,7 +393,6 @@ fn call_grok_tool(
         "p-999k_send" => super::send_registered(
             &state.db,
             "grok-bot",
-            p_999k::grok_mailbox::MAX_TEXT as i64,
             arguments,
             || {
                 state

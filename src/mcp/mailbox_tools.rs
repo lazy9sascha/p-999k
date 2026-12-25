@@ -1,6 +1,6 @@
 //! Common ordinary-mailbox MCP catalog. Native adapters only adapt host binding.
 use crate::{
-    MAX_ORDINARY_REQUEST_BYTES, deferred_mailbox,
+    MAX_REQUEST_WRITE_BYTES, deferred_mailbox,
     mailbox_catalog::{self, Adapter},
     old_names,
 };
@@ -84,7 +84,7 @@ pub fn registered_mailbox_tools(agent_name: &str, principal: &str) -> Value {
         {"name":"p-999k_reply","description":"Atomically store the actual authorized final answer and original ACK. Does not run a model. Identical retries reuse stored completion.",
          "inputSchema":{"type":"object","properties":{"message_id":{"type":"string"},"body":{"type":"string"}},"required":["message_id","body"],"additionalProperties":false}},
         {"name":"p-999k_send","description":format!("Send an ordinary request as {principal} to a registered recipient. Supply a stable idempotency key and reuse it on retries. Separate recipients with commas to send to an explicit subset. Acceptance means the queue stored the request, not that an agent received it."),
-         "inputSchema":{"type":"object","properties":{"recipient":{"type":"string","maxLength":128},"body":{"type":"string","minLength":1,"maxLength":deferred_mailbox::MAX_REQUEST_BYTES,"description":format!("Nonblank text. Up to {MAX_ORDINARY_REQUEST_BYTES} UTF-8 bytes, or {} UTF-8 bytes for a Muse or Grok Bot recipient.", deferred_mailbox::MAX_REQUEST_BYTES)},"correlation_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"},"idempotency_key":{"type":"string","minLength":1,"maxLength":128}},"required":["recipient","body","idempotency_key"],"additionalProperties":false}},
+         "inputSchema":{"type":"object","properties":{"recipient":{"type":"string","maxLength":128},"body":{"type":"string","minLength":1,"maxLength":deferred_mailbox::MAX_REQUEST_BYTES,"description":format!("Nonblank text. Up to {MAX_REQUEST_WRITE_BYTES} UTF-8 bytes, or {} UTF-8 bytes for a Muse or Grok Bot recipient.", deferred_mailbox::MAX_REQUEST_BYTES)},"correlation_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"},"idempotency_key":{"type":"string","minLength":1,"maxLength":128}},"required":["recipient","body","idempotency_key"],"additionalProperties":false}},
         inbox_tool()
     ]))
 }
@@ -94,12 +94,12 @@ pub(crate) fn deferred_reader(mailbox: &str) -> bool {
         .is_some_and(|profile| matches!(profile.adapter, Adapter::Muse | Adapter::Grok))
 }
 
-/// An existing reader limit, not the HTTP envelope or terminal reply limit.
-pub(crate) fn ordinary_request_limit(recipient: &str) -> usize {
+/// The largest new request to `recipient`. It is not a limit of a reader.
+pub(crate) fn request_write_limit(recipient: &str) -> usize {
     if deferred_reader(recipient) {
         deferred_mailbox::MAX_REQUEST_BYTES
     } else {
-        MAX_ORDINARY_REQUEST_BYTES
+        MAX_REQUEST_WRITE_BYTES
     }
 }
 
@@ -109,9 +109,9 @@ pub fn correlation_is_readable(sender: &str, recipient: &str, value: &str) -> bo
         || deferred_mailbox::identifier(value).is_ok()
 }
 
-/// Match the shared reader's body bound and the existing mailbox definition of blank.
+/// Match the common write limit of a request and the existing mailbox definition of blank.
 pub fn common_ordinary_body_is_valid(body: &str) -> bool {
-    deferred_mailbox::body(body, MAX_ORDINARY_REQUEST_BYTES).is_ok()
+    deferred_mailbox::body(body, MAX_REQUEST_WRITE_BYTES).is_ok()
 }
 
 pub const READ_THREAD: &str = "p-999k_read_thread";

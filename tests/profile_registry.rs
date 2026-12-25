@@ -697,7 +697,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
             })
             .unwrap()
     };
-    let common = p_999k::MAX_ORDINARY_REQUEST_BYTES;
+    let common = p_999k::MAX_REQUEST_WRITE_BYTES;
     let deferred = p_999k::muse_mailbox::MAX_REQUEST_BYTES;
     for (sender, deferred_recipient) in [(muse, grok), (grok, muse)] {
         let tools = request(sender, "tools/list", json!({}));

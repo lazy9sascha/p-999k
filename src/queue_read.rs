@@ -4,9 +4,9 @@ use crate::conversation::{
 };
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
-    Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
-    mailbox_tools::ordinary_request_limit, nonempty, now_ms, open_mail::is_row_fault, private_file,
-    py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
+    MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue, Result, nonempty,
+    now_ms, open_mail::is_row_fault, private_file, py_strip_empty, read_message, runtime_admission,
+    validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -77,30 +77,19 @@ pub(crate) fn sender_of(connection: &Connection, id: &str, recipient: &str) -> R
         })
 }
 
-/// The message that an exact read of `recipient` accepts. A request has the size limit of
-/// its recipient. A row with a damaged delivery state is not available, because no wait
+/// The message that an exact read of `recipient` accepts. A row with a damaged delivery state is not available, because no wait
 /// returns it. No read accepts a blank name, so a message with one is not available.
 pub(crate) fn ordinary(
     connection: &Connection,
     id: &str,
     recipient: &str,
 ) -> rusqlite::Result<Option<Message>> {
-    ordinary_within(connection, id, recipient, ordinary_request_limit(recipient))
-}
-
-/// [`ordinary`] with a different size limit for a request.
-fn ordinary_within(
-    connection: &Connection,
-    id: &str,
-    recipient: &str,
-    request_bytes: usize,
-) -> rusqlite::Result<Option<Message>> {
     if py_strip_empty(id) || py_strip_empty(recipient) {
         return Ok(None);
     }
     connection.query_row(
         &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-         AND length(CAST(body AS BLOB)) BETWEEN 1 AND CASE WHEN in_reply_to IS NULL THEN {request_bytes} ELSE 16384 END
+         AND length(CAST(body AS BLOB)) BETWEEN 1 AND {MAX_BODY_READ_BYTES}
          AND length(CAST(id AS BLOB))<=128 AND length(CAST(sender AS BLOB))<=128 AND length(CAST(recipient AS BLOB))<=128
          AND (correlation_id IS NULL OR length(CAST(correlation_id AS BLOB))<=128)
          AND (in_reply_to IS NULL OR length(CAST(in_reply_to AS BLOB))<=128)
@@ -191,20 +180,9 @@ impl Queue {
 
     /// Ordinary inbox metadata. Exact envelope bounds and terminal relationships still apply.
     pub fn ordinary_metadata(&self, id: &str, recipient: &str) -> Result<serde_json::Value> {
-        self.ordinary_metadata_within(id, recipient, ordinary_request_limit(recipient))
-    }
-
-    /// [`Self::ordinary_metadata`] with a different size limit for a request.
-    pub(crate) fn ordinary_metadata_within(
-        &self,
-        id: &str,
-        recipient: &str,
-        request_bytes: usize,
-    ) -> Result<serde_json::Value> {
         nonempty(id)?;
         nonempty(recipient)?;
-        let message = ordinary_within(&self.connection, id, recipient, request_bytes)?
-            .ok_or(Error::NotFound)?;
+        let message = ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)?;
         runtime_admission::validate_terminal(&self.connection, id, recipient)?;
         let (acked, attempts, lease_until, reply_id, dead_lettered): (bool, i64, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
             "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN
@@ -255,7 +233,7 @@ impl Queue {
                 identifier(cursor)?;
                 Some(tx.query_row(
                     &format!("SELECT m.seq FROM messages m WHERE m.conversation_id=?1 AND {VISIBLE} AND m.id=?5"),
-                    params![read.conversation_id, scope.mailbox, peers, scope.request_bytes, cursor],
+                    params![read.conversation_id, scope.mailbox, peers, MAX_BODY_READ_BYTES as i64, cursor],
                     |r| r.get(0),
                 ).optional()?.ok_or(Error::Invalid("invalid_thread_cursor"))?)
             }
@@ -272,7 +250,7 @@ impl Queue {
                     read.conversation_id,
                     scope.mailbox,
                     peers,
-                    scope.request_bytes,
+                    MAX_BODY_READ_BYTES as i64,
                     before,
                     PAGE_SIZE as i64 + 1
                 ],

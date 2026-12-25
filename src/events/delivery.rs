@@ -42,9 +42,8 @@ struct Message {
 }
 impl Message {
     fn valid(&self) -> bool {
-        let limit = if self.parent.is_some() { 16384 } else { 8192 };
         self.typed
-            && self.body.len() <= limit
+            && self.body.len() <= crate::MAX_BODY_READ_BYTES
             && !self
                 .body
                 .chars()

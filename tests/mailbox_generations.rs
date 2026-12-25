@@ -59,7 +59,6 @@ fn thread(db: &Path, mailbox: &str, peer: &str, conversation: &str) -> Vec<Strin
         ThreadScope {
             mailbox,
             peers: &peers,
-            request_bytes: 8192,
         },
         &ThreadRead {
             conversation_id: conversation.into(),

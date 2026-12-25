@@ -2,7 +2,7 @@
 use crate::orca_onboard::{CLI_SENDER as SENDER, LEGACY_SENDER};
 use crate::{cloud_setup, orca_onboard, stdio_mcp};
 use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, Queue, mailbox_generation,
+    MAX_REQUEST_WRITE_BYTES, Queue, mailbox_generation,
     mailbox_tools::common_ordinary_body_is_valid,
     old_names::{self, file},
 };
@@ -46,7 +46,7 @@ fn read_body(path: &Path) -> Result<String> {
     };
     let mut body = String::new();
     input
-        .take(MAX_ORDINARY_REQUEST_BYTES as u64 + 1)
+        .take(MAX_REQUEST_WRITE_BYTES as u64 + 1)
         .read_to_string(&mut body)
         .map_err(|_| "invalid_body")?;
     if !common_ordinary_body_is_valid(&body) {

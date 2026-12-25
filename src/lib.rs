@@ -231,8 +231,12 @@ pub struct RpcStatus {
     pub result: Option<Outcome>,
 }
 
-/// Existing ordinary request body bound of the shared mailbox reader.
-pub const MAX_ORDINARY_REQUEST_BYTES: usize = 8192;
+/// The largest body that a mailbox reader accepts, in UTF-8 bytes. Each reader has this one
+/// limit, for a request and for an answer.
+pub const MAX_BODY_READ_BYTES: usize = 16384;
+/// The largest new request to a mailbox, in UTF-8 bytes. Muse and GrokBot accept more. It is
+/// smaller than the read limit because the readers of 0.3.19 refuse a larger request.
+pub const MAX_REQUEST_WRITE_BYTES: usize = 8192;
 
 pub struct Queue {
     connection: Connection,

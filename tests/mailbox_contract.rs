@@ -687,7 +687,7 @@ const DAMAGES: &[Damage] = &[
     damage("body", "X'ff00'"),
     damage("body", "CAST(X'ff' AS TEXT)"),
     damage("body", "''"),
-    damage("body", "printf('%.*c',9000,'x')"),
+    damage("body", "printf('%.*c',16385,'x')"),
     damage("sender", "X'ff00'"),
     damage("correlation_id", "X'ff00'"),
     damage("correlation_id", "printf('%.*c',130,'c')"),
@@ -1290,11 +1290,97 @@ fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
     );
 }
 
-/// A sender sees each request that it sent, also one that its recipient can read only with a
-/// later release. The dedicated routes keep the limit of the recipient for now.
+/// The size of a stored request, and whether each reader shows it.
+const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
+
+/// The IDs that a page of the inbox or of a conversation shows.
+fn page_ids(reply: &Reply, key: &str) -> Result<Vec<String>, String> {
+    reply.value.clone().map(|page| {
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message[key].as_str().unwrap().to_owned())
+            .collect()
+    })
+}
+
+/// No route has its own read limit. A write can still have a smaller one.
 #[test]
-fn the_shared_inbox_shows_sent_mail_up_to_the_largest_body() {
-    const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
+fn every_reader_shows_a_request_up_to_the_largest_body() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (bytes, visible) in SIZES {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    let body = "x".repeat(bytes);
+                    let [question, answer] = question_and_answer(p, "one");
+                    [
+                        good(p).set("body", body.clone()),
+                        question.set("body", body),
+                        answer,
+                    ]
+                })
+                .collect(),
+        );
+        let broken = on_every_route(|profile, failures| {
+            let id = format!("good-{}", profile.id);
+            let answer = format!("one-answer-{}", profile.id);
+            let mut check = |step: &str, shown: Result<bool, String>| {
+                if shown != Ok(visible) {
+                    failures.0.push(format!(
+                        "{} / {bytes} bytes / {step}: {shown:?}",
+                        profile.id
+                    ));
+                }
+            };
+            let waited = hub.call(profile, "wait", &json!({"timeout_ms":0}));
+            check(
+                "wait",
+                waited
+                    .value
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .map(|_| waited.outcome() == id),
+            );
+            let read = hub.call(profile, "read", &json!({"message_id":id}));
+            check("read", Ok(read.value.is_ok()));
+            let listed = hub.call(profile, "inbox", &json!({}));
+            check(
+                "inbox",
+                page_ids(&listed, "id").map(|ids| ids.contains(&id)),
+            );
+            let thread = hub.call(profile, "read_thread", &json!({"conversation_id":id}));
+            check(
+                "read_thread",
+                page_ids(&thread, "message_id").map(|ids| ids == [id.clone()]),
+            );
+            let continued = json!({"recipient":"peer","body":"next","idempotency_key":"next",
+                "continue_from_message_id":id});
+            let continued = hub.call(profile, "send", &continued);
+            check("continue", Ok(continued.value.is_ok()));
+            // A shared route reads the original in full before it shows the answer.
+            if profile.adapter == Adapter::SharedMailbox {
+                let filtered = json!({"timeout_ms":0,
+                    "in_reply_to":format!("one-question-{}", profile.id)});
+                let found = hub.call(profile, "wait", &filtered).outcome();
+                check("wait for the answer", Ok(found == answer));
+                let read = hub.call(profile, "read", &json!({"message_id":answer}));
+                check("read the answer", Ok(read.value.is_ok()));
+            }
+            let replied = hub.call(profile, "reply", &json!({"message_id":id,"body":"done"}));
+            check("reply", Ok(replied.value.is_ok()));
+        });
+        failures.0.extend(broken.0);
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// A sender sees each request that it sent, up to the same limit as a request that it got.
+#[test]
+fn the_inbox_shows_sent_mail_up_to_the_largest_body() {
     let hub = Hub::start();
     hub.insert(
         routes()
@@ -1307,21 +1393,13 @@ fn the_shared_inbox_shows_sent_mail_up_to_the_largest_body() {
             .collect(),
     );
     on_every_route(|profile, failures| {
-        let shared = profile.adapter == Adapter::SharedMailbox;
         let wanted: Vec<_> = SIZES
             .into_iter()
-            .filter(|(bytes, visible)| *bytes <= 8192 || shared && *visible)
+            .filter(|(_, visible)| *visible)
             .map(|(bytes, _)| format!("sent-{bytes}-{}", profile.id))
             .collect();
         let arguments = json!({"scope":"all","order":"oldest"});
-        let listed = hub.call(profile, "inbox", &arguments).value.map(|page| {
-            page["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|message| message["id"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        });
+        let listed = page_ids(&hub.call(profile, "inbox", &arguments), "id");
         if listed.as_ref() != Ok(&wanted) {
             failures
                 .0
@@ -1329,19 +1407,17 @@ fn the_shared_inbox_shows_sent_mail_up_to_the_largest_body() {
         }
     })
     .finish();
-    // The largest request that a shared route accepts did not change. These writes come after
+    // The largest request that a route accepts for this peer did not change. These writes come after
     // all the reads, because an inbox read does not wait for the lock of a write.
     on_every_route(|profile, failures| {
-        if profile.adapter == Adapter::SharedMailbox {
-            for (bytes, accepted) in [(8192, true), (8193, false)] {
-                let send = json!({"recipient":"peer","body":"x".repeat(bytes),
-                    "idempotency_key":format!("size-{bytes}")});
-                let sent = hub.call(profile, "send", &send).value;
-                if sent.is_ok() != accepted {
-                    failures
-                        .0
-                        .push(format!("{} / send {bytes}: {sent:?}", profile.id));
-                }
+        for (bytes, accepted) in [(8192, true), (8193, false)] {
+            let send = json!({"recipient":"peer","body":"x".repeat(bytes),
+                "idempotency_key":format!("size-{bytes}")});
+            let sent = hub.call(profile, "send", &send).value;
+            if sent.is_ok() != accepted {
+                failures
+                    .0
+                    .push(format!("{} / send {bytes}: {sent:?}", profile.id));
             }
         }
     })

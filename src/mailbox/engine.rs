@@ -29,8 +29,8 @@ pub type Fault = (u16, &'static str);
 const NOT_AVAILABLE: Fault = (404, "message_not_available");
 const INVALID_FIELDS: Fault = (400, "invalid_fields");
 const FORBIDDEN: Fault = (403, "forbidden");
-/// The largest answer, and the largest sent request that the inbox shows.
-const MAX_BODY_BYTES: usize = 16384;
+/// The largest answer that a route can store.
+const MAX_REPLY_BYTES: usize = 16384;
 const MAX_ID_BYTES: usize = 128;
 
 /// The eight mailbox tools.
@@ -80,8 +80,9 @@ pub struct Profile {
     pub tools: Vec<&'static str>,
     /// Where the route records its replies. The shared routes have no such table.
     pub reply_table: Option<ReplyTable>,
-    /// The largest request that this mailbox reads and sends, in UTF-8 bytes.
-    pub request_bytes: usize,
+    /// The largest request that this mailbox sends, in UTF-8 bytes. All reads have the one
+    /// limit [`crate::MAX_BODY_READ_BYTES`].
+    pub request_write_bytes: usize,
     pub compatibility: Compatibility,
 }
 
@@ -152,12 +153,13 @@ impl<A: Adapter> Call<'_, A> {
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
         self.enter(&[Operation::Read])?;
         let queue = self.queue()?;
-        inbox_page::list_shared(
-            (self.db, self.mailbox),
+        inbox_page::list_with(
+            self.db,
+            self.mailbox,
             arguments,
             self.deadline,
-            MAX_BODY_BYTES,
             || Ok(self.enter(&[Operation::Read])?.read_peers),
+            || Ok(()),
             |id, peers| {
                 let metadata = queue
                     .observe_ordinary(id, self.mailbox)
@@ -194,13 +196,9 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     fn read_thread(&self, arguments: &Value) -> Result<Value, Fault> {
-        conversation::read_thread_tool(
-            self.db,
-            self.mailbox,
-            self.profile.request_bytes as i64,
-            arguments,
-            || Ok(self.enter(&[Operation::Read])?.read_peers),
-        )
+        conversation::read_thread_tool(self.db, self.mailbox, arguments, || {
+            Ok(self.enter(&[Operation::Read])?.read_peers)
+        })
     }
 
     fn wait(&self, wait: Wait) -> Result<Value, Fault> {
@@ -282,7 +280,7 @@ impl<A: Adapter> Call<'_, A> {
         if id.is_empty()
             || id.len() > MAX_ID_BYTES
             || reply.body.trim().is_empty()
-            || reply.body.len() > MAX_BODY_BYTES
+            || reply.body.len() > MAX_REPLY_BYTES
         {
             return Err(INVALID_FIELDS);
         }
@@ -338,7 +336,7 @@ impl<A: Adapter> Call<'_, A> {
             || correlation.is_some_and(|value| {
                 !valid_name(value) || !correlation_is_readable(self.mailbox, &send.recipient, value)
             })
-            || deferred_mailbox::body(&send.body, self.profile.request_bytes).is_err()
+            || deferred_mailbox::body(&send.body, self.profile.request_write_bytes).is_err()
         {
             return Err(INVALID_FIELDS);
         }
@@ -389,7 +387,6 @@ impl<A: Adapter> Call<'_, A> {
                 ThreadScope {
                     mailbox: self.mailbox,
                     peers: &peers,
-                    request_bytes: self.profile.request_bytes as i64,
                 },
                 authorize,
             ),

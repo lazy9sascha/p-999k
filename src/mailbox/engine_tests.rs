@@ -73,7 +73,7 @@ fn profile() -> Profile {
     Profile {
         tools: TOOLS.to_vec(),
         reply_table: None,
-        request_bytes: 8192,
+        request_write_bytes: 8192,
         compatibility: Compatibility { envelope: true },
     }
 }
@@ -284,7 +284,7 @@ fn a_revoked_peer_keeps_the_error_names() {
 fn the_request_limit_of_the_profile_applies_to_a_send() {
     let (_directory, db) = queue();
     let small = Profile {
-        request_bytes: 16,
+        request_write_bytes: 16,
         ..profile()
     };
     let send =

@@ -107,14 +107,15 @@ impl Queue {
 pub struct ThreadScope<'a> {
     pub mailbox: &'a str,
     pub peers: &'a [String],
-    pub request_bytes: i64,
 }
 
-pub(super) const VISIBLE: &str = "((m.sender=?2 AND m.recipient IN (SELECT value FROM json_each(?3)))
+/// The parameters are the mailbox (2), its peers (3) and [`crate::MAX_BODY_READ_BYTES`] (4).
+pub(super) const VISIBLE: &str =
+    "((m.sender=?2 AND m.recipient IN (SELECT value FROM json_each(?3)))
  OR (m.recipient=?2 AND m.sender IN (SELECT value FROM json_each(?3))))
  AND m.dead_lettered_at_ms IS NULL
  AND typeof(m.body)='text'
- AND length(CAST(m.body AS BLOB)) BETWEEN 1 AND CASE WHEN m.in_reply_to IS NULL THEN ?4 ELSE 16384 END
+ AND length(CAST(m.body AS BLOB)) BETWEEN 1 AND ?4
  AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)
  AND (m.in_reply_to IS NULL OR EXISTS(
      SELECT 1 FROM messages p WHERE p.id=m.in_reply_to AND p.in_reply_to IS NULL
@@ -169,7 +170,12 @@ impl Continuation<'_> {
         let peers = serde_json::to_string(self.scope.peers)?;
         c.query_row(
             &format!("SELECT m.conversation_id FROM messages m WHERE m.id=?1 AND {VISIBLE}"),
-            params![self.id, self.scope.mailbox, peers, self.scope.request_bytes],
+            params![
+                self.id,
+                self.scope.mailbox,
+                peers,
+                crate::MAX_BODY_READ_BYTES as i64
+            ],
             |r| r.get(0),
         )
         .optional()?
@@ -200,7 +206,6 @@ impl Queue {
 pub fn read_thread_tool(
     db: &std::path::Path,
     mailbox: &str,
-    request_bytes: i64,
     args: &serde_json::Value,
     mut authorize: impl FnMut() -> std::result::Result<Vec<String>, (u16, &'static str)>,
 ) -> std::result::Result<serde_json::Value, (u16, &'static str)> {
@@ -211,7 +216,6 @@ pub fn read_thread_tool(
         ThreadScope {
             mailbox,
             peers: &peers,
-            request_bytes,
         },
         &read,
     )

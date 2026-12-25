@@ -7,6 +7,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+// The largest new request to Muse or GrokBot, and the largest reply that they can store.
 // Internal UTF-8 body defaults, not vendor acceptance limits.
 pub const MAX_REQUEST_BYTES: usize = 16384;
 pub const MAX_REPLY_BYTES: usize = 16384;
@@ -114,9 +115,7 @@ fn connect_waiting(p: impl AsRef<Path>, ro: bool, lock_wait: Duration) -> Result
 }
 
 fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<()> {
-    // Requests and replies have the same limit for these readers.
-    const { assert!(MAX_REQUEST_BYTES == MAX_REPLY_BYTES) };
-    body(text, MAX_REPLY_BYTES)?;
+    body(text, crate::MAX_BODY_READ_BYTES)?;
     ids.into_iter()
         .chain(links.into_iter().flatten().map(String::as_str))
         .try_for_each(identifier)

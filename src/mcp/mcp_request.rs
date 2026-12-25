@@ -226,11 +226,8 @@ pub fn registered_send<'a>(
     let key = required("idempotency_key")?;
     let correlation = optional("correlation_id")?;
     let parent = optional(crate::mailbox_tools::CONTINUE_FROM)?;
-    crate::deferred_mailbox::body(
-        body,
-        crate::mailbox_tools::ordinary_request_limit(recipient),
-    )
-    .map_err(|e| (400, e.reason))?;
+    crate::deferred_mailbox::body(body, crate::mailbox_tools::request_write_limit(recipient))
+        .map_err(|e| (400, e.reason))?;
     if crate::py_strip_empty(key) || key.len() > 128 || key.bytes().any(|b| b < b' ') {
         return Err((400, "invalid_idempotency_key"));
     }

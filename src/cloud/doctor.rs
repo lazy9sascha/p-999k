@@ -1899,6 +1899,33 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
+    /// Doctor counts a request as damaged only when no wait returns it.
+    #[test]
+    fn storage_checks_use_the_read_limit_of_the_waits() {
+        for peer in ["codex-cloud", "dot", "muse"] {
+            let dir = peer_home(peer);
+            let db = rusqlite::Connection::open(dir.path().join(QUEUE)).unwrap();
+            db.execute_batch(
+                "CREATE TABLE muse_mailbox_replies(message_id TEXT,reply_id TEXT);
+                 CREATE TABLE dot_event_replies(message_id TEXT,reply_id TEXT);",
+            )
+            .unwrap();
+            for (bytes, damaged) in [(8193, 0), (16384, 0), (16385, 1)] {
+                db.execute(
+                    "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+                     VALUES('q'||?2,'q','orca',?1,printf('%.*c',?2,'x'),1)",
+                    rusqlite::params![peer, bytes],
+                )
+                .unwrap();
+                let (checks, _) = storage_checks(dir.path(), None);
+                assert_eq!(
+                    checks["by_mailbox"][peer]["damaged"], damaged,
+                    "{peer} {bytes}: {checks}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_repeated_tool_failures_become_a_warning() {
         let dir = tempfile::tempdir().unwrap();

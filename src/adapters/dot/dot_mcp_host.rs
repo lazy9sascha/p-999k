@@ -268,7 +268,7 @@ fn validate_tool(params: &Value) -> Result<()> {
             if !args["body"].as_str().is_some_and(|s| {
                 !s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
                     .is_empty()
-                    && s.len() <= crate::MAX_ORDINARY_REQUEST_BYTES
+                    && s.len() <= crate::MAX_REQUEST_WRITE_BYTES
             }) {
                 return Err(invalid("invalid_body"));
             }

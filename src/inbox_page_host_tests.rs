@@ -697,7 +697,6 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
         let result = send_registered(
             &f.db,
             "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
             &arguments,
             || {
                 state

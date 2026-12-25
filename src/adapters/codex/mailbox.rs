@@ -8,7 +8,7 @@ use crate::{
 #[cfg(test)]
 use p_999k::Envelope;
 use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, Queue, mailbox_catalog as catalog,
+    MAX_REQUEST_WRITE_BYTES, Queue, mailbox_catalog as catalog,
     mailbox_engine::{self as engine, Authority, Fault, Operation},
     mailbox_tools::inbox_tool,
     registration,
@@ -162,7 +162,7 @@ impl Profile {
                 .filter(|name| self.tool_enabled(name))
                 .collect(),
             reply_table: None,
-            request_bytes: MAX_ORDINARY_REQUEST_BYTES,
+            request_write_bytes: MAX_REQUEST_WRITE_BYTES,
             compatibility: engine::Compatibility { envelope: true },
         }
     }
@@ -881,7 +881,7 @@ mod tests {
     }
     #[test]
     fn oversized_stored_message_fields_never_become_tool_output() {
-        for (terminal, size) in [(false, 8193), (true, 16385)] {
+        for (terminal, size) in [(false, 16385), (true, 16385)] {
             let (_d, p) = fixture();
             let mut q = Queue::open_existing(&p.db).unwrap();
             let mut e = envelope("dot", "codex-cloud");
@@ -994,7 +994,7 @@ mod tests {
         let (_d, p) = fixture();
         let mut q = Queue::open_existing(&p.db).unwrap();
         let mut unreadable = envelope("dot", "codex-cloud");
-        unreadable.body = "x".repeat(8193);
+        unreadable.body = "x".repeat(16385);
         q.send(unreadable).unwrap();
         let wait = |timeout_ms| p.call(&headers(), "p-999k_wait", json!({"timeout_ms":timeout_ms}));
         assert_eq!(wait(0).unwrap(), json!({"message":null}));

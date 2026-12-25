@@ -4,10 +4,10 @@
 //! so an empty result always means that the check read the full queue. The caller holds
 //! the credential checks; this module changes no delivery state.
 use crate::{
-    COLUMNS, Envelope, Error, Message, Queue, conversation, deferred_mailbox, dot_mailbox,
+    COLUMNS, Envelope, Error, MAX_BODY_READ_BYTES, Message, Queue, conversation, deferred_mailbox,
+    dot_mailbox,
     mailbox_catalog::{self, Adapter},
     mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
-    mailbox_tools::ordinary_request_limit,
     now_ms, py_strip_empty, queue_read, read_message,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, named_params};
@@ -19,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_ANSWER_BYTES: usize = 16384;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Which open mail a caller wants. Requests always come before answers.
@@ -247,7 +246,7 @@ enum Kind<'a> {
 
 enum Stored {
     Readable(Message),
-    /// The row breaks a limit of this mailbox, for example its request size.
+    /// The row breaks a limit of the reader, for example the size of a body.
     Unreadable,
     /// A stored value has a wrong type or is not UTF-8.
     Damaged,
@@ -312,12 +311,11 @@ fn visit(
     } else {
         ""
     };
-    let request_bytes = ordinary_request_limit(mailbox);
     // An empty body stands for one over the limit, so that no read loads it.
     let mut statement = c.prepare(&format!(
         "SELECT m.id,m.sender,m.recipient,
-             CASE WHEN length(CAST(m.body AS BLOB))<=CASE WHEN m.in_reply_to IS NULL
-                 THEN {request_bytes} ELSE {MAX_ANSWER_BYTES} END THEN m.body ELSE '' END,
+             CASE WHEN length(CAST(m.body AS BLOB))<={MAX_BODY_READ_BYTES}
+                 THEN m.body ELSE '' END,
              m.correlation_id,m.in_reply_to,m.idempotency_key,m.created_at_ms,m.conversation_id,
              m.seq
          FROM messages m
