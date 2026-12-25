@@ -244,6 +244,7 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
+| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes. | `src/mailbox/engine.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |
 | Runner | Supervise the hub and its selected tunnel or private companions. | `src/cloud/cloud_service.rs` |
 | Registrar | Reserve hosted addresses and provision Cloudflare routes and tunnels. | `src/bin/999k-registration.rs` |
@@ -277,6 +278,33 @@ and `/messages/send`) require `--auth-policy`.
 
 For sandbox use, named local profiles are registered from a dedicated private home and share the same mailbox handler. They are not in the built-in catalog and are never loaded by the runner. The explicit bounded loopback listener keeps them separate from built-in roles. See [local mailbox setup](configuration.md#stage-local-mailboxes).
 
+### Mailbox engine
+
+`src/mailbox/engine.rs` runs the eight mailbox tools for Codex Cloud, Cue, Instinct, `project-cli`, `orca-relay` and the named local mailboxes. Each route gives the engine two things:
+
+| Part | Content |
+| --- | --- |
+| Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. |
+| Profile | Data only: the permitted tools, the reply table, the largest request, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. |
+
+The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
+
+Muse, Grok Bot and Dot have their own handlers and use only the transaction code of the engine. The generic routes, `/receiver` and `/a2a` stay outside the engine.
+
+### Tool failure counts
+
+The hub counts the failed calls of each mailbox and tool in memory, also for Muse, Grok Bot and Dot. A restart sets the counts to zero. `POST /status/tool-failures` with the body `{}` returns them:
+
+```json
+{"tool_failures":{"cue":{"p-999k_read":{"failures":4,"consecutive":3}}}}
+```
+
+- `failures` is the number of failed calls since the hub started.
+- `consecutive` is the number of failed calls after the last call that succeeded.
+- `unknown` replaces a tool name that is not one of the eight tools.
+
+A call without a valid credential and a cancelled call do not count. The counts contain no message, ID, token or path. Only the private Unix socket serves this path, and only to a process of the same user. All other listeners return `404 route_not_found`. `999k doctor` reads the counts when the hub has that socket.
+
 ### MCP tools
 
 The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999k_wait`, `p-999k_inbox`, `p-999k_reply`, `p-999k_recipients`, and `p-999k_confirm_terminal` (`src/mcp/mailbox_tools.rs`). `p-999k_send` also accepts `continue_from_message_id`. The policy decides which calls succeed.
@@ -285,6 +313,7 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`.
+- On the engine routes, the error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies.
 - Without it, it returns the oldest open request. For Muse, Grok Bot and Dot, it returns the oldest unconfirmed answer when no request is open.
 - For Muse and Grok Bot, an answer must come after its question in the queue.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
@@ -321,6 +350,7 @@ observation and reply. The HTTP envelope allows extra bytes for fields
 and JSON escaping. These limits apply to the 999K adapters.
 
 The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The shared Codex request reader uses the same bound. Terminal replies can hold up to 16 KiB.
+The other engine routes have the same limits. On these routes, `p-999k_inbox` with `scope: all` also shows sent requests of up to 16 KiB.
 
 ### Queue schema essentials
 

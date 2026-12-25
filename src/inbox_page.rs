@@ -103,18 +103,19 @@ fn read_sent(
     mailbox: &str,
     recipient: &str,
     permitted: &str,
+    request_bytes: usize,
 ) -> Result<Option<Value>, Fault> {
     // A sender already has body visibility through read_thread. Reuse that
     // predicate for sent rows and project the same bounded metadata as inbox.
     let visible: bool = queue.connection.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2 AND {VISIBLE})"),
-        params![id, mailbox, permitted, ordinary_request_limit(recipient) as i64],
+        params![id, mailbox, permitted, request_bytes as i64],
         |r| r.get(0),
     ).map_err(storage)?;
     if !visible {
         return Ok(None);
     }
-    match queue.ordinary_metadata(id, recipient) {
+    match queue.ordinary_metadata_within(id, recipient, request_bytes) {
         Ok(value) => Ok((value["state"] != "dead_lettered").then(|| metadata_fields(&value))),
         Err(Error::NotFound | Error::Invalid(_)) => Ok(None),
         Err(Error::Database(error)) => Err(storage(error)),
@@ -218,14 +219,56 @@ pub fn list_muse(
     )
 }
 
+/// A page that shows a sent request only within the read limit of its recipient.
 pub fn list_with(
     db: &Path,
     mailbox: &str,
     arguments: &Value,
     deadline: Instant,
+    authorize: impl FnMut() -> Result<Vec<String>, Fault>,
+    ready: impl FnOnce() -> Result<(), Fault>,
+    read: impl FnMut(&str, &[String]) -> Result<Option<Value>, Fault>,
+) -> Result<Value, Fault> {
+    list(
+        (db, mailbox),
+        arguments,
+        deadline,
+        authorize,
+        ready,
+        read,
+        ordinary_request_limit,
+    )
+}
+
+/// A page of a mailbox that the engine serves. It shows each sent request of up to
+/// `sent_bytes`, also when its recipient has a smaller read limit.
+pub(crate) fn list_shared(
+    (db, mailbox): (&Path, &str),
+    arguments: &Value,
+    deadline: Instant,
+    sent_bytes: usize,
+    authorize: impl FnMut() -> Result<Vec<String>, Fault>,
+    read: impl FnMut(&str, &[String]) -> Result<Option<Value>, Fault>,
+) -> Result<Value, Fault> {
+    list(
+        (db, mailbox),
+        arguments,
+        deadline,
+        authorize,
+        || Ok(()),
+        read,
+        |_| sent_bytes,
+    )
+}
+
+fn list(
+    (db, mailbox): (&Path, &str),
+    arguments: &Value,
+    deadline: Instant,
     mut authorize: impl FnMut() -> Result<Vec<String>, Fault>,
     ready: impl FnOnce() -> Result<(), Fault>,
     mut read: impl FnMut(&str, &[String]) -> Result<Option<Value>, Fault>,
+    sent_limit: impl Fn(&str) -> usize,
 ) -> Result<Value, Fault> {
     let args = arguments.as_object().ok_or((400, "invalid_fields"))?;
     if args.keys().any(|key| !ARGUMENTS.contains(&key.as_str())) {
@@ -353,7 +396,14 @@ pub fn list_with(
             let message = if recipient == mailbox {
                 read(&id, &allowed)?
             } else {
-                read_sent(&queue, &id, mailbox, &recipient, &permitted)?
+                read_sent(
+                    &queue,
+                    &id,
+                    mailbox,
+                    &recipient,
+                    &permitted,
+                    sent_limit(&recipient),
+                )?
             };
             if let Some(message) = message
                 && matches_query

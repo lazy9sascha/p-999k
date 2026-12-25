@@ -69,10 +69,19 @@ pub(crate) fn ordinary(
     id: &str,
     recipient: &str,
 ) -> rusqlite::Result<Option<Message>> {
+    ordinary_within(connection, id, recipient, ordinary_request_limit(recipient))
+}
+
+/// [`ordinary`] with a different size limit for a request.
+fn ordinary_within(
+    connection: &Connection,
+    id: &str,
+    recipient: &str,
+    request_bytes: usize,
+) -> rusqlite::Result<Option<Message>> {
     if py_strip_empty(id) || py_strip_empty(recipient) {
         return Ok(None);
     }
-    let request_bytes = ordinary_request_limit(recipient);
     connection.query_row(
         &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
          AND length(CAST(body AS BLOB)) BETWEEN 1 AND CASE WHEN in_reply_to IS NULL THEN {request_bytes} ELSE 16384 END
@@ -158,7 +167,20 @@ impl Queue {
 
     /// Ordinary inbox metadata. Exact envelope bounds and terminal relationships still apply.
     pub fn ordinary_metadata(&self, id: &str, recipient: &str) -> Result<serde_json::Value> {
-        let message = self.observe_ordinary(id, recipient)?;
+        self.ordinary_metadata_within(id, recipient, ordinary_request_limit(recipient))
+    }
+
+    /// [`Self::ordinary_metadata`] with a different size limit for a request.
+    pub(crate) fn ordinary_metadata_within(
+        &self,
+        id: &str,
+        recipient: &str,
+        request_bytes: usize,
+    ) -> Result<serde_json::Value> {
+        nonempty(id)?;
+        nonempty(recipient)?;
+        let message = ordinary_within(&self.connection, id, recipient, request_bytes)?
+            .ok_or(Error::NotFound)?;
         runtime_admission::validate_terminal(&self.connection, id, recipient)?;
         let (acked, attempts, lease_until, reply_id, dead_lettered): (bool, i64, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
             "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN

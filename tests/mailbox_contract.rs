@@ -1276,3 +1276,101 @@ fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
         (409, &json!("conflict"))
     );
 }
+
+/// A sender sees each request that it sent, also one that its recipient can read only with a
+/// later release. The dedicated routes keep the limit of the recipient for now.
+#[test]
+fn the_shared_inbox_shows_sent_mail_up_to_the_largest_body() {
+    const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                SIZES.map(|(bytes, _)| {
+                    Row::new(format!("sent-{bytes}-{}", p.id), p.id, "peer")
+                        .set("body", "x".repeat(bytes))
+                })
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        let shared = profile.adapter == Adapter::SharedMailbox;
+        let wanted: Vec<_> = SIZES
+            .into_iter()
+            .filter(|(bytes, visible)| *bytes <= 8192 || shared && *visible)
+            .map(|(bytes, _)| format!("sent-{bytes}-{}", profile.id))
+            .collect();
+        let arguments = json!({"scope":"all","order":"oldest"});
+        let listed = hub.call(profile, "inbox", &arguments).value.map(|page| {
+            page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        });
+        if listed.as_ref() != Ok(&wanted) {
+            failures
+                .0
+                .push(format!("{}: wanted {wanted:?}, got {listed:?}", profile.id));
+        }
+    })
+    .finish();
+    // The largest request that a shared route accepts did not change. These writes come after
+    // all the reads, because an inbox read does not wait for the lock of a write.
+    on_every_route(|profile, failures| {
+        if profile.adapter == Adapter::SharedMailbox {
+            for (bytes, accepted) in [(8192, true), (8193, false)] {
+                let send = json!({"recipient":"peer","body":"x".repeat(bytes),
+                    "idempotency_key":format!("size-{bytes}")});
+                let sent = hub.call(profile, "send", &send).value;
+                if sent.is_ok() != accepted {
+                    failures
+                        .0
+                        .push(format!("{} / send {bytes}: {sent:?}", profile.id));
+                }
+            }
+        }
+    })
+    .finish();
+}
+
+/// No wait returns a dead letter. A shared route does not show one to `read` either.
+#[test]
+fn a_shared_route_does_not_read_a_dead_letter() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                let request = |name: &str| Row::new(format!("{name}-{}", p.id), "peer", p.id);
+                [
+                    request("open"),
+                    request("dead").set("dead_lettered_at_ms", 1_i64),
+                ]
+            })
+            .collect(),
+    );
+    let before = hub.delivery_state();
+    on_every_route(|profile, failures| {
+        if profile.adapter != Adapter::SharedMailbox {
+            return;
+        }
+        let read = |name: &str| {
+            let arguments = json!({"message_id":format!("{name}-{}", profile.id)});
+            hub.call(profile, "read", &arguments).value
+        };
+        let open = read("open");
+        let dead = read("dead");
+        if open.is_err()
+            || !dead
+                .as_ref()
+                .is_err_and(|error| error.contains(r#"{\"error\":\"message_not_available\"}"#))
+        {
+            failures
+                .0
+                .push(format!("{}: open {open:?}, dead {dead:?}", profile.id));
+        }
+    })
+    .finish();
+    assert_eq!(hub.delivery_state(), before);
+}

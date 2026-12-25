@@ -29,7 +29,8 @@ pub type Fault = (u16, &'static str);
 const NOT_AVAILABLE: Fault = (404, "message_not_available");
 const INVALID_FIELDS: Fault = (400, "invalid_fields");
 const FORBIDDEN: Fault = (403, "forbidden");
-const MAX_REPLY_BYTES: usize = 16384;
+/// The largest answer, and the largest sent request that the inbox shows.
+const MAX_BODY_BYTES: usize = 16384;
 const MAX_ID_BYTES: usize = 128;
 
 /// The eight mailbox tools.
@@ -151,13 +152,12 @@ impl<A: Adapter> Call<'_, A> {
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
         self.enter(&[Operation::Read])?;
         let queue = self.queue()?;
-        inbox_page::list_with(
-            self.db,
-            self.mailbox,
+        inbox_page::list_shared(
+            (self.db, self.mailbox),
             arguments,
             self.deadline,
+            MAX_BODY_BYTES,
             || Ok(self.enter(&[Operation::Read])?.read_peers),
-            || Ok(()),
             |id, peers| {
                 let observed = queue
                     .observe_ordinary(id, self.mailbox)
@@ -248,6 +248,9 @@ impl<A: Adapter> Call<'_, A> {
         // `read` does not tell why it does not show a message.
         self.visible(&queue, &message, &peers)
             .map_err(|_| NOT_AVAILABLE)?;
+        if queue.is_dead_lettered(id, self.mailbox).map_err(mapped)? {
+            return Err(NOT_AVAILABLE);
+        }
         self.message(&queue, message)
     }
 
@@ -276,7 +279,7 @@ impl<A: Adapter> Call<'_, A> {
         if id.is_empty()
             || id.len() > MAX_ID_BYTES
             || reply.body.trim().is_empty()
-            || reply.body.len() > MAX_REPLY_BYTES
+            || reply.body.len() > MAX_BODY_BYTES
         {
             return Err(INVALID_FIELDS);
         }

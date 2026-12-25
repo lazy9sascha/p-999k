@@ -10,6 +10,7 @@ Read these fields together.
 - `peers.disabled_routes` lists managed routes whose policies failed to load on macOS. Any entry makes `healthy` false, even when the hub can serve other peers. Repair the listed policy and restart the managed hub.
 - `peers.by_peer` shows wake status, unclaimed backlog, and recent acknowledgment age where doctor can assess them. Top-level `warnings` gives recovery hints for peer liveness, unreadable diagnostic files, and retired files from earlier releases. These warnings alone do not change `healthy`. If the queue cannot be inspected, doctor omits peer liveness reports and adds a queue warning.
 - `peers.storage_checks` shows a read-only check of the stored mail for each registered mailbox. [Read the storage checks](#read-the-storage-checks).
+- `hub.tool_failures` shows the failed calls of each mailbox and tool, and `peers.unacknowledged_links` counts the answers that did not acknowledge their request. [Read the failure counts](#read-the-failure-counts).
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
@@ -88,6 +89,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
+| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too on the Codex, Cue and Instinct routes. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. |
 | `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 
@@ -321,6 +323,26 @@ in this check. Test one with a `p-999k_wait` call on its own route.
 | `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
 | `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to empty its mailbox and to call `p-999k_confirm_terminal` for each answer. |
+
+## Read the failure counts
+
+`hub.tool_failures.by_mailbox` has one entry for each tool that failed since the
+hub started. `failures` counts all failed calls. `consecutive` counts the failed
+calls after the last call that succeeded. The counts contain no message data.
+
+| Result | Meaning | Fix |
+| --- | --- | --- |
+| Warning: `The last 3 calls of p-999k_read failed` | The last three calls or more of this tool failed for the mailbox in `peer`. | Read the error that this client got. Then check its arguments, its grant and the queue. The warning ends when a call succeeds or when the hub restarts. |
+| Tool name `unknown` | The client called a tool that does not exist. | Reload the tool list of the client. |
+| `state: unavailable` | Doctor could not read the counts. The hub has no private MCP socket, does not run, or is an older version. | None, if you do not use the private socket. This does not change `healthy`. |
+
+`peers.unacknowledged_links.count` is the number of answers whose request has no
+ACK. `p-999k_reply` stores the answer and the ACK together, so such an answer
+came from a different path, for example from a send with `in_reply_to`. The
+request still looks open, and its recipient can answer it again.
+
+1. Ask each peer to answer with `p-999k_reply`, not with a send.
+2. Ask the recipient of each open request to answer it with `p-999k_reply`.
 
 ## External platform limits
 
