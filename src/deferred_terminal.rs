@@ -1,6 +1,9 @@
 //! Shared deferred terminal confirmation. Callback delivery/read alone never calls this.
-use crate::{Error, Queue, Result, mailbox_tools::deferred_reader, now_ms};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::{
+    Envelope, Error, Message, Queue, Result, deferred_mailbox, mailbox_tools::deferred_reader,
+    now_ms,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 type TerminalState = (Option<String>, i64, Option<i64>, Option<i64>);
 
@@ -23,6 +26,40 @@ pub(crate) fn confirm(tx: &Transaction<'_>, recipient: &str, id: &str, now: i64)
     }
     Ok(duplicate)
 }
+
+/// Muse and GrokBot: refuse an answer that their `read` or their wait refuses. The creation
+/// time and the key are not in this check, because neither of them uses those values.
+fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Result<()> {
+    let message = connection
+        .query_row(
+            "SELECT id,sender,recipient,body,correlation_id,in_reply_to,conversation_id
+             FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL
+             AND typeof(attempts)='integer' AND typeof(receipt) IN ('text','null')
+             AND typeof(lease_until_ms) IN ('integer','null')",
+            params![id, recipient],
+            |r| {
+                Ok(Message {
+                    id: r.get(0)?,
+                    envelope: Envelope {
+                        sender: r.get(1)?,
+                        recipient: r.get(2)?,
+                        body: r.get(3)?,
+                        correlation_id: r.get(4)?,
+                        in_reply_to: r.get(5)?,
+                        idempotency_key: None,
+                    },
+                    created_at_ms: 0,
+                    conversation_id: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    match message {
+        Some(message) if deferred_mailbox::readable(&message) => Ok(()),
+        _ => Err(Error::NotFound),
+    }
+}
+
 impl Queue {
     /// The caller confirms exact answer receipt and reauthorizes before and after mutation.
     /// No reply, claim, schema preparation, or native-admission evidence is created.
@@ -32,9 +69,12 @@ impl Queue {
         id: &str,
         mut authorize: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
-        // Muse and GrokBot hosts call their own `read` first. It does not use each column,
-        // so the shared reader must not refuse an answer that their wait returns.
-        if !deferred_reader(recipient) {
+        // The shared reader uses more columns than the readers of Muse and GrokBot, so it
+        // must not refuse an answer that their wait returns.
+        let deferred = deferred_reader(recipient);
+        if deferred {
+            observe_deferred(&self.connection, id, recipient)?;
+        } else {
             self.observe_ordinary(id, recipient)?;
         }
         let sender_of = "SELECT sender FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL";
@@ -47,6 +87,10 @@ impl Queue {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A direct caller did not read the answer, and the stored values can change.
+        if deferred {
+            observe_deferred(&tx, id, recipient)?;
+        }
         let sender: String = tx
             .query_row(sender_of, params![id, recipient], |r| r.get(0))
             .optional()?
@@ -57,5 +101,95 @@ impl Queue {
         tx.commit()?;
         crate::trace_terminal_commit(id, duplicate);
         Ok(duplicate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFERRED: [&str; 2] = ["muse", "grok-bot"];
+
+    /// An open answer to `mailbox`, with one stored value replaced.
+    fn answer(mailbox: &str, damage: &str) -> (tempfile::TempDir, Queue, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.sqlite3");
+        let queue = Queue::open(&path).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch(&format!(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+                 VALUES('question','question','{mailbox}','peer','synthetic',1);
+                 INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,
+                     in_reply_to,created_at_ms)
+                 VALUES('answer','question','peer','{mailbox}','synthetic','question','question',1);"
+            ))
+            .unwrap();
+        other.execute_batch(damage).unwrap();
+        (dir, queue, other)
+    }
+
+    fn acknowledged(connection: &Connection) -> bool {
+        connection
+            .query_row(
+                "SELECT acknowledged_at_ms IS NOT NULL FROM messages WHERE id='answer'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn set(column: &str, value: &str) -> String {
+        format!("UPDATE messages SET {column}={value} WHERE id='answer'")
+    }
+
+    #[test]
+    fn a_direct_confirmation_ignores_the_values_that_read_does_not_use() {
+        for mailbox in DEFERRED {
+            for (column, value) in [
+                ("created_at_ms", "X'ff00'"),
+                ("created_at_ms", "'damaged'"),
+                ("idempotency_key", "X'ff00'"),
+            ] {
+                let (_dir, mut queue, other) = answer(mailbox, &set(column, value));
+                for duplicate in [false, true] {
+                    let result = queue.confirm_terminal_checked(mailbox, "answer", |_| Ok(()));
+                    assert_eq!(result.unwrap(), duplicate, "{mailbox} {column}={value}");
+                }
+                assert!(acknowledged(&other));
+            }
+        }
+    }
+
+    #[test]
+    fn a_direct_confirmation_refuses_an_answer_that_read_refuses() {
+        for mailbox in DEFERRED {
+            for (column, value) in [
+                ("body", "X'ff00'"),
+                ("body", "' '"),
+                ("body", "printf('%.*c',17000,'x')"),
+                ("receipt", "X'ff00'"),
+                ("lease_until_ms", "0.5"),
+            ] {
+                let damage = set(column, value);
+                let (_dir, mut queue, other) = answer(mailbox, &damage);
+                let result = queue.confirm_terminal_checked(mailbox, "answer", |_| Ok(()));
+                assert!(result.is_err(), "{mailbox} {column}={value}: {result:?}");
+                assert!(!acknowledged(&other), "{mailbox} {column}={value}");
+
+                // The value changes after the first check and before the write lock.
+                let (_dir, mut queue, other) = answer(mailbox, "");
+                let mut calls = 0;
+                let result = queue.confirm_terminal_checked(mailbox, "answer", |_| {
+                    calls += 1;
+                    if calls == 1 {
+                        other.execute_batch(&damage).unwrap();
+                    }
+                    Ok(())
+                });
+                assert!(result.is_err(), "{mailbox} late {column}: {result:?}");
+                assert!(!acknowledged(&other), "{mailbox} late {column}={value}");
+            }
+        }
     }
 }
