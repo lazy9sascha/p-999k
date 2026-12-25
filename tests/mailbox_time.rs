@@ -40,6 +40,25 @@ fn dot_wait_while<B: Backend>(
     deadline: Instant,
     closed: &(dyn Fn() -> bool + Sync),
 ) -> Option<(u16, Value)> {
+    dot_call_while(
+        host,
+        bearer,
+        deadline,
+        closed,
+        "wait",
+        json!({"timeout_ms":0}),
+    )
+}
+
+/// One tool call, as the hub passes it to the Dot host.
+fn dot_call_while<B: Backend>(
+    host: &Host<B>,
+    bearer: &str,
+    deadline: Instant,
+    closed: &(dyn Fn() -> bool + Sync),
+    tool: &str,
+    arguments: Value,
+) -> Option<(u16, Value)> {
     let authority = "127.0.0.1:1234";
     let headers = [
         ("Host", authority),
@@ -48,7 +67,7 @@ fn dot_wait_while<B: Backend>(
     ]
     .map(|(name, value)| (name.to_owned(), value.as_bytes().to_vec()));
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"p-999k_wait","arguments":{"timeout_ms":0}}})
+        "params":{"name":format!("p-999k_{tool}"),"arguments":arguments}})
     .to_string();
     let context = Context::new(deadline, closed);
     let response = host
@@ -142,6 +161,44 @@ fn a_late_last_look_at_the_caller_gives_no_dot_result() {
             (503, &json!({"reason":"check_incomplete","retryable":true})),
             "mail: {mail}, {reply}"
         );
+    }
+}
+
+/// A write of another peer can start at each look at the caller, also between two rows.
+#[test]
+fn a_dot_inbox_page_waits_for_a_short_write() {
+    let (_dir, db, dot) = dot_host();
+    request(&db, "dot");
+    request(&db, "dot");
+    let looks = AtomicUsize::new(0);
+    let page = |closed: &(dyn Fn() -> bool + Sync)| {
+        let (status, reply) =
+            dot_call_while(&dot, "token", soon(5000), closed, "inbox", json!({})).unwrap();
+        (status, reply["result"]["content"][0]["text"].clone(), reply)
+    };
+    let quiet = page(&|| {
+        looks.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    assert_eq!(quiet.1.as_str().unwrap().matches("\"id\"").count(), 2);
+    for at in 1..=looks.load(Ordering::Relaxed) {
+        looks.store(0, Ordering::Relaxed);
+        let release = std::sync::Mutex::new(None);
+        let found = page(&|| {
+            if looks.fetch_add(1, Ordering::Relaxed) + 1 == at {
+                let writer = Connection::open(&db).unwrap();
+                writer.busy_timeout(Duration::from_secs(5)).unwrap();
+                writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                *release.lock().unwrap() = Some(std::thread::spawn(move || {
+                    // Longer than the lock wait of one exact read.
+                    std::thread::sleep(Duration::from_millis(120));
+                    writer.execute_batch("ROLLBACK").unwrap();
+                }));
+            }
+            false
+        });
+        release.into_inner().unwrap().unwrap().join().unwrap();
+        assert_eq!(found, quiet, "look {at}");
     }
 }
 

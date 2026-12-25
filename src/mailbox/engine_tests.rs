@@ -626,3 +626,133 @@ fn a_sender_that_is_not_text_makes_the_row_unavailable() {
         }
     }
 }
+
+/// Another writer that holds the queue for a short time, from one check of the adapter on.
+struct Writer {
+    inner: Fake,
+    db: PathBuf,
+    /// The number of the authorization that finds the lock, and the length of the lock.
+    at: usize,
+    held: Duration,
+    release: RefCell<Option<std::thread::JoinHandle<()>>>,
+}
+impl Writer {
+    fn new(db: &Path, at: usize, held: Duration) -> Self {
+        Self {
+            inner: Fake::new(),
+            db: db.into(),
+            at,
+            held,
+            release: RefCell::default(),
+        }
+    }
+    fn finish(&self) {
+        let release = self.release.take().expect("the writer took no lock");
+        release.join().unwrap();
+    }
+}
+impl Adapter for Writer {
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        let authority = self.inner.authorize(operations)?;
+        if self.inner.count(Check::Authorize) == self.at {
+            let writer = Connection::open(&self.db).unwrap();
+            writer.busy_timeout(Duration::from_secs(5)).unwrap();
+            writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            let held = self.held;
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(held);
+                writer.execute_batch("ROLLBACK").unwrap();
+            });
+            self.release.replace(Some(release));
+        }
+        Ok(authority)
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        self.inner.check_open()
+    }
+}
+
+/// The write can start before each step of the page, also between two rows.
+#[test]
+fn an_inbox_page_waits_for_a_short_write() {
+    let (_directory, db) = queue();
+    let wanted = [
+        store(&db, envelope(ME, PEER)),
+        store(&db, envelope(PEER, ME)),
+    ];
+    let arguments = json!({"scope":"all","order":"oldest"});
+    let quiet = Fake::new();
+    let page = run(&quiet, &profile(), &db, "p-999k_inbox", arguments.clone()).unwrap();
+    for at in 1..=quiet.count(Check::Authorize) {
+        let adapter = Writer::new(&db, at, Duration::from_millis(60));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let found = call(
+            &adapter,
+            &profile(),
+            &db,
+            deadline,
+            "p-999k_inbox",
+            arguments.clone(),
+        );
+        adapter.finish();
+        assert_eq!(found.as_ref(), Ok(&page), "authorization {at}");
+        for (message, id) in page["messages"].as_array().unwrap().iter().zip(&wanted) {
+            assert_eq!(message["id"], *id);
+        }
+    }
+}
+
+/// A write that does not end in time gives the storage fault, and the wait for it ends with
+/// the request.
+#[test]
+fn an_inbox_page_does_not_wait_longer_than_the_request() {
+    let (_directory, db) = queue();
+    store(&db, envelope(ME, PEER));
+    store(&db, envelope(PEER, ME));
+    let quiet = Fake::new();
+    let arguments = json!({"scope":"all"});
+    run(&quiet, &profile(), &db, "p-999k_inbox", arguments.clone()).unwrap();
+    // After the last authorization, the page reads no more rows.
+    for at in 1..quiet.count(Check::Authorize) {
+        let adapter = Writer::new(&db, at, Duration::from_millis(600));
+        let started = Instant::now();
+        let found = call(
+            &adapter,
+            &profile(),
+            &db,
+            started + Duration::from_millis(150),
+            "p-999k_inbox",
+            arguments.clone(),
+        );
+        let took = started.elapsed().as_millis();
+        adapter.finish();
+        assert_eq!(found, Err(DAMAGED), "authorization {at}");
+        assert!((150..450).contains(&took), "authorization {at}: {took} ms");
+    }
+}
+
+/// After the check found a message, the wait needs no lock. A second open of the queue would
+/// wait for this writer.
+#[test]
+fn a_found_message_does_not_wait_for_a_later_write() {
+    let (_directory, db) = queue();
+    let request = store(&db, envelope(PEER, ME));
+    let quiet = Fake::new();
+    run(&quiet, &profile(), &db, "p-999k_wait", json!({})).unwrap();
+    let last = quiet.count(Check::Authorize);
+    let adapter = Writer::new(&db, last, Duration::from_millis(600));
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(5);
+    let found = call(
+        &adapter,
+        &profile(),
+        &db,
+        deadline,
+        "p-999k_wait",
+        json!({}),
+    );
+    let took = started.elapsed();
+    adapter.finish();
+    assert_eq!(found.unwrap()["message"]["id"], request);
+    assert!(took < Duration::from_millis(400), "{took:?}");
+}

@@ -238,6 +238,9 @@ pub const MAX_BODY_READ_BYTES: usize = 16384;
 /// smaller than the read limit because the readers of 0.3.19 refuse a larger request.
 pub const MAX_REQUEST_WRITE_BYTES: usize = 8192;
 
+/// The longest wait of one queue statement for the lock of another writer.
+pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(5);
+
 pub struct Queue {
     connection: Connection,
 }
@@ -380,15 +383,20 @@ impl Queue {
     /// Open the current queue only. Never create a database or migrate its schema.
     // Q-001: open existing queue. No creation, no migration.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_waiting(path.as_ref(), Duration::from_secs(5))
+        Self::open_waiting(path.as_ref(), LOCK_LIMIT)
     }
     /// [`Queue::open_existing`] for one mailbox check: lock waits end at `deadline`.
     pub fn open_existing_until(
         path: impl AsRef<Path>,
         deadline: std::time::Instant,
     ) -> Result<Self> {
-        let budget = open_mail::lock_budget(deadline, Duration::from_secs(5));
+        let budget = open_mail::lock_budget(deadline, LOCK_LIMIT);
         Self::open_waiting(path.as_ref(), budget)
+    }
+    /// Set the lock wait again before a later statement, because time went by since the open.
+    pub(crate) fn wait_for_locks_until(&self, deadline: std::time::Instant) -> Result<()> {
+        let budget = open_mail::lock_budget(deadline, LOCK_LIMIT);
+        Ok(self.connection.busy_timeout(budget)?)
     }
     fn open_waiting(path: &Path, lock_wait: Duration) -> Result<Self> {
         refuse_uri(path)?;

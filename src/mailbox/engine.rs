@@ -152,7 +152,7 @@ impl<A: Adapter> Call<'_, A> {
 
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
         self.enter(&[Operation::Read])?;
-        let queue = self.queue()?;
+        let queue = Queue::open_existing_until(self.db, self.deadline).map_err(mapped)?;
         inbox_page::list_with(
             self.db,
             self.mailbox,
@@ -162,7 +162,8 @@ impl<A: Adapter> Call<'_, A> {
             || Ok(()),
             |id, peers| {
                 let metadata = queue
-                    .observe_ordinary(id, self.mailbox)
+                    .wait_for_locks_until(self.deadline)
+                    .and_then(|()| queue.observe_ordinary(id, self.mailbox))
                     .and_then(|message| self.visible(&queue, &message, peers))
                     .and_then(|()| queue.ordinary_metadata(id, self.mailbox));
                 match metadata {
@@ -210,7 +211,7 @@ impl<A: Adapter> Call<'_, A> {
             Some(original) => Select::AnswerTo { original, after: 0 },
             None => Select::Requests,
         };
-        let found = open_mail::poll(
+        let message = open_mail::poll(
             Instant::now() + Duration::from_millis(wait.timeout_ms),
             self.deadline,
             || (503, "check_incomplete"),
@@ -228,12 +229,11 @@ impl<A: Adapter> Call<'_, A> {
                 }
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
-                    .map_err(|fault| (503, fault.reason()))
+                    .map_err(|fault| (503, fault.reason()))?
+                    .map(|message| self.message(&queue, message))
+                    .transpose()
             },
         )?;
-        let message = found
-            .map(|message| self.message(&self.queue()?, message))
-            .transpose()?;
         Ok(json!({"message":message}))
     }
 

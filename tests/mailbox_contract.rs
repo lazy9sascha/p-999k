@@ -1407,8 +1407,8 @@ fn the_inbox_shows_sent_mail_up_to_the_largest_body() {
         }
     })
     .finish();
-    // The largest request that a route accepts for this peer did not change. These writes come after
-    // all the reads, because an inbox read does not wait for the lock of a write.
+    // The largest request that a route accepts for this peer did not change. These writes come
+    // after all the reads, so that each page has only the rows above.
     on_every_route(|profile, failures| {
         for (bytes, accepted) in [(8192, true), (8193, false)] {
             let send = json!({"recipient":"peer","body":"x".repeat(bytes),

@@ -1,12 +1,13 @@
 //! Read-only metadata traversal. Continuation is not handoff, admission, claim or ACK.
-use crate::{Error, MAX_BODY_READ_BYTES, Queue, conversation::VISIBLE, open_mail::is_row_fault};
+use crate::{
+    Error, LOCK_LIMIT, MAX_BODY_READ_BYTES, Queue,
+    conversation::VISIBLE,
+    open_mail::{is_row_fault, lock_budget},
+};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Instant};
 
 type Fault = (u16, &'static str);
 const MAX_CANDIDATES: usize = 100;
@@ -144,8 +145,10 @@ fn check_deadline(deadline: Instant) -> Result<(), Fault> {
 }
 fn sql_deadline(c: &mut Connection, deadline: Instant) -> Result<(), Fault> {
     check_deadline(deadline)?;
-    // No lock retry can outlive the budget. SQL execution checks the same absolute deadline.
-    c.busy_timeout(Duration::ZERO).map_err(storage)?;
+    // A short write of another peer is not a fault. No lock wait can outlive the request.
+    // SQL execution checks the same absolute deadline.
+    c.busy_timeout(lock_budget(deadline, LOCK_LIMIT))
+        .map_err(storage)?;
     c.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(storage)
 }
@@ -360,6 +363,9 @@ pub fn list_with(
             let message = if recipient == mailbox {
                 read(&id, &allowed)?
             } else {
+                queue
+                    .wait_for_locks_until(deadline)
+                    .map_err(|_| (503, "storage_unavailable"))?;
                 read_sent(&queue, &id, mailbox, &recipient, &permitted)?
             };
             if let Some(message) = message

@@ -59,8 +59,9 @@ fn post(state: &Arc<HubState>, token: &str, id: Value, name: &str, args: Value) 
         handle_hub_connection(listener.accept().unwrap().0, &addr.to_string(), &state);
     });
     let mut client = TcpStream::connect(addr).unwrap();
+    // Longer than the lock wait of an inbox page.
     client
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
         "params":{"name":name,"arguments":args}})

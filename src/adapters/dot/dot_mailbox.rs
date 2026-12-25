@@ -2,7 +2,7 @@
 //! completion and its reply binding share the original SQLite transaction.
 use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
 use crate::{
-    MAX_BODY_READ_BYTES, MAX_REQUEST_WRITE_BYTES,
+    LOCK_LIMIT, MAX_BODY_READ_BYTES, MAX_REQUEST_WRITE_BYTES,
     dot_mcp_host::{Context, Fault},
     dot_service_preflight::DotPolicy,
     mailbox_tools::correlation_is_readable,
@@ -18,6 +18,8 @@ type Result<T> = std::result::Result<T, Fault>;
 const PLAIN: &str = "(m.in_reply_to IS NULL OR EXISTS (SELECT 1 FROM messages parent WHERE parent.id=m.in_reply_to AND parent.sender='dot' AND parent.recipient=m.sender AND parent.in_reply_to IS NULL AND m.correlation_id=COALESCE(parent.correlation_id,parent.id) AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=parent.id))) AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)";
 /// A check waits this long for a lock, so that a short write of another peer is not an error.
 const LOCK_BUDGET: Duration = Duration::from_millis(250);
+/// One exact read waits this long for a lock.
+const READ_LOCK_BUDGET: Duration = Duration::from_millis(50);
 const COLUMNS: &str = "m.seq,m.id,m.sender,m.body,m.correlation_id,m.in_reply_to,m.acknowledged_at_ms,m.lease_until_ms,m.attempts,m.conversation_id";
 fn fault(reason: &'static str) -> Fault {
     Fault::new(-32602, reason)
@@ -211,10 +213,20 @@ impl Mailbox {
         message_id: &str,
         context: &Context<'_>,
     ) -> Result<Value> {
+        self.read_waiting(owner, bearer, message_id, context, READ_LOCK_BUDGET)
+    }
+    /// [`Self::read`] that waits up to `lock_limit` for a lock, and not after the request.
+    fn read_waiting(
+        &self,
+        owner: &str,
+        bearer: &str,
+        message_id: &str,
+        context: &Context<'_>,
+        lock_limit: Duration,
+    ) -> Result<Value> {
         let policy = self.access(owner, bearer, context)?;
-        let c = self
-            .connect(false, Duration::from_millis(50))
-            .map_err(storage)?;
+        let budget = open_mail::lock_budget(context.deadline, lock_limit);
+        let c = self.connect(false, budget).map_err(storage)?;
         Self::schema(&c)?;
         let m = Self::message(&c, message_id, &policy)?;
         let reply = c
@@ -229,7 +241,7 @@ impl Mailbox {
         if !current.allowed_senders().contains(&m.sender) {
             return Err(Fault::new(-32004, "message_not_available"));
         }
-        self.projected(&m, reply, context.deadline)
+        self.projected(&m, reply, context.deadline, lock_limit)
     }
     pub fn inbox(
         &self,
@@ -260,7 +272,7 @@ impl Mailbox {
                     .map_err(status)
             },
             || Ok(()),
-            |id, _| match self.read(owner, bearer, id, context) {
+            |id, _| match self.read_waiting(owner, bearer, id, context, LOCK_LIMIT) {
                 Ok(value) => Ok(Some(inbox_page::metadata_fields(&value))),
                 Err(error)
                     if matches!(
@@ -317,8 +329,14 @@ impl Mailbox {
         }
         serde_json::to_value(page?).map_err(|_| fault("internal_error"))
     }
-    fn projected(&self, m: &Message, reply: Option<String>, deadline: Instant) -> Result<Value> {
-        let budget = open_mail::lock_budget(deadline, Duration::from_millis(50));
+    fn projected(
+        &self,
+        m: &Message,
+        reply: Option<String>,
+        deadline: Instant,
+        lock_limit: Duration,
+    ) -> Result<Value> {
+        let budget = open_mail::lock_budget(deadline, lock_limit);
         let c = self.connect(false, budget).map_err(storage)?;
         let mut observed = m.observed(reply);
         if let Some(participation) =
@@ -431,7 +449,9 @@ impl Mailbox {
                 open_mail::Fault::Damaged => fault("storage_unavailable"),
                 error => Fault::new(-32603, error.reason()),
             })?
-            .map(|message| self.projected(&message.into(), None, context.deadline))
+            .map(|message| {
+                self.projected(&message.into(), None, context.deadline, READ_LOCK_BUDGET)
+            })
             .transpose()
         };
         let until = Instant::now() + Duration::from_millis(timeout_ms);
