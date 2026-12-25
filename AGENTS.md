@@ -24,7 +24,7 @@ src/
   bin/                    999k-codex-receiver, 999k-dot-resolve
   lib.rs                  SQLite queue, leases, atomic reply + ACK
   open_mail.rs            The one open-mail check for every wait and doctor
-  mailbox/                Shared reply + ACK completion engine
+  mailbox/                Unified mailbox engine, deferred reply tables, wait rooms
   local_http.rs           Loopback HTTP hub and per-route dispatch
   local_http/transport.rs Loopback HTTP transport
   hub_http.rs             Loopback HTTP client

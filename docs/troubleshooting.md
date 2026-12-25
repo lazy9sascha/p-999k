@@ -342,12 +342,15 @@ calls after the last call that succeeded. The counts contain no message data.
 
 `peers.unacknowledged_links.count` is the number of answers whose request has no
 ACK. `p-999k_reply` stores the answer and the ACK together, so such an answer
-came from a different path, for example from a send with `in_reply_to`. The
-request still looks open, and its recipient can answer it again. A wait with
-`in_reply_to` does not return such an answer.
+came from a different path, for example from a send with `in_reply_to`. A plain
+`p-999k_wait` skips the request, and `p-999k_reply` refuses it with
+`reconciliation_required`. A wait with `in_reply_to` does not return such an
+answer.
 
-1. Ask each peer to answer with `p-999k_reply`, not with a send.
-2. Ask the recipient of each open request to answer it with `p-999k_reply`.
+1. Inspect each request with `999k trace --id ID`. In `p-999k_inbox` of its
+   recipient, the request has the state `reconciliation_required`.
+2. Tell the peers to answer with `p-999k_reply`, not with a send.
+3. If the sender still needs an answer, ask the sender to send a new request.
 
 ## External platform limits
 

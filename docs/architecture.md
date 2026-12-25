@@ -244,7 +244,7 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
-| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes, Muse and Grok Bot. | `src/mailbox/engine.rs` |
+| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes, Muse, Grok Bot and Dot. | `src/mailbox/engine.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |
 | Runner | Supervise the hub and its selected tunnel or private companions. | `src/cloud/cloud_service.rs` |
 | Registrar | Reserve hosted addresses and provision Cloudflare routes and tunnels. | `src/bin/999k-registration.rs` |
