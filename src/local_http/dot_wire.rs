@@ -871,7 +871,7 @@ fn dot_storage_faults_are_retryable_and_correlated() {
         (json!(3), json!({"timeout_ms":0})),
     ] {
         let result = call(id.clone(), "p-999k_wait", arguments);
-        assert_eq!(result, (503, expected(id, "storage_busy")));
+        assert_eq!(result, (503, expected(id, "storage_unavailable")));
     }
     assert_eq!(
         post(

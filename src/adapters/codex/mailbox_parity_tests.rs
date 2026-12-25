@@ -1,7 +1,8 @@
 //! Offline parity through both real adapter APIs. No HTTP, Events or external targets.
 use super::*;
 use p_999k::{
-    dot_mailbox::Mailbox, grok_mailbox as grok, mcp_request::Context, muse_mailbox as muse,
+    dot_mcp_host::Backend, dot_profile::DotBackend, grok_mailbox as grok, mcp_request::Context,
+    muse_mailbox as muse,
 };
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -15,7 +16,7 @@ const OWNER: &str = "dot-fixture";
 struct Fixture {
     _dir: tempfile::TempDir,
     codex: Profile,
-    dot: Mailbox,
+    dot: DotBackend,
 }
 fn put(path: &Path, value: Value) {
     std::fs::write(path, value.to_string()).unwrap();
@@ -88,7 +89,7 @@ impl Fixture {
         grok::prepare(&db).unwrap();
         p_999k::dot_profile::check(&db, &dot_policy, true).unwrap();
         Self {
-            dot: Mailbox::new(db.clone(), dot_policy),
+            dot: DotBackend::new(db.clone(), dot_policy, None),
             codex: Profile {
                 hosted: None,
                 identity: crate::codex_mcp::Identity::BuiltIn(
@@ -126,15 +127,24 @@ impl Fixture {
             .message
             .id
     }
+    fn dot_reply(
+        &self,
+        id: &str,
+        body: &str,
+        context: &Context<'_>,
+    ) -> Result<Value, (i32, &'static str)> {
+        let arguments = json!({"message_id":id,"body":body});
+        self.dot
+            .call_tool(OWNER, TOKEN, "p-999k_reply", &arguments, context)
+            .map_err(|fault| (fault.code, fault.reason))
+    }
     fn reply(&self, mailbox: &str, id: &str, body: &str) -> Result<Value, (i32, &'static str)> {
         if mailbox == "muse" {
             deferred_reply(mailbox, muse::profile(), &self.codex.db, id, body)
         } else if mailbox == "grok-bot" {
             deferred_reply(mailbox, grok::profile(), &self.codex.db, id, body)
         } else if mailbox == "dot" {
-            self.dot
-                .reply(OWNER, TOKEN, id, body, &context())
-                .map_err(|e| (e.code, e.reason))
+            self.dot_reply(id, body, &context())
         } else {
             let profile = match mailbox {
                 "codex-cloud" => &self.codex,
@@ -291,7 +301,7 @@ fn insert_ack_and_dot_binding_failures_roll_back_all_completion_writes() {
             assert_eq!(
                 f.reply(mailbox, &id, "answer").unwrap_err(),
                 if mailbox == "dot" {
-                    (-32602, "setup_or_storage_error")
+                    (-32603, "storage_unavailable")
                 } else {
                     (503, "storage_unavailable")
                 }
@@ -386,15 +396,13 @@ fn dot_final_cancellation_and_codex_revocation_leave_no_completion() {
     let f = Fixture::new();
     let id = f.request("dot");
     let checks = AtomicUsize::new(0);
-    let cancelled = || checks.fetch_add(1, Ordering::SeqCst) == 2;
+    let cancelled = || checks.fetch_add(1, Ordering::SeqCst) == 3;
     let context = Context::new(Instant::now() + Duration::from_secs(10), &cancelled);
     assert_eq!(
-        f.dot
-            .reply(OWNER, TOKEN, &id, "answer", &context)
-            .unwrap_err(),
-        p_999k::mcp_request::Fault::new(-32021, "wait_cancelled")
+        f.dot_reply(&id, "answer", &context).unwrap_err(),
+        (-32021, "wait_cancelled")
     );
-    assert_eq!(checks.load(Ordering::SeqCst), 3);
+    assert_eq!(checks.load(Ordering::SeqCst), 4);
     f.pending(&id);
     let id = f.request("codex-cloud");
     put(
@@ -406,6 +414,72 @@ fn dot_final_cancellation_and_codex_revocation_leave_no_completion() {
         (403, "sender_revoked_or_mailbox_mismatch")
     );
     f.pending(&id);
+}
+
+/// The policy goes away after the write lock. The answer names that, not the queue.
+#[test]
+fn a_dot_policy_that_goes_away_during_a_reply_keeps_its_error() {
+    let f = Fixture::new();
+    let id = f.request("dot");
+    let policy = f._dir.path().join("dot.json");
+    let looks = AtomicUsize::new(0);
+    let look = || {
+        if looks.fetch_add(1, Ordering::SeqCst) == 3 {
+            std::fs::remove_file(&policy).unwrap();
+        }
+        false
+    };
+    let context = Context::new(Instant::now() + Duration::from_secs(10), &look);
+    assert_eq!(
+        f.dot_reply(&id, "answer", &context).unwrap_err(),
+        (-32003, "policy_unavailable")
+    );
+    f.pending(&id);
+}
+
+/// Revoke the peer before the read of its request, and between that read and the commit. Dot
+/// looks at the connection immediately before it reads its policy.
+#[test]
+fn a_peer_revoked_during_a_dot_reply_gets_no_reply() {
+    let f = Fixture::new();
+    let id = f.request("dot");
+    let register = |revoked: bool| {
+        put(
+            &f.codex.registration,
+            json!({"dot":{"mailbox":"dot","revoked":false},"codex-cloud":{"mailbox":"codex-cloud","revoked":revoked}}),
+        );
+    };
+    let reply = |at: usize| {
+        register(false);
+        let looks = AtomicUsize::new(0);
+        let look = || {
+            if looks.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                register(true);
+            }
+            false
+        };
+        let context = Context::new(Instant::now() + Duration::from_secs(10), &look);
+        let result = f.dot_reply(&id, "answer", &context);
+        (result, looks.load(Ordering::SeqCst))
+    };
+    for duplicate in [false, true] {
+        let before = std::fs::read(&f.codex.db).unwrap();
+        // Look 1 starts the call. The next ones are before the queue opens, under the write
+        // lock before the read of the request, and after that read before the commit.
+        for at in 2..=4 {
+            let (result, looks) = reply(at);
+            let refused = Err((-32004, "message_not_available"));
+            assert_eq!(result, refused, "{duplicate} {at}");
+            assert_eq!(looks, at.max(3), "{duplicate} {at}");
+            assert!(
+                std::fs::read(&f.codex.db).unwrap() == before,
+                "{duplicate} {at}"
+            );
+        }
+        let (result, looks) = reply(0);
+        assert_eq!(looks, 4);
+        assert_eq!(result.unwrap()["duplicate"], duplicate);
+    }
 }
 
 const ALL: [&str; 4] = ["muse", "grok-bot", "dot", "codex-cloud"];
@@ -492,11 +566,7 @@ fn all_profiles_roll_back_each_completion_write_stage() {
             f.connection().execute_batch(&trigger).unwrap();
             assert_eq!(
                 f.reply(mailbox, &id, "answer").unwrap_err().1,
-                if mailbox == "dot" {
-                    "setup_or_storage_error"
-                } else {
-                    "storage_unavailable"
-                }
+                "storage_unavailable"
             );
             f.pending(&id);
             for table in [

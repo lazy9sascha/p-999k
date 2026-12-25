@@ -244,6 +244,9 @@ fn a_lock_wait_ends_with_the_request() {
     in_time("grok-bot", &|| {
         engine_route::check("grok-bot", &db, &senders, None, soon(100)).is_err()
     });
+    in_time("dot engine", &|| {
+        engine_route::check("dot", &db, &senders, None, soon(100)).is_err()
+    });
     in_time("shared", &|| {
         Queue::open_existing_until(&db, soon(100)).is_err()
     });
@@ -253,7 +256,7 @@ fn a_lock_wait_ends_with_the_request() {
         let data = &reply["error"]["data"];
         let retryable = status == 503
             && data["retryable"] == true
-            && (data["reason"] == "storage_busy" || data["reason"] == "check_incomplete");
+            && (data["reason"] == "storage_unavailable" || data["reason"] == "check_incomplete");
         assert!(retryable, "dot: HTTP {status} {reply}");
         retryable
     });

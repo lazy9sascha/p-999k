@@ -1,8 +1,8 @@
-//! The Muse route or the GrokBot route of the mailbox engine, with an authority that the test
+//! The Muse, GrokBot or Dot route of the mailbox engine, with an authority that the test
 //! gives. No transport and no credential.
 #![allow(dead_code)]
 use p_999k::{
-    grok_mailbox,
+    dot_mailbox, grok_mailbox,
     mailbox_engine::{self as engine, Adapter, Authority, Fault, Operation, Profile},
     muse_mailbox,
 };
@@ -43,6 +43,7 @@ pub fn profile(mailbox: &str) -> Profile {
     match mailbox {
         "muse" => muse_mailbox::profile(),
         "grok-bot" => grok_mailbox::profile(),
+        "dot" => dot_mailbox::profile(),
         _ => panic!("no profile for {mailbox}"),
     }
 }

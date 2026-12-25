@@ -248,13 +248,13 @@ confirm_terminal {"message_id":"old-claim"} -> rpc {"code":-32009,"data":{"reaso
 reply {"body":"done","message_id":"old-claim"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
 read {"message_id":"only-receipt"} -> ok {"body":"synthetic","conversation_id":"only-receipt","correlation_id":"only-receipt","id":"only-receipt","message_id":"only-receipt","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"only-receipt"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
-reply {"body":"done","message_id":"only-receipt"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+reply {"body":"done","message_id":"only-receipt"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
 read {"message_id":"only-lease"} -> ok {"body":"synthetic","conversation_id":"only-lease","correlation_id":"only-lease","id":"only-lease","message_id":"only-lease","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"only-lease"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"only-lease"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
 read {"message_id":"old-lease"} -> ok {"body":"synthetic","conversation_id":"old-lease","correlation_id":"old-lease","id":"old-lease","message_id":"old-lease","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"old-lease"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
-reply {"body":"done","message_id":"old-lease"} -> ok {"duplicate":false,"reply_id":"<id 2>","state":"replied"}
+reply {"body":"done","message_id":"old-lease"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
 read {"message_id":"only-ack"} -> ok {"body":"synthetic","conversation_id":"only-ack","correlation_id":"only-ack","id":"only-ack","message_id":"only-ack","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"only-ack"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"only-ack"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
@@ -269,16 +269,15 @@ confirm_terminal {"message_id":"claimed-answer"} -> rpc {"code":-32009,"data":{"
 reply {"body":"done","message_id":"claimed-answer"} -> rpc {"code":-32009,"data":{"reason":"reply_is_terminal"},"message":"reply_is_terminal"}
    row live-claim peer {me} NULL NULL 1 receipt lease open not bound
    row old-claim peer {me} NULL NULL 1 receipt lease open not bound
-   row only-receipt peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row only-receipt peer {me} NULL NULL 0 receipt no lease open not bound
    row only-lease peer {me} NULL NULL 0 no receipt lease open not bound
-   row old-lease peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 2>
+   row old-lease peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
    row only-ack peer {me} NULL NULL 0 no receipt no lease ack not bound
    row handled peer {me} NULL NULL 1 receipt no lease ack not bound
    row dead peer {me} NULL NULL 0 no receipt no lease open not bound
    row claimed-question {me} peer NULL NULL 1 receipt no lease ack not bound
    row claimed-answer peer {me} claimed-question claimed-question 1 no receipt no lease open not bound
-   row <id 1> {me} peer only-receipt only-receipt 0 no receipt no lease open not bound
-   row <id 2> {me} peer old-lease old-lease 0 no receipt no lease open not bound
+   row <id 1> {me} peer old-lease old-lease 0 no receipt no lease open not bound
 == replies that need reconciliation
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"no-key","correlation_id":"no-key","id":"no-key","message_id":"no-key","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
 inbox {} -> ok {"messages":[{"conversation_id":"damaged-binding","correlation_id":"damaged-binding","id":"damaged-binding","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","in_reply_to":null,"recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"},{"conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","id":"bound-no-ack","in_reply_to":null,"recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere","in_reply_to":null,"recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"no-key","correlation_id":"no-key","id":"no-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
@@ -297,7 +296,7 @@ confirm_terminal {"message_id":"bound-no-ack"} -> rpc {"code":-32009,"data":{"re
 reply {"body":"done","message_id":"bound-no-ack"} -> rpc {"code":-32009,"data":{"reason":"reconciliation_required"},"message":"reconciliation_required"}
 read {"message_id":"bound-to-nothing"} -> ok {"body":"synthetic","conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","message_id":"bound-to-nothing","recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"bound-to-nothing"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
-reply {"body":"done","message_id":"bound-to-nothing"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+reply {"body":"done","message_id":"bound-to-nothing"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
 read {"message_id":"other-correlation"} -> ok {"body":"synthetic","conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","message_id":"other-correlation","recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"other-correlation"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"other-correlation"} -> rpc {"code":-32009,"data":{"reason":"reply_conflict"},"message":"reply_conflict"}
@@ -451,14 +450,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with body=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with body=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -473,14 +472,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with body=CAST(X'ff' AS TEXT)
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with body=CAST(X'ff' AS TEXT)
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -536,9 +535,9 @@ inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"
 wait {"cursor":"one-answer","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 == a request with sender=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with sender=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
@@ -561,7 +560,7 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with correlation_id=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
@@ -737,14 +736,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with conversation_id=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with conversation_id=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -781,14 +780,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with lease_until_ms=0.5
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with lease_until_ms=0.5
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -803,14 +802,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with lease_until_ms='damaged'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with lease_until_ms='damaged'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -825,14 +824,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with lease_until_ms=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with lease_until_ms=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -847,14 +846,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with attempts=0.5
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with attempts=0.5
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -869,14 +868,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with attempts='damaged'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with attempts='damaged'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -891,14 +890,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with attempts=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with attempts=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -913,14 +912,14 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with acknowledged_at_ms='damaged'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 reply {"body":"done","message_id":"one-answer"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 == one-question with acknowledged_at_ms='damaged'
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -1174,7 +1173,7 @@ wait {"cursor":"request","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":
 wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"damaged-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
@@ -1193,7 +1192,7 @@ wait {"cursor":"request","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":
 wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"damaged-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
@@ -1262,7 +1261,7 @@ wait {"in_reply_to":"two-question","timeout_ms":0} -> ok {"message":{"body":"syn
 wait {"cursor":"one-answer","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation":{"conversation_id":"topic","participants":[{"mailbox":"{me}","role":"to"},{"mailbox":"other","role":"to"}]},"conversation_id":"good","correlation_id":"good","id":"good","message_id":"good","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
 inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 -- no binary context
-inbox {} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+inbox {} -> ok {"messages":[{"conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation":{"conversation_id":"topic","participants":[{"mailbox":"{me}","role":"to"},{"mailbox":"other","role":"to"}]},"conversation_id":"good","correlation_id":"good","id":"good","message_id":"good","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
 read {"message_id":"good"} -> ok {"body":"synthetic","conversation":{"conversation_id":"topic","participants":[{"mailbox":"{me}","role":"to"},{"mailbox":"other","role":"to"}]},"conversation_id":"good","correlation_id":"good","id":"good","message_id":"good","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"good"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
@@ -1332,16 +1331,16 @@ reply {"body":"changed","message_id":"odd-reply"} -> rpc {"code":-32009,"data":{
 read {"message_id":"odd-reply"} -> ok {"body":"synthetic","conversation_id":"odd-reply","correlation_id":"odd-reply","id":"odd-reply","message_id":"odd-reply","recipient":"{me}","reply_id":"odd reply id","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"odd-reply"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"odd-reply"} -> ok {"duplicate":true,"reply_id":"odd reply id","state":"replied"}
-reply {"body":"changed","message_id":"no-ack"} -> rpc {"code":-32009,"data":{"reason":"reply_conflict"},"message":"reply_conflict"}
+reply {"body":"changed","message_id":"no-ack"} -> rpc {"code":-32009,"data":{"reason":"reconciliation_required"},"message":"reconciliation_required"}
 read {"message_id":"no-ack"} -> ok {"body":"synthetic","conversation_id":"no-ack","correlation_id":"no-ack","id":"no-ack","message_id":"no-ack","recipient":"{me}","reply_id":"no-ack-reply","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"no-ack"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"no-ack"} -> rpc {"code":-32009,"data":{"reason":"reconciliation_required"},"message":"reconciliation_required"}
-reply {"body":"changed","message_id":"binary-receipt"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
-read {"message_id":"binary-receipt"} -> ok {"body":"synthetic","conversation_id":"binary-receipt","correlation_id":"binary-receipt","id":"binary-receipt","message_id":"binary-receipt","recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}
+reply {"body":"changed","message_id":"binary-receipt"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
+read {"message_id":"binary-receipt"} -> ok {"body":"synthetic","conversation_id":"binary-receipt","correlation_id":"binary-receipt","id":"binary-receipt","message_id":"binary-receipt","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"binary-receipt"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
-reply {"body":"done","message_id":"binary-receipt"} -> rpc {"code":-32009,"data":{"reason":"reply_conflict"},"message":"reply_conflict"}
-reply {"body":"changed","message_id":"wide-correlation"} -> ok {"duplicate":false,"reply_id":"<id 2>","state":"replied"}
-read {"message_id":"wide-correlation"} -> ok {"body":"synthetic","conversation_id":"wide-correlation","correlation_id":"<1024 bytes>","id":"wide-correlation","message_id":"wide-correlation","recipient":"{me}","reply_id":"<id 2>","sender":"peer","state":"replied"}
+reply {"body":"done","message_id":"binary-receipt"} -> rpc {"code":-32009,"data":{"reason":"existing_claim_requires_reconciliation"},"message":"existing_claim_requires_reconciliation"}
+reply {"body":"changed","message_id":"wide-correlation"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+read {"message_id":"wide-correlation"} -> ok {"body":"synthetic","conversation_id":"wide-correlation","correlation_id":"<1024 bytes>","id":"wide-correlation","message_id":"wide-correlation","recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"wide-correlation"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"wide-correlation"} -> rpc {"code":-32009,"data":{"reason":"reply_conflict"},"message":"reply_conflict"}
 reply {"body":"changed","message_id":"wider-correlation"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
@@ -1369,35 +1368,34 @@ reply {"body":"done","message_id":"text-large"} -> HTTP 503 {"error":{"code":-32
    row odd reply id {me} peer odd-reply odd-reply 0 no receipt no lease open not bound
    row no-ack peer {me} NULL NULL 0 no receipt no lease open bound to no-ack-reply
    row no-ack-reply {me} peer no-ack no-ack 0 no receipt no lease open not bound
-   row binary-receipt peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
-   row wide-correlation peer {me} NULL <1024 bytes> 1 receipt lease ack+1000 ack bound to <id 2>
+   row binary-receipt peer {me} NULL NULL 0 receipt no lease open not bound
+   row wide-correlation peer {me} NULL <1024 bytes> 1 receipt lease ack+1000 ack bound to <id 1>
    row wider-correlation peer {me} NULL <1025 bytes> 0 no receipt no lease open not bound
    row binary-large peer {me} NULL NULL 0 no receipt no lease open not bound
    row text-large peer {me} NULL NULL 0 no receipt no lease open not bound
-   row <id 1> {me} peer binary-receipt binary-receipt 0 no receipt no lease open not bound
-   row <id 2> {me} peer wide-correlation <1024 bytes> 0 no receipt no lease open not bound
+   row <id 1> {me} peer wide-correlation <1024 bytes> 0 no receipt no lease open not bound
 == damaged rows of senders without access
-read {"message_id":"revoked-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-confirm_terminal {"message_id":"revoked-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-reply {"body":"done","message_id":"revoked-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+read {"message_id":"revoked-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"revoked-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"revoked-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"revoked-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"revoked-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"revoked-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"revoked-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-confirm_terminal {"message_id":"revoked-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-reply {"body":"done","message_id":"revoked-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+read {"message_id":"revoked-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"revoked-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"revoked-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"revoked-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"revoked-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"revoked-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"stranger-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-confirm_terminal {"message_id":"stranger-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-reply {"body":"done","message_id":"stranger-body-7"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+read {"message_id":"stranger-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"stranger-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"stranger-body-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"stranger-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"stranger-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"stranger-body-2"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"stranger-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-confirm_terminal {"message_id":"stranger-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
-reply {"body":"done","message_id":"stranger-attempts-9"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
+read {"message_id":"stranger-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"stranger-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"stranger-attempts-9"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"stranger-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"stranger-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"stranger-receipt-7"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}

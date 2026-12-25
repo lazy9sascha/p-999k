@@ -3,7 +3,6 @@
 use crate::mcp_sdk;
 use rmcp::{ErrorData, model::ErrorCode};
 use serde_json::{Value, json};
-use std::sync::Mutex;
 
 pub use crate::mcp_request::{Context, Fault, strict_json};
 
@@ -69,14 +68,10 @@ fn operation_fault<T>(
 
 pub struct Host<B> {
     backend: B,
-    wait: Mutex<()>,
 }
 impl<B: Backend> Host<B> {
     pub fn new(backend: B) -> Self {
-        Self {
-            backend,
-            wait: Mutex::new(()),
-        }
+        Self { backend }
     }
 
     pub fn dispatch_streamable_http(
@@ -127,18 +122,6 @@ impl<B: Backend> Host<B> {
                 if let Err(fault) = validate_tool(&value["params"]) {
                     return operation_fault(fault);
                 }
-                // A check with no wait does not hold the route, so it never meets a
-                // blocking wait.
-                let _guard = if name == "p-999k_wait" && args["timeout_ms"].as_f64() != Some(0.0) {
-                    match self.wait.try_lock() {
-                        Ok(guard) => Some(guard),
-                        Err(_) => {
-                            return operation_fault(Fault::new(-32020, "wait_already_active"));
-                        }
-                    }
-                } else {
-                    None
-                };
                 // Preserve recipient-subset preflight and Dot's domain errors.
                 let mut domain_error = None;
                 match mcp_sdk::execute_tool(name, args, true, &mut |name, args| {
@@ -148,9 +131,7 @@ impl<B: Backend> Host<B> {
                             let failure = match fault.reason {
                                 "storage_busy" => (503, "storage_busy"),
                                 "check_incomplete" => (503, "check_incomplete"),
-                                "setup_or_storage_error" | "storage_unavailable" => {
-                                    (503, "storage_unavailable")
-                                }
+                                "storage_unavailable" => (503, "storage_unavailable"),
                                 _ if fault.code == -32003 => (403, fault.reason),
                                 _ => (400, fault.reason),
                             };
@@ -289,7 +270,7 @@ fn validate_tool(params: &Value) -> Result<()> {
             if !args["body"].as_str().is_some_and(|s| {
                 !s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
                     .is_empty()
-                    && s.len() <= 8192
+                    && s.len() <= crate::dot_mailbox::MAX_REPLY_BYTES
             }) {
                 return Err(invalid("invalid_body"));
             }

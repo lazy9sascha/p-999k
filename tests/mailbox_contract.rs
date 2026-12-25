@@ -1187,9 +1187,18 @@ fn a_zero_check_and_other_calls_work_during_blocking_waits() {
     });
 }
 
+/// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form.
+fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
+    error.contains(&if profile.adapter == Adapter::Dot {
+        format!(r#""reason":"{name}""#)
+    } else {
+        format!(r#"{{\"error\":\"{name}\"}}"#)
+    })
+}
+
 /// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
-/// Muse and GrokBot call it `not_found` in a confirmation, and their wait ends with a timeout.
-/// Dot keeps its present errors.
+/// Muse and GrokBot call it `not_found` in a confirmation. The wait of Muse, GrokBot and Dot
+/// ends with a timeout.
 #[test]
 fn a_route_does_not_show_which_original_exists() {
     let hub = Hub::start();
@@ -1212,9 +1221,6 @@ fn a_route_does_not_show_which_original_exists() {
             .collect(),
     );
     on_every_route(|profile, failures| {
-        if profile.adapter == Adapter::Dot {
-            return;
-        }
         let received = &[
             "unknown",
             "foreign",
@@ -1243,16 +1249,14 @@ fn a_route_does_not_show_which_original_exists() {
                 let uniform = if tool == "wait" && !shared {
                     reply.value == Ok(json!({"state":"timeout","message":null}))
                 } else {
-                    let hidden = if tool == "confirm_terminal" && !shared {
-                        "not_found"
-                    } else {
-                        "message_not_available"
+                    let hidden = match profile.adapter {
+                        Adapter::Muse | Adapter::Grok if tool == "confirm_terminal" => "not_found",
+                        _ => "message_not_available",
                     };
-                    let hidden = format!(r#"{{\"error\":\"{hidden}\"}}"#);
                     reply
                         .value
                         .as_ref()
-                        .is_err_and(|error| error.contains(&hidden))
+                        .is_err_and(|error| refuses(profile, error, hidden))
                 };
                 if !uniform {
                     failures
@@ -1449,7 +1453,7 @@ fn the_inbox_shows_sent_mail_up_to_the_largest_body() {
     .finish();
 }
 
-/// No wait returns a dead letter. Only Dot shows one to `read`.
+/// No tool shows a dead letter.
 #[test]
 fn a_route_does_not_read_a_dead_letter() {
     let hub = Hub::start();
@@ -1466,9 +1470,6 @@ fn a_route_does_not_read_a_dead_letter() {
     );
     let before = hub.delivery_state();
     on_every_route(|profile, failures| {
-        if profile.adapter == Adapter::Dot {
-            return;
-        }
         let read = |name: &str| {
             let arguments = json!({"message_id":format!("{name}-{}", profile.id)});
             hub.call(profile, "read", &arguments).value
@@ -1478,7 +1479,7 @@ fn a_route_does_not_read_a_dead_letter() {
         if open.is_err()
             || !dead
                 .as_ref()
-                .is_err_and(|error| error.contains(r#"{\"error\":\"message_not_available\"}"#))
+                .is_err_and(|error| refuses(profile, error, "message_not_available"))
         {
             failures
                 .0
@@ -1489,7 +1490,7 @@ fn a_route_does_not_read_a_dead_letter() {
     assert_eq!(hub.delivery_state(), before);
 }
 
-/// One damaged received row must not hide the others. Dot keeps its present error.
+/// One damaged received row must not hide the others.
 #[test]
 fn a_damaged_received_row_does_not_hide_the_others() {
     let hub = Hub::start();
@@ -1522,9 +1523,6 @@ fn a_damaged_received_row_does_not_hide_the_others() {
             }
             let before = hub.delivery_state();
             let broken = on_every_route(|profile, failures| {
-                if profile.adapter == Adapter::Dot {
-                    return;
-                }
                 for scope in ["inbox", "all"] {
                     let good = if kind == "request" {
                         "answer"
@@ -1574,7 +1572,6 @@ fn a_damaged_received_row_does_not_hide_the_others() {
 }
 
 /// A sender without access gives one error, so that the damage of its row does not show.
-/// Dot keeps its present errors.
 #[test]
 fn a_damaged_row_of_a_sender_without_access_does_not_show() {
     let hub = Hub::start();
@@ -1604,9 +1601,6 @@ fn a_damaged_row_of_a_sender_without_access_does_not_show() {
         }
         let before = hub.delivery_state();
         let broken = on_every_route(|profile, failures| {
-            if profile.adapter == Adapter::Dot {
-                return;
-            }
             for sender in ["revoked", "stranger"] {
                 for tool in ["read", "reply", "confirm_terminal"] {
                     let result = |state: &str| {
@@ -1617,7 +1611,14 @@ fn a_damaged_row_of_a_sender_without_access_does_not_show() {
                         }
                         let error = hub.call(profile, tool, &arguments).value.unwrap_err();
                         // The ID of the JSON-RPC request is different in each call.
-                        error.split_once("\"result\":").map(|(_, r)| r.to_owned())
+                        let (start, end) = if profile.adapter == Adapter::Dot {
+                            ("\"error\":", ",\"id\":")
+                        } else {
+                            ("\"result\":", "\n")
+                        };
+                        error.split_once(start).map(|(_, result)| {
+                            result.split(end).next().unwrap_or_default().to_owned()
+                        })
                     };
                     let (intact, damaged) = (result("intact"), result("damaged"));
                     let hidden = match (profile.adapter, tool) {
