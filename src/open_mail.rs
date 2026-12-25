@@ -335,6 +335,10 @@ fn visit(
              SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
              AND p.acknowledged_at_ms IS NOT NULL
              AND (p.conversation_id=m.conversation_id OR typeof(m.conversation_id)<>'text'))))";
+    let replyable = match kind {
+        Kind::Request => without_link(adapter),
+        Kind::Answer { .. } => String::new(),
+    };
     // An empty body stands for one over the limit, so that no read loads it.
     let mut statement = c.prepare(&format!(
         "SELECT m.id,m.sender,m.recipient,
@@ -350,7 +354,7 @@ fn visit(
          AND m.sender IN (SELECT value FROM json_each(:senders))
          AND CASE WHEN :answers THEN m.in_reply_to IS NOT NULL AND m.seq>:after
              AND {completed} ELSE m.in_reply_to IS NULL END
-         AND {PLAIN_MESSAGE} {unanswered}
+         AND {PLAIN_MESSAGE} {unanswered} {replyable}
          ORDER BY m.seq"
     ))?;
     let (answers, original, after) = match kind {
@@ -367,6 +371,35 @@ fn visit(
         }
     }
     Ok(())
+}
+
+/// Without the requests that `reply` refuses with `reconciliation_required`, because a message
+/// that did not come from `reply` is linked to them. It is the rule of
+/// `Queue::has_linked_message` on the shared routes, and of `Mailbox::has_other_answer` for a
+/// mailbox with a reply table.
+///
+/// The queue has no index for a link, so the links are read once for each check. The key of an
+/// answer has the unique index. That index holds the stored names, which only `main.messages` has.
+fn without_link(adapter: Adapter) -> String {
+    let link = match adapter {
+        Adapter::Muse | Adapter::Grok => {
+            "(m.id,m.sender) NOT IN (SELECT l.in_reply_to,l.recipient FROM messages l
+                 WHERE l.sender=:mailbox AND l.in_reply_to IS NOT NULL)"
+        }
+        Adapter::Dot => {
+            "m.id NOT IN (SELECT l.in_reply_to FROM messages l
+                 WHERE l.sender=:mailbox AND l.in_reply_to IS NOT NULL)"
+        }
+        Adapter::SharedMailbox | Adapter::Receiver => {
+            "m.id NOT IN (SELECT l.in_reply_to FROM messages l WHERE l.in_reply_to IS NOT NULL)"
+        }
+    };
+    format!(
+        "AND NOT EXISTS(SELECT 1 FROM main.messages o JOIN main.messages k
+             ON k.sender=o.recipient AND k.recipient=o.sender
+             AND k.idempotency_key='gw-reply-'||o.id WHERE o.seq=m.seq)
+         AND {link}"
+    )
 }
 
 /// A value that the route does not use. A wrong stored type gives none.

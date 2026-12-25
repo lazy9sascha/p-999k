@@ -363,11 +363,11 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 | `acknowledged` | The request is complete without a stored answer. |
 | `replied` | The answer is stored. `reply_id` is its ID. |
 | `reply_received` | An answer to a request of this mailbox. |
-| `reconciliation_required` | `p-999k_reply` refuses the request, because its stored values do not agree. For example, it has an answer without an ACK. A wait can still return that request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+| `reconciliation_required` | `p-999k_reply` refuses the request, because its stored values do not agree. For example, it has an answer without an ACK. A plain wait does not return such a request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
 
 `claimed` on Dot includes a claim that ended. The shared routes call that `reconciliation_required`.
 
-`p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender.
+`p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender. A request with a linked answer without an ACK is not open mail.
 
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`. `in_reply_to: null` is the same as

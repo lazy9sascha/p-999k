@@ -174,3 +174,79 @@ fn a_large_private_history_is_checked_in_time() {
     assert!(took < Duration::from_secs(limit), "{took:?}");
     println!("checked 1000 answers behind 198000 rows in {took:?}");
 }
+
+/// Every open request needs a look for a linked message. The check must not search the queue
+/// again for each request.
+#[test]
+fn many_open_requests_behind_a_large_history_are_checked_in_time() {
+    let (_dir, path, mut db) = queue();
+    let tx = db.transaction().unwrap();
+    {
+        let mut row = tx
+            .prepare(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,in_reply_to,
+                     receipt,attempts,acknowledged_at_ms,created_at_ms)
+                 VALUES(?1,?1,?2,?3,'synthetic',?4,?5,?6,?6,1)",
+            )
+            .unwrap();
+        let mut done = |id: String, link: Option<String>| {
+            row.execute(params![id, "other", "elsewhere", link, "done", 1])
+                .unwrap();
+        };
+        // One half of the history is replies, so the list of links is long too.
+        for index in 0..99_000 {
+            done(format!("handled-{index}"), None);
+            done(format!("linked-{index}"), Some(format!("handled-{index}")));
+        }
+        for mailbox in ["cue", "muse", "dot"] {
+            for index in 0..1000 {
+                let id = format!("{mailbox}-{index}");
+                row.execute(params![
+                    id,
+                    "peer",
+                    mailbox,
+                    None::<String>,
+                    None::<String>,
+                    0
+                ])
+                .unwrap();
+                // The oldest half cannot have a reply, so the wait has to pass it.
+                if index < 500 {
+                    let link = format!("link-{id}");
+                    row.execute(params![link, mailbox, "peer", id, None::<String>, 0])
+                        .unwrap();
+                }
+            }
+        }
+    }
+    tx.commit().unwrap();
+    // A row without an ACK has no time for it.
+    db.execute(
+        "UPDATE messages SET acknowledged_at_ms=NULL WHERE acknowledged_at_ms=0",
+        [],
+    )
+    .unwrap();
+    // `p-999k_reply` of Dot reads its table, which this home does not prepare.
+    let mut queue = Queue::open_existing(&path).unwrap();
+    let limit = if cfg!(debug_assertions) { 4 } else { 1 };
+    for mailbox in ["cue", "muse", "dot"] {
+        let started = Instant::now();
+        let found = queue.open_mail(
+            mailbox,
+            &senders(),
+            open_mail::Select::Requests,
+            Instant::now() + Duration::from_secs(5),
+        );
+        let took = started.elapsed();
+        assert_eq!(found.unwrap().unwrap().id, format!("{mailbox}-500"));
+        assert!(took < Duration::from_secs(limit), "{mailbox} {took:?}");
+        println!("{mailbox}: waited past 500 linked requests behind 198000 rows in {took:?}");
+    }
+    for mailbox in ["cue", "muse"] {
+        let started = Instant::now();
+        assert_eq!(damaged(&path, mailbox), 0);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(limit), "{mailbox} {took:?}");
+        println!("{mailbox}: inspected 1000 open requests behind 198000 rows in {took:?}");
+    }
+}

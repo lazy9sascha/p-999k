@@ -724,6 +724,50 @@ fn a_mailbox_with_a_reply_table_cannot_send_to_itself() {
     assert!(hub.delivery_state().is_empty());
 }
 
+/// A linked row without the ACK of its request is not an answer. The request is not open work,
+/// so the request after it stays reachable.
+#[test]
+fn an_unacknowledged_link_does_not_block_the_next_request_on_every_route() {
+    let hub = Hub::start();
+    let id = |name: &str, profile: &HttpProfile| format!("{name}-{}", profile.id);
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                [
+                    Row::new(id("blocked", p), "peer", p.id),
+                    Row::new(id("link", p), p.id, "peer")
+                        .set("in_reply_to", id("blocked", p))
+                        .set("correlation_id", id("blocked", p)),
+                    good(p),
+                ]
+            })
+            .collect(),
+    );
+    on_every_route(|profile, failures| {
+        let cell = |step: &str| format!("{} / {step}", profile.id);
+        let wait = || hub.call(profile, "wait", &json!({"timeout_ms":0}));
+        let reply = |name: &str| {
+            let arguments = json!({"message_id":id(name, profile),"body":"done"});
+            hub.call(profile, "reply", &arguments).value
+        };
+        failures.expect(&cell("first wait"), &id("good", profile), &wait());
+        if let Err(error) = reply("good") {
+            failures.0.push(format!("{}: {error}", cell("reply")));
+        }
+        failures.expect(&cell("drained"), "empty", &wait());
+        let refused = reply("blocked");
+        if !refused
+            .as_ref()
+            .is_err_and(|error| refuses(error, "reconciliation_required"))
+        {
+            failures
+                .0
+                .push(format!("{}: {refused:?}", cell("blocked reply")));
+        }
+    })
+    .finish();
+}
+
 /// The hub does not start with a queue file that others can read, and no tool uses it later.
 #[test]
 fn a_queue_file_that_others_can_read_stops_every_route() {
@@ -1667,7 +1711,7 @@ fn a_pending_request_can_have_a_reply_on_every_route() {
     // The name of the case, its values, and its state on the shared routes, on Dot, and on
     // Muse and GrokBot.
     let refused = "reconciliation_required";
-    let cases: [(&str, Set, [&str; 3]); 10] = [
+    let cases: [(&str, Set, [&str; 3]); 12] = [
         ("open", |row| row, ["pending"; 3]),
         (
             "an ended lease",
@@ -1718,20 +1762,36 @@ fn a_pending_request_can_have_a_reply_on_every_route() {
             ["acknowledged", "acknowledged", refused],
         ),
         ("an answer without the ACK", |row| row, [refused; 3]),
+        ("only the key of an answer", |row| row, [refused; 3]),
+        // Muse and GrokBot can still answer the peer that asked.
+        (
+            "an answer to a different peer",
+            |row| row,
+            [refused, refused, "pending"],
+        ),
     ];
     let hub = Hub::start();
     let mut failures = Failures::default();
     for (name, set, states) in cases {
         let id = |profile: &HttpProfile| format!("good-{}", profile.id);
         hub.insert(routes().map(|profile| set(good(profile))).collect());
-        if name == "an answer without the ACK" {
-            let answer = |profile: &HttpProfile| {
-                Row::new(format!("answer-{}", profile.id), profile.id, "peer")
-                    .set("in_reply_to", id(profile))
+        // A message of this mailbox that `reply` did not store.
+        let linked = |profile: &HttpProfile| {
+            let to = |peer| Row::new(format!("answer-{}", profile.id), profile.id, peer);
+            let link = |row: Row| {
+                row.set("in_reply_to", id(profile))
                     .set("correlation_id", id(profile))
             };
-            hub.insert(routes().map(answer).collect());
-        }
+            match name {
+                "an answer without the ACK" => Some(link(to("peer"))),
+                "only the key of an answer" => {
+                    Some(to("peer").set("idempotency_key", format!("gw-reply-{}", id(profile))))
+                }
+                "an answer to a different peer" => Some(link(to("other"))),
+                _ => None,
+            }
+        };
+        hub.insert(routes().filter_map(linked).collect());
         let broken = on_every_route(|profile, failures| {
             let id = id(profile);
             let wanted = match profile.adapter {
@@ -1756,7 +1816,10 @@ fn a_pending_request_can_have_a_reply_on_every_route() {
             check("inbox", page["messages"][0]["state"] == wanted);
             let found = &wait["message"];
             check("wait", found.is_null() || found["state"] == wanted);
-            check("found", wanted != "pending" || found["id"] == id.as_str());
+            check(
+                "found",
+                (wanted == "pending") == (found["id"] == id.as_str()),
+            );
             check("reply", reply.is_ok() == (wanted == "pending"));
         });
         failures.0.extend(broken.0);
