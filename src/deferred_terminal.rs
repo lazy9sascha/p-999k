@@ -1,7 +1,9 @@
 //! Shared deferred terminal confirmation. Callback delivery/read alone never calls this.
 use crate::{
-    Envelope, Error, Message, Queue, Result, deferred_mailbox, mailbox_tools::deferred_reader,
+    Envelope, Error, Message, Queue, Result, deferred_mailbox,
+    mailbox_tools::deferred_reader,
     now_ms,
+    queue_read::{ordinary, sender_of},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -64,6 +66,8 @@ fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Resul
 
 impl Queue {
     /// The caller confirms exact answer receipt and reauthorizes before and after mutation.
+    /// `authorize` gets the sender before this function reads the other values of the row, so
+    /// that a sender without access does not show that the row is damaged.
     /// No reply, claim, schema preparation, or native-admission evidence is created.
     pub fn confirm_terminal_checked(
         &mut self,
@@ -71,33 +75,19 @@ impl Queue {
         id: &str,
         mut authorize: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
-        // The shared reader uses more columns than the readers of Muse and GrokBot, so it
-        // must not refuse an answer that their wait returns.
-        let deferred = deferred_reader(recipient);
-        if deferred {
-            observe_deferred(&self.connection, id, recipient)?;
-        } else {
-            self.observe_ordinary(id, recipient)?;
-        }
-        let sender_of = "SELECT sender FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL";
-        let sender: String = self
-            .connection
-            .query_row(sender_of, params![id, recipient], |r| r.get(0))
-            .optional()?
-            .ok_or(Error::NotFound)?;
-        authorize(&sender)?;
+        authorize(&self.ordinary_sender(id, recipient)?)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // A direct caller did not read the answer, and the stored values can change.
-        if deferred {
-            observe_deferred(&tx, id, recipient)?;
-        }
-        let sender: String = tx
-            .query_row(sender_of, params![id, recipient], |r| r.get(0))
-            .optional()?
-            .ok_or(Error::NotFound)?;
+        let sender = sender_of(&tx, id, recipient)?;
         authorize(&sender)?;
+        // The shared reader uses more columns than the readers of Muse and GrokBot, so it
+        // must not refuse an answer that their wait returns.
+        if deferred_reader(recipient) {
+            observe_deferred(&tx, id, recipient)?;
+        } else {
+            ordinary(&tx, id, recipient)?.ok_or(Error::NotFound)?;
+        }
         let duplicate = confirm(&tx, recipient, id, now_ms()?)?;
         authorize(&sender)?;
         tx.commit()?;

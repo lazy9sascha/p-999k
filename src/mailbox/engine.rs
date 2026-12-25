@@ -241,8 +241,13 @@ impl<A: Adapter> Call<'_, A> {
 
     fn read(&self, read: Read) -> Result<Value, Fault> {
         let id = read.valid()?;
-        self.enter(&[Operation::Read])?;
+        let peers = self.enter(&[Operation::Read])?.read_peers;
         let queue = self.queue()?;
+        // The sender comes before the row, so that a damaged row of a revoked peer does not show.
+        let sender = queue.ordinary_sender(id, self.mailbox).map_err(mapped)?;
+        if !peers.contains(&sender) {
+            return Err(NOT_AVAILABLE);
+        }
         let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
         let peers = self.enter(&[Operation::Read])?.read_peers;
         self.visible(&queue, &message, &peers).map_err(mapped)?;
@@ -287,6 +292,19 @@ impl<A: Adapter> Call<'_, A> {
         }
         self.enter(&[Operation::Reply])?;
         let mut queue = self.queue()?;
+        let sender = queue.ordinary_sender(&id, self.mailbox).map_err(mapped)?;
+        let permitted = || {
+            let authority = self.enter(&[Operation::Reply])?;
+            if authority.send_peers.contains(&sender) {
+                Ok(())
+            } else if authority.revoked_peers.contains(&sender) {
+                Err((403, "sender_revoked_or_mailbox_mismatch"))
+            } else {
+                Err((403, "sender_not_registered"))
+            }
+        };
+        // The sender comes before the row, so that its kind and its damage do not show.
+        permitted()?;
         let original = queue
             .observe_ordinary(&id, self.mailbox)
             .map_err(mapped)?
@@ -294,17 +312,6 @@ impl<A: Adapter> Call<'_, A> {
         if original.in_reply_to.is_some() {
             return Err((409, "reply_is_terminal"));
         }
-        let permitted = || {
-            let authority = self.enter(&[Operation::Reply])?;
-            if authority.send_peers.contains(&original.sender) {
-                Ok(())
-            } else if authority.revoked_peers.contains(&original.sender) {
-                Err((403, "sender_revoked_or_mailbox_mismatch"))
-            } else {
-                Err((403, "sender_not_registered"))
-            }
-        };
-        permitted()?;
         let refused = Refusal::default();
         let stored = queue
             .reply_unclaimed_checked(
@@ -312,7 +319,7 @@ impl<A: Adapter> Call<'_, A> {
                 &id,
                 Envelope {
                     sender: self.mailbox.into(),
-                    recipient: original.sender.clone(),
+                    recipient: sender.clone(),
                     body: reply.body,
                     correlation_id: Some(original.correlation_id.unwrap_or_else(|| id.clone())),
                     in_reply_to: Some(id.clone()),

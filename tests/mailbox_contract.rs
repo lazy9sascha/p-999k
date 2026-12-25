@@ -1187,6 +1187,10 @@ fn a_shared_route_does_not_show_which_original_exists() {
                     Row::new(id("foreign"), "peer", "other"),
                     Row::new(id("from-revoked"), "revoked", p.id),
                     Row::new(id("from-stranger"), "stranger", p.id),
+                    Row::new(id("damaged-revoked"), "revoked", p.id)
+                        .set("created_at_ms", "damaged".to_owned()),
+                    Row::new(id("damaged-stranger"), "stranger", p.id)
+                        .set("created_at_ms", "damaged".to_owned()),
                     Row::new(id("to-revoked"), p.id, "revoked"),
                     Row::new(id("to-stranger"), p.id, "stranger"),
                 ]
@@ -1197,19 +1201,28 @@ fn a_shared_route_does_not_show_which_original_exists() {
         if profile.adapter != Adapter::SharedMailbox {
             return;
         }
+        let received = &[
+            "unknown",
+            "foreign",
+            "from-revoked",
+            "from-stranger",
+            "damaged-revoked",
+            "damaged-stranger",
+        ][..];
         for (tool, names) in [
+            ("read", received),
+            ("confirm_terminal", received),
             (
-                "read",
-                ["unknown", "foreign", "from-revoked", "from-stranger"],
+                "wait",
+                &["unknown", "foreign", "to-revoked", "to-stranger"][..],
             ),
-            ("wait", ["unknown", "foreign", "to-revoked", "to-stranger"]),
         ] {
             for name in names {
                 let id = format!("{name}-{}", profile.id);
-                let arguments = if tool == "read" {
-                    json!({"message_id":id})
-                } else {
+                let arguments = if tool == "wait" {
                     json!({"timeout_ms":0,"in_reply_to":id})
+                } else {
+                    json!({"message_id":id})
                 };
                 let reply = hub.call(profile, tool, &arguments);
                 let uniform = reply

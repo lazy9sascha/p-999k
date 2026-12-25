@@ -514,3 +514,115 @@ fn only_a_wrong_stored_value_is_a_row_fault() {
         assert!(!is_row_fault(&fault), "{code}");
     }
 }
+
+const DAMAGED: Fault = (503, "storage_unavailable");
+const REVOKED: Fault = (403, "sender_revoked_or_mailbox_mismatch");
+const UNREGISTERED: Fault = (403, "sender_not_registered");
+
+/// A request, an answer, a dead letter and a damaged row from `sender`, by name.
+fn row_kinds(db: &Path, sender: &str) -> [(&'static str, String); 5] {
+    let request = store(db, envelope(sender, ME));
+    let mine = store(db, envelope(ME, sender));
+    let answer = Envelope {
+        sender: sender.into(),
+        ..answer_to(&mine)
+    };
+    let terminal = store(db, answer.clone());
+    let dead = store(db, envelope(sender, ME));
+    Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET dead_lettered_at_ms=1 WHERE id=?1",
+            [&dead],
+        )
+        .unwrap();
+    let damaged = store(db, envelope(sender, ME));
+    damage(db, &damaged);
+    let damaged_answer = store(db, answer);
+    damage(db, &damaged_answer);
+    [
+        ("request", request),
+        ("answer", terminal),
+        ("dead letter", dead),
+        ("damaged request", damaged),
+        ("damaged answer", damaged_answer),
+    ]
+}
+
+/// The kind of a row and its damage do not show for a sender without access.
+#[test]
+fn the_sender_comes_before_the_row() {
+    for (sender, revoked, refused) in [
+        (PEER, true, REVOKED),
+        ("stranger", false, UNREGISTERED),
+        ("stranger", true, UNREGISTERED),
+    ] {
+        let (_directory, db) = queue();
+        for (kind, id) in row_kinds(&db, sender) {
+            for (tool, fault) in [
+                ("p-999k_reply", refused),
+                ("p-999k_read", NOT_AVAILABLE),
+                ("p-999k_confirm_terminal", NOT_AVAILABLE),
+            ] {
+                let mut arguments = json!({"message_id":id});
+                if tool == "p-999k_reply" {
+                    arguments["body"] = json!("done");
+                }
+                let adapter = Fake {
+                    revoked,
+                    ..Fake::new()
+                };
+                let before = rows(&db);
+                let result = run(&adapter, &profile(), &db, tool, arguments);
+                assert_eq!(result, Err(fault), "{tool} {kind} of {sender}");
+                assert_eq!(rows(&db), before, "{tool} {kind} of {sender}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_row_of_a_permitted_sender_stays_a_storage_fault() {
+    let (_directory, db) = queue();
+    for (kind, id) in row_kinds(&db, PEER) {
+        for tool in ["p-999k_reply", "p-999k_read", "p-999k_confirm_terminal"] {
+            let mut arguments = json!({"message_id":id});
+            if tool == "p-999k_reply" {
+                arguments["body"] = json!("done");
+            }
+            let result = run(&Fake::new(), &profile(), &db, tool, arguments);
+            let fault = match (kind, tool) {
+                ("damaged request" | "damaged answer", _) => Some(DAMAGED),
+                ("dead letter", _) => Some(NOT_AVAILABLE),
+                ("answer", "p-999k_reply") => Some((409, "reply_is_terminal")),
+                ("request", "p-999k_confirm_terminal") => Some((400, "terminal_answer_required")),
+                _ => None,
+            };
+            assert_eq!(result.err(), fault, "{tool} {kind}");
+        }
+    }
+}
+
+/// Nobody sent such a row, so no tool shows that it exists.
+#[test]
+fn a_sender_that_is_not_text_makes_the_row_unavailable() {
+    for value in ["X'ff00'", "CAST(X'ff' AS TEXT)", "X'68656c706572'"] {
+        let (_directory, db) = queue();
+        let id = store(&db, envelope(PEER, ME));
+        Connection::open(&db)
+            .unwrap()
+            .execute(
+                &format!("UPDATE messages SET sender={value} WHERE id=?1"),
+                [&id],
+            )
+            .unwrap();
+        for tool in ["p-999k_reply", "p-999k_read", "p-999k_confirm_terminal"] {
+            let mut arguments = json!({"message_id":id});
+            if tool == "p-999k_reply" {
+                arguments["body"] = json!("done");
+            }
+            let result = run(&Fake::new(), &profile(), &db, tool, arguments);
+            assert_eq!(result, Err(NOT_AVAILABLE), "{tool} {value}");
+        }
+    }
+}

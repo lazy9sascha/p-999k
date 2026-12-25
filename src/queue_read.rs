@@ -5,8 +5,8 @@ use crate::conversation::{
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
     Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
-    mailbox_tools::ordinary_request_limit, nonempty, now_ms, private_file, py_strip_empty,
-    read_message, runtime_admission, validate_queue_journal, validate_schema,
+    mailbox_tools::ordinary_request_limit, nonempty, now_ms, open_mail::is_row_fault, private_file,
+    py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -60,6 +60,22 @@ fn read_dead_letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeadLetterEntry
 }
 
 const PAGE_SIZE: usize = 20;
+
+/// [`Queue::ordinary_sender`] on any connection, also inside a transaction.
+pub(crate) fn sender_of(connection: &Connection, id: &str, recipient: &str) -> Result<String> {
+    connection
+        .query_row(
+            "SELECT sender FROM messages WHERE id=?1 AND recipient=?2
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)",
+            params![id, recipient],
+            |row| row.get(0),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Error::NotFound,
+            error if is_row_fault(&error) => Error::NotFound,
+            error => error.into(),
+        })
+}
 
 /// The message that an exact read of `recipient` accepts. A request has the size limit of
 /// its recipient. A row with a damaged delivery state is not available, because no wait
@@ -121,6 +137,14 @@ impl Queue {
         nonempty(id)?;
         nonempty(recipient)?;
         ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)
+    }
+    /// The sender of an ordinary message, and no other column. A caller checks this sender
+    /// before it reads the row, so that a sender without access does not show what the row
+    /// holds. A sender that is not text is no sender, so the message is not available.
+    pub(crate) fn ordinary_sender(&self, id: &str, recipient: &str) -> Result<String> {
+        nonempty(id)?;
+        nonempty(recipient)?;
+        sender_of(&self.connection, id, recipient)
     }
     /// Whether `mailbox` sent this request to one of `recipients`. It gives one result for an
     /// unknown ID, the request of another mailbox and a request to a revoked peer, so that a
