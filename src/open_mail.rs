@@ -4,8 +4,8 @@
 //! so an empty result always means that the check read the full queue. The caller holds
 //! the credential checks; this module changes no delivery state.
 use crate::{
-    COLUMNS, Envelope, Error, MAX_BODY_READ_BYTES, Message, Queue, conversation, deferred_mailbox,
-    dot_mailbox,
+    COLUMNS, Envelope, Error, MAX_BODY_READ_BYTES, Message, Queue, conversation,
+    deferred_mailbox::Mailbox,
     mailbox_catalog::{self, Adapter},
     mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
     now_ms, py_strip_empty, queue_read, read_message,
@@ -34,6 +34,19 @@ pub enum Select<'a> {
         original: &'a str,
         after: i64,
     },
+}
+
+impl Select<'_> {
+    /// Without the answers up to the queue position `after`.
+    pub(crate) fn after(mut self, position: i64) -> Self {
+        match &mut self {
+            Self::Requests => {}
+            Self::RequestsThenAnswers { after } | Self::AnswerTo { after, .. } => {
+                *after = position;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -85,6 +98,14 @@ pub(crate) fn is_row_fault(error: &rusqlite::Error) -> bool {
             | IntegralValueOutOfRange(..)
             | InvalidColumnType(..)
             | Utf8Error(..)
+    )
+}
+
+/// Another connection holds the lock that this one needs.
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
     )
 }
 
@@ -261,6 +282,10 @@ fn reply_table(adapter: Adapter) -> Option<ReplyTable> {
     }
 }
 
+pub(crate) fn reply_table_of(mailbox: &str) -> Option<ReplyTable> {
+    reply_table(adapter_of(mailbox))
+}
+
 fn adapter_of(mailbox: &str) -> Adapter {
     mailbox_catalog::http_by_id(mailbox).map_or(Adapter::SharedMailbox, |profile| profile.adapter)
 }
@@ -346,7 +371,7 @@ fn visit(
 }
 
 /// A value that the route does not use. A wrong stored type gives none.
-fn unused<T>(value: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+pub(crate) fn unused<T>(value: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
     match value {
         Ok(value) => Ok(Some(value)),
         Err(error) if is_row_fault(&error) => Ok(None),
@@ -385,10 +410,12 @@ fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, F
         Err(error) if is_row_fault(&error) => return Ok(Stored::Damaged),
         Err(error) => return Err(error.into()),
     };
+    let own_rules =
+        || reply_table(adapter).is_some_and(|table| Mailbox::new(table).readable(&message));
     let readable = match adapter {
-        Adapter::Muse | Adapter::Grok => deferred_mailbox::readable(&message),
+        Adapter::Muse | Adapter::Grok => own_rules(),
         Adapter::Dot => {
-            dot_mailbox::readable(&message)
+            own_rules()
                 && match conversation::load(c, &message.id) {
                     Ok(None) => true,
                     // `read` checks a conversation copy against its key.

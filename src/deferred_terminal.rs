@@ -1,8 +1,10 @@
 //! Shared deferred terminal confirmation. Callback delivery/read alone never calls this.
 use crate::{
-    Envelope, Error, Message, Queue, Result, deferred_mailbox,
-    mailbox_tools::deferred_reader,
+    Envelope, Error, Message, Queue, Result,
+    deferred_mailbox::Mailbox,
+    mailbox_engine::ReplyTable,
     now_ms,
+    open_mail::reply_table_of,
     queue_read::{ordinary, sender_of},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -29,9 +31,14 @@ pub(crate) fn confirm(tx: &Transaction<'_>, recipient: &str, id: &str, now: i64)
     Ok(duplicate)
 }
 
-/// Muse and GrokBot: refuse an answer that their `read` or their wait refuses. The creation
+/// Muse, GrokBot and Dot: refuse an answer that their `read` or their wait refuses. The creation
 /// time and the key are not in this check, because neither of them uses those values.
-fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Result<()> {
+fn observe_deferred(
+    connection: &Connection,
+    id: &str,
+    recipient: &str,
+    table: ReplyTable,
+) -> Result<()> {
     let message = connection
         .query_row(
             "SELECT id,sender,recipient,body,correlation_id,in_reply_to,conversation_id,receipt
@@ -40,8 +47,11 @@ fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Resul
              AND typeof(lease_until_ms) IN ('integer','null')",
             params![id, recipient],
             |r| {
-                // The type can be text when the bytes are not UTF-8. `read` refuses that.
-                r.get::<_, Option<String>>(7)?;
+                // The type can be text when the bytes are not UTF-8. `read` refuses that, but
+                // not for Dot.
+                if !matches!(table, ReplyTable::Dot) {
+                    r.get::<_, Option<String>>(7)?;
+                }
                 Ok(Message {
                     id: r.get(0)?,
                     envelope: Envelope {
@@ -59,7 +69,7 @@ fn observe_deferred(connection: &Connection, id: &str, recipient: &str) -> Resul
         )
         .optional()?;
     match message {
-        Some(message) if deferred_mailbox::readable(&message) => Ok(()),
+        Some(message) if Mailbox::new(table).readable(&message) => Ok(()),
         _ => Err(Error::NotFound),
     }
 }
@@ -81,12 +91,13 @@ impl Queue {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sender = sender_of(&tx, id, recipient)?;
         authorize(&sender)?;
-        // The shared reader uses more columns than the readers of Muse and GrokBot, so it
+        // The shared reader uses more columns than the readers of Muse, GrokBot and Dot, so it
         // must not refuse an answer that their wait returns.
-        if deferred_reader(recipient) {
-            observe_deferred(&tx, id, recipient)?;
-        } else {
-            ordinary(&tx, id, recipient)?.ok_or(Error::NotFound)?;
+        match reply_table_of(recipient) {
+            Some(table) => observe_deferred(&tx, id, recipient, table)?,
+            None => {
+                ordinary(&tx, id, recipient)?.ok_or(Error::NotFound)?;
+            }
         }
         let duplicate = confirm(&tx, recipient, id, now_ms()?)?;
         authorize(&sender)?;
@@ -100,7 +111,7 @@ impl Queue {
 mod tests {
     use super::*;
 
-    const DEFERRED: [&str; 2] = ["muse", "grok-bot"];
+    const DEFERRED: [&str; 3] = ["muse", "grok-bot", "dot"];
 
     /// An open answer to `mailbox`, with one stored value replaced.
     fn answer(mailbox: &str, damage: &str) -> (tempfile::TempDir, Queue, Connection) {
@@ -164,6 +175,10 @@ mod tests {
                 ("receipt", "CAST(X'ff' AS TEXT)"),
                 ("lease_until_ms", "0.5"),
             ] {
+                if mailbox == "dot" && value.starts_with("CAST") {
+                    // Dot reads such a row, so it can also confirm it.
+                    continue;
+                }
                 let damage = set(column, value);
                 let (_dir, mut queue, other) = answer(mailbox, &damage);
                 let result = queue.confirm_terminal_checked(mailbox, "answer", |_| Ok(()));

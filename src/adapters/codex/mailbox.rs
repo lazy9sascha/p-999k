@@ -163,10 +163,14 @@ impl Profile {
                 .collect(),
             reply_table: None,
             request_write_limit: |_| MAX_REQUEST_WRITE_BYTES,
+            reply_limit: engine::MAX_REPLY_BYTES,
             plain_wait_returns_answers: false,
+            wait_cursor: false,
+            conversation: false,
             compatibility: engine::Compatibility {
                 envelope: true,
                 registered: false,
+                dot: false,
             },
         }
     }

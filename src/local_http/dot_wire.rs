@@ -819,6 +819,32 @@ fn dot_native_post_queues_reads_and_completes_atomically() {
     assert!(ack.is_some());
     assert_eq!(replies, 0);
 }
+/// `inbox` and `wait` use the name of the other mailboxes, `storage_unavailable`.
+#[test]
+fn a_held_lock_is_storage_busy_for_the_other_dot_tools() {
+    let (_temp, _queue, state) = fixture();
+    let lock = rusqlite::Connection::open(&state.db).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let send = json!({"recipient":"test-peer","body":"synthetic","idempotency_key":"busy"});
+    std::thread::scope(|scope| {
+        for (name, arguments) in [
+            ("p-999k_read", json!({"message_id":"any"})),
+            ("p-999k_reply", json!({"message_id":"any","body":"answer"})),
+            ("p-999k_confirm_terminal", json!({"message_id":"any"})),
+            ("p-999k_send", send),
+            ("p-999k_read_thread", json!({"conversation_id":"any"})),
+        ] {
+            let state = &state;
+            scope.spawn(move || {
+                let (status, response) = post(state, TOKEN, json!(name), name, arguments);
+                let data = json!({"reason":"storage_busy","retryable":true});
+                assert_eq!(status, 503, "{name} {response}");
+                assert_eq!(response["error"]["code"], -32603, "{name}");
+                assert_eq!(response["error"]["data"], data, "{name}");
+            });
+        }
+    });
+}
 #[test]
 fn dot_storage_faults_are_retryable_and_correlated() {
     let (_temp, mut queue, state) = fixture();

@@ -1,6 +1,8 @@
 //! Authenticated native dot mailbox. Read/wait never claim or acknowledge;
 //! completion and its reply binding share the original SQLite transaction.
-use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
+use crate::mailbox_engine::{
+    Ack, Compatibility, Profile, ReplyCommit, ReplyTable, TOOLS, commit_reply, insert_message,
+};
 use crate::{
     LOCK_LIMIT, MAX_BODY_READ_BYTES, MAX_REQUEST_WRITE_BYTES,
     dot_mcp_host::{Context, Fault},
@@ -74,17 +76,24 @@ fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<(
         .chain(links.into_iter().flatten().map(String::as_str))
         .try_for_each(|value| identifier(value, 1024))
 }
-/// The rule that `read` applies to a stored message.
-pub(crate) fn readable(message: &crate::Message) -> bool {
-    let e = &message.envelope;
-    // The tools refuse a longer ID, so the message could never be completed.
-    identifier(&message.id, 128).is_ok()
-        && validate(
-            [&message.id, &e.sender],
-            [&e.correlation_id, &e.in_reply_to],
-            &e.body,
-        )
-        .is_ok()
+/// The largest answer that Dot stores. The host refuses a larger one before the engine.
+pub const MAX_REPLY_BYTES: usize = 8192;
+
+pub fn profile() -> Profile {
+    Profile {
+        tools: TOOLS.to_vec(),
+        reply_table: Some(ReplyTable::Dot),
+        request_write_limit: |_| MAX_REQUEST_WRITE_BYTES,
+        reply_limit: MAX_REPLY_BYTES,
+        plain_wait_returns_answers: true,
+        wait_cursor: true,
+        conversation: true,
+        compatibility: Compatibility {
+            envelope: false,
+            registered: false,
+            dot: true,
+        },
+    }
 }
 struct Message {
     seq: i64,

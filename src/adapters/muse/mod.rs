@@ -17,17 +17,21 @@ pub struct MuseScope {
     pub allowed_senders: Vec<String>,
 }
 
-const MAILBOX: Mailbox = Mailbox(ReplyTable::Muse);
+const MAILBOX: Mailbox = Mailbox::new(ReplyTable::Muse);
 
 pub fn profile() -> Profile {
     Profile {
         tools: TOOLS.to_vec(),
         reply_table: Some(ReplyTable::Muse),
         request_write_limit,
+        reply_limit: MAX_REPLY_BYTES,
         plain_wait_returns_answers: true,
+        wait_cursor: false,
+        conversation: false,
         compatibility: Compatibility {
             envelope: false,
             registered: true,
+            dot: false,
         },
     }
 }

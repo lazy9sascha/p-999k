@@ -85,10 +85,14 @@ fn profile() -> Profile {
         tools: TOOLS.to_vec(),
         reply_table: None,
         request_write_limit: |_| 8192,
+        reply_limit: MAX_REPLY_BYTES,
         plain_wait_returns_answers: false,
+        wait_cursor: false,
+        conversation: false,
         compatibility: Compatibility {
             envelope: true,
             registered: false,
+            dot: false,
         },
     }
 }
@@ -99,15 +103,16 @@ fn routes() -> Vec<(&'static str, Profile)> {
         (ME, profile()),
         ("muse", crate::muse_mailbox::profile()),
         ("grok-bot", crate::grok_mailbox::profile()),
+        ("dot", crate::dot_mailbox::profile()),
     ]
 }
 
 /// A confirmation of a row that the caller cannot see.
 fn hidden(me: &str) -> &'static str {
-    if me == ME {
-        "message_not_available"
-    } else {
+    if ["muse", "grok-bot"].contains(&me) {
         "not_found"
+    } else {
+        "message_not_available"
     }
 }
 
@@ -127,6 +132,7 @@ fn queue() -> (tempfile::TempDir, PathBuf) {
     private(&db, 0o600);
     crate::muse_mailbox::prepare(&db).unwrap();
     crate::grok_mailbox::prepare(&db).unwrap();
+    Mailbox::new(ReplyTable::Dot).prepare(&db).unwrap();
     (directory, db)
 }
 
@@ -350,6 +356,89 @@ fn the_request_limit_of_the_profile_applies_to_a_send() {
     assert_eq!(rows(&db), 1);
 }
 
+#[test]
+fn the_reply_limit_of_the_profile_applies_to_a_reply() {
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let request = store(&db, envelope(PEER, me));
+        let limit = profile.reply_limit;
+        assert_eq!(limit, if me == "dot" { 8192 } else { 16384 }, "{me}");
+        let reply = |bytes: usize| {
+            let arguments = json!({"message_id":request,"body":"x".repeat(bytes)});
+            name(run(&Fake::of(me), &profile, &db, "p-999k_reply", arguments))
+        };
+        let refused = if me == ME {
+            "invalid_fields"
+        } else {
+            "invalid_body"
+        };
+        assert_eq!(reply(limit + 1), Err(refused), "{me}");
+        assert_eq!(rows(&db), 1, "{me}");
+        assert_eq!(reply(limit).unwrap()["state"], "replied", "{me}");
+    }
+}
+
+/// The value does not matter: without the profile, the name of the field is unknown.
+#[test]
+fn only_a_profile_that_permits_them_has_a_cursor_and_a_conversation() {
+    let context = json!({"conversation_id":"thread",
+        "participants":[{"mailbox":PEER,"role":"to"}]});
+    let without = |change: fn(&mut Profile)| {
+        let mut profile = crate::dot_mailbox::profile();
+        change(&mut profile);
+        ("dot", profile)
+    };
+    let mut others = routes();
+    others.retain(|(me, _)| *me != "dot");
+    others.push(without(|profile| {
+        profile.wait_cursor = false;
+        profile.conversation = false;
+    }));
+    for (me, profile) in others {
+        let (_directory, db) = queue();
+        let mine = store(&db, envelope(me, PEER));
+        let answer = store(&db, answer_between(me, PEER, &mine));
+        for cursor in [json!(answer), Value::Null] {
+            let arguments = json!({"timeout_ms":0,"cursor":cursor});
+            let result = run(&Fake::of(me), &profile, &db, "p-999k_wait", arguments);
+            assert_eq!(result, Err(INVALID_FIELDS), "{me} {cursor}");
+        }
+        for conversation in [context.clone(), Value::Null] {
+            let arguments = json!({"recipient":PEER,"body":"new","idempotency_key":"new",
+                "conversation":conversation});
+            let result = run(&Fake::of(me), &profile, &db, "p-999k_send", arguments);
+            assert_eq!(result, Err(INVALID_FIELDS), "{me} {conversation}");
+        }
+        assert_eq!(rows(&db), 2, "{me}");
+    }
+
+    let (me, profile) = ("dot", crate::dot_mailbox::profile());
+    let (_directory, db) = queue();
+    let mine = store(&db, envelope(me, PEER));
+    let answer = store(&db, answer_between(me, PEER, &mine));
+    let arguments = json!({"timeout_ms":0,"cursor":answer});
+    let result = run(&Fake::of(me), &profile, &db, "p-999k_wait", arguments);
+    assert_eq!(result, Ok(json!({"state":"timeout","message":null})));
+    // Each participant must be a permitted recipient.
+    let send = |second: &str| {
+        let mut context = context.clone();
+        let participants = context["participants"].as_array_mut().unwrap();
+        participants.push(json!({"mailbox":second,"role":"cc"}));
+        let arguments = json!({"recipient":PEER,"body":"new","idempotency_key":"new",
+            "conversation":context});
+        run(&Fake::of(me), &profile, &db, "p-999k_send", arguments)
+    };
+    let refused = Err((403, "recipient_not_registered"));
+    assert_eq!(send("stranger"), refused);
+    assert_eq!(rows(&db), 2);
+    let mut context = context.clone();
+    context["participants"][0]["role"] = json!("cc");
+    let arguments = json!({"recipient":PEER,"body":"new","idempotency_key":"new",
+        "conversation":context});
+    let sent = run(&Fake::of(me), &profile, &db, "p-999k_send", arguments).unwrap();
+    assert_eq!((&sent["state"], rows(&db)), (&json!("queued"), 3));
+}
+
 /// A route with its own reply table must not get a reply without its row.
 #[test]
 fn a_profile_whose_reply_table_is_absent_changes_nothing() {
@@ -399,6 +488,7 @@ fn the_envelope_flag_selects_the_shape_of_a_message() {
             compatibility: Compatibility {
                 envelope,
                 registered: false,
+                dot: false,
             },
             ..profile()
         };

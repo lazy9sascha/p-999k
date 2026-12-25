@@ -1,7 +1,8 @@
 //! The replies of the mailboxes with their own reply table: the table, the reply transaction
 //! and the readers that show its state. `mailbox_engine` runs the tools on it.
+use crate::conversation::{self, Context};
 use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
-use crate::open_mail::{self, Select, is_row_fault};
+use crate::open_mail::{self, Select, is_busy, is_row_fault, unused};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
@@ -11,13 +12,11 @@ use std::{
 // The largest new request to Muse or GrokBot, and the largest reply that they can store.
 // Internal UTF-8 body defaults, not vendor acceptance limits.
 pub const MAX_REQUEST_BYTES: usize = 16384;
-pub const MAX_REPLY_BYTES: usize = 16384;
 const PLAIN: &str = "NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)
 AND (m.in_reply_to IS NULL OR EXISTS(SELECT 1 FROM messages p WHERE p.id=m.in_reply_to
 AND p.sender='{mailbox}' AND p.recipient=m.sender AND p.in_reply_to IS NULL
 AND m.correlation_id=COALESCE(p.correlation_id,p.id)
 AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=p.id)))";
-const COLUMNS: &str = "m.id,m.sender,CASE WHEN length(CAST(m.body AS BLOB))<=16384 THEN m.body ELSE '' END,m.correlation_id,m.in_reply_to,m.acknowledged_at_ms,m.attempts,m.receipt,m.lease_until_ms,m.conversation_id";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
 #[error("{reason}")]
@@ -29,9 +28,23 @@ impl MailboxError {
         Self { reason }
     }
 }
+impl MailboxError {
+    /// The one name for each storage fault, for a client that does not know `storage_busy`.
+    pub(crate) fn without_busy(self) -> Self {
+        match self.reason {
+            "storage_busy" => Self::new("storage_unavailable"),
+            _ => self,
+        }
+    }
+}
 impl From<rusqlite::Error> for MailboxError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::new("storage_unavailable")
+    fn from(error: rusqlite::Error) -> Self {
+        // Only Dot shows this name. See `without_busy`.
+        Self::new(if is_busy(&error) {
+            "storage_busy"
+        } else {
+            "storage_unavailable"
+        })
     }
 }
 pub type Result<T> = std::result::Result<T, MailboxError>;
@@ -47,6 +60,8 @@ pub struct ObservedMessage {
     pub in_reply_to: Option<String>,
     pub state: &'static str,
     pub reply_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Context>,
 }
 #[derive(Debug, Serialize)]
 pub struct Completion {
@@ -65,11 +80,19 @@ pub(crate) fn identifier(s: &str) -> Result<()> {
     }
     Ok(())
 }
+fn blank(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+/// The names that Dot accepts. The other mailboxes use [`identifier`].
+fn text_name(s: &str, limit: usize) -> Result<()> {
+    if blank(s) || s.len() > limit || s.chars().any(|c| c < ' ') {
+        return Err(MailboxError::new("invalid_string"));
+    }
+    Ok(())
+}
 pub(crate) fn body(s: &str, limit: usize) -> Result<()> {
-    if s.len() > limit
-        || s.chars()
-            .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-    {
+    if s.len() > limit || blank(s) {
         return Err(MailboxError::new("invalid_body"));
     }
     Ok(())
@@ -90,7 +113,7 @@ fn schema(c: &Connection) -> Result<()> {
 }
 
 /// The longest lock wait of one operation that is not an inbox page or a wait.
-const LOCK_LIMIT: Duration = Duration::from_secs(2);
+pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(2);
 
 fn connect(p: impl AsRef<Path>, ro: bool) -> Result<Connection> {
     connect_waiting(p, ro, LOCK_LIMIT)
@@ -116,23 +139,6 @@ fn connect_waiting(p: impl AsRef<Path>, ro: bool, lock_wait: Duration) -> Result
     Ok(c)
 }
 
-fn validate(ids: [&str; 2], links: [&Option<String>; 2], text: &str) -> Result<()> {
-    body(text, crate::MAX_BODY_READ_BYTES)?;
-    ids.into_iter()
-        .chain(links.into_iter().flatten().map(String::as_str))
-        .try_for_each(identifier)
-}
-/// The rule that `read` applies to a stored message.
-pub(crate) fn readable(message: &crate::Message) -> bool {
-    let e = &message.envelope;
-    validate(
-        [&message.id, &e.sender],
-        [&e.correlation_id, &e.in_reply_to],
-        &e.body,
-    )
-    .is_ok()
-}
-
 struct Original {
     id: String,
     sender: String,
@@ -144,6 +150,27 @@ struct Original {
     receipt: Option<String>,
     lease: Option<i64>,
     conversation_id: String,
+    /// None for a damaged key. Only the context of a conversation copy needs it.
+    key: Option<Option<String>>,
+}
+/// Open mail has no ACK, claim or lease.
+impl From<crate::Message> for Original {
+    fn from(message: crate::Message) -> Self {
+        let e = message.envelope;
+        Self {
+            id: message.id,
+            sender: e.sender,
+            body: e.body,
+            correlation: e.correlation_id,
+            parent: e.in_reply_to,
+            acknowledged: None,
+            attempts: 0,
+            receipt: None,
+            lease: None,
+            conversation_id: message.conversation_id,
+            key: Some(e.idempotency_key),
+        }
+    }
 }
 impl Original {
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -158,14 +185,8 @@ impl Original {
             receipt: r.get(7)?,
             lease: r.get(8)?,
             conversation_id: r.get(9)?,
+            key: unused(r.get(10))?,
         })
-    }
-    fn validate(&self) -> Result<()> {
-        validate(
-            [&self.id, &self.sender],
-            [&self.correlation, &self.parent],
-            &self.body,
-        )
     }
     fn claimed(&self, now: i64) -> bool {
         self.acknowledged.is_some()
@@ -178,26 +199,98 @@ impl Original {
     }
 }
 
-/// The mailbox that owns a reply table.
+/// The mailbox that owns a reply table. The table also selects the rules for a stored row: Dot
+/// has rows from a time when its names had fewer limits, and shows no claim of its requests.
 #[derive(Clone, Copy)]
-pub(crate) struct Mailbox(pub ReplyTable);
+pub(crate) struct Mailbox {
+    pub table: ReplyTable,
+    /// Show the context of a conversation copy, and refuse a copy with a wrong one.
+    pub conversation: bool,
+}
 impl Mailbox {
+    pub const fn new(table: ReplyTable) -> Self {
+        Self {
+            table,
+            conversation: false,
+        }
+    }
+    fn is_dot(&self) -> bool {
+        matches!(self.table, ReplyTable::Dot)
+    }
     fn name(&self) -> &'static str {
-        match self.0 {
+        match self.table {
             ReplyTable::Muse => "muse",
             ReplyTable::Grok => "grok-bot",
             ReplyTable::Dot => "dot",
         }
     }
     fn table(&self) -> &'static str {
-        self.0.name()
+        self.table.name()
+    }
+    fn message_id(&self, value: &str) -> Result<()> {
+        if self.is_dot() {
+            text_name(value, 128)
+        } else {
+            identifier(value)
+        }
+    }
+    fn identifier(&self, value: &str) -> Result<()> {
+        if self.is_dot() {
+            text_name(value, 1024)
+        } else {
+            identifier(value)
+        }
+    }
+    fn validate(
+        &self,
+        id: &str,
+        sender: &str,
+        links: [&Option<String>; 2],
+        text: &str,
+    ) -> Result<()> {
+        body(text, crate::MAX_BODY_READ_BYTES)?;
+        self.message_id(id)?;
+        self.identifier(sender)?;
+        links
+            .into_iter()
+            .flatten()
+            .try_for_each(|link| self.identifier(link))
+    }
+    /// The rule that `read` applies to a stored message.
+    pub fn readable(&self, message: &crate::Message) -> bool {
+        let e = &message.envelope;
+        let links = [&e.correlation_id, &e.in_reply_to];
+        self.validate(&message.id, &e.sender, links, &e.body)
+            .is_ok()
+    }
+    /// The columns of [`Original::row`]. A body over the limit is empty, so that no read loads
+    /// it. Dot tells such a body from a damaged one, and does not decode a receipt.
+    fn columns(&self) -> String {
+        let (body, receipt) = if self.is_dot() {
+            ("body", "iif(receipt IS NULL,NULL,'held')")
+        } else {
+            (
+                "CASE WHEN length(CAST(body AS BLOB))<=16384 THEN body ELSE '' END",
+                "receipt",
+            )
+        };
+        format!(
+            "id,sender,{body},correlation_id,in_reply_to,acknowledged_at_ms,attempts,{receipt},
+             lease_until_ms,conversation_id,idempotency_key"
+        )
     }
     fn plain(&self) -> String {
-        PLAIN.replace("{mailbox}", self.name())
+        let mut plain = PLAIN.replace("{mailbox}", self.name());
+        if self.is_dot() {
+            // A receipt of a different type makes the row unavailable, not damaged.
+            plain.push_str(" AND typeof(m.receipt) IN ('text','null')");
+        }
+        plain
     }
     fn scope_valid(&self, s: &[String]) -> Result<()> {
         if s.iter().any(|value| {
-            identifier(value).is_err() || matches!(self.0, ReplyTable::Muse) && value == self.name()
+            identifier(value).is_err()
+                || matches!(self.table, ReplyTable::Muse) && value == self.name()
         }) {
             return Err(MailboxError::new("forbidden"));
         }
@@ -228,6 +321,9 @@ impl Mailbox {
     }
     /// Explicit table-only installation. Never creates a queue or migrates its schema.
     pub fn prepare(&self, p: impl AsRef<Path>) -> Result<()> {
+        self.create_table(p).map_err(MailboxError::without_busy)
+    }
+    fn create_table(&self, p: impl AsRef<Path>) -> Result<()> {
         let mut c = connect(p, false)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schema(&tx)?;
@@ -260,11 +356,13 @@ impl Mailbox {
         if !sender.is_some_and(|sender| s.contains(&sender)) {
             return Err(MailboxError::new("message_not_available"));
         }
-        match c.query_row(&format!("SELECT {COLUMNS} {source}"), [id], Original::row) {
+        let columns = self.columns();
+        match c.query_row(&format!("SELECT {columns} {source}"), [id], Original::row) {
             Err(error) if is_row_fault(&error) => Ok(None),
             row => {
                 let row = row?;
-                row.validate()?;
+                let links = [&row.correlation, &row.parent];
+                self.validate(&row.id, &row.sender, links, &row.body)?;
                 Ok(Some(row))
             }
         }
@@ -284,22 +382,51 @@ impl Mailbox {
         )
         .optional()?)
     }
-    fn observed(&self, c: &Connection, r: Original) -> Result<ObservedMessage> {
-        let reply_id = self.binding(c, &r.id)?;
-        if let Some(id) = &reply_id {
+    /// What a client sees, or none when a value that it needs is damaged.
+    fn observed(
+        &self,
+        c: &Connection,
+        r: Original,
+        reply_id: Option<String>,
+    ) -> Result<Option<ObservedMessage>> {
+        let mut conversation = None;
+        if self.conversation {
+            let invalid = || MailboxError::new("invalid_conversation_context");
+            conversation = conversation::load(c, &r.id).map_err(|error| match error {
+                crate::Error::Database(error) => error.into(),
+                _ => invalid(),
+            })?;
+            if let Some(context) = &conversation {
+                let Some(idempotency_key) = r.key.clone() else {
+                    return Ok(None);
+                };
+                let copy = crate::Envelope {
+                    sender: r.sender.clone(),
+                    recipient: self.name().into(),
+                    body: String::new(),
+                    correlation_id: r.correlation.clone(),
+                    in_reply_to: r.parent.clone(),
+                    idempotency_key,
+                };
+                context.validate(&copy).map_err(|_| invalid())?;
+            }
+        }
+        if let Some(id) = &reply_id
+            && !self.is_dot()
+        {
             identifier(id)?;
         }
         let state = if r.parent.is_some() {
             "reply_received"
         } else if reply_id.is_some() {
             "replied"
-        } else if r.claimed(now_ms()?) {
+        } else if !self.is_dot() && r.claimed(now_ms()?) {
             "reconciliation_required"
         } else {
             "pending"
         };
         let correlation_id = r.correlation().to_owned();
-        Ok(ObservedMessage {
+        Ok(Some(ObservedMessage {
             message_id: r.id.clone(),
             id: r.id,
             conversation_id: r.conversation_id,
@@ -310,16 +437,50 @@ impl Mailbox {
             in_reply_to: r.parent,
             state,
             reply_id,
-        })
+            conversation,
+        }))
     }
     /// Snapshot observation only; does not claim or ACK, even for terminal answers.
-    pub fn read(&self, p: impl AsRef<Path>, id: &str, s: &[String]) -> Result<ObservedMessage> {
-        identifier(id)?;
+    pub fn read(
+        &self,
+        p: impl AsRef<Path>,
+        id: &str,
+        s: &[String],
+        lock_wait: Duration,
+    ) -> Result<ObservedMessage> {
+        self.exact(p, id, s, lock_wait, |c, row| {
+            let reply_id = self.binding(c, &row.id)?;
+            self.observed(c, row, reply_id)?
+                .ok_or_else(|| MailboxError::new("storage_unavailable"))
+        })
+    }
+    /// The sender of a message that `read` finds, and whether it is an answer. It does not look
+    /// at the reply table or at a conversation context.
+    pub fn kind(
+        &self,
+        p: impl AsRef<Path>,
+        id: &str,
+        s: &[String],
+        lock_wait: Duration,
+    ) -> Result<(String, bool)> {
+        self.exact(p, id, s, lock_wait, |_, row| {
+            Ok((row.sender, row.parent.is_some()))
+        })
+    }
+    fn exact<T>(
+        &self,
+        p: impl AsRef<Path>,
+        id: &str,
+        s: &[String],
+        lock_wait: Duration,
+        see: impl FnOnce(&Connection, Original) -> Result<T>,
+    ) -> Result<T> {
+        self.message_id(id)?;
         self.scope_valid(s)?;
-        let mut c = connect(p, true)?;
+        let mut c = connect_waiting(p, true, lock_wait)?;
         let tx = c.transaction()?;
         self.require_prepared(&tx)?;
-        self.observed(&tx, self.original(&tx, id, s)?)
+        see(&tx, self.original(&tx, id, s)?)
     }
     /// The reader of one inbox page or of one check. Its lock waits end with the request.
     pub fn open_until(&self, p: impl AsRef<Path>, deadline: Instant) -> Result<Connection> {
@@ -339,16 +500,23 @@ impl Mailbox {
         c.busy_timeout(open_mail::lock_budget(deadline, crate::LOCK_LIMIT))?;
         self.scope_valid(s)?;
         let read = || {
-            identifier(id)?;
+            self.message_id(id)?;
             let tx = c.unchecked_transaction()?;
             self.require_prepared(&tx)?;
-            self.stored(&tx, id, s)?
-                .map(|row| self.observed(&tx, row))
-                .transpose()
+            let Some(row) = self.stored(&tx, id, s)? else {
+                return Ok(None);
+            };
+            let reply_id = self.binding(&tx, id)?;
+            self.observed(&tx, row, reply_id)
         };
         match read() {
             Err(MailboxError {
-                reason: "message_not_available" | "invalid_body" | "invalid_identifier",
+                reason:
+                    "message_not_available"
+                    | "invalid_body"
+                    | "invalid_identifier"
+                    | "invalid_string"
+                    | "invalid_conversation_context",
             }) => Ok(None),
             row => row,
         }
@@ -373,50 +541,52 @@ impl Mailbox {
         Ok(Some((message.sender, message.conversation_id)))
     }
 
-    /// The oldest open message of `select`. Does not claim or ACK.
+    /// The oldest open message of `select`, without the answers up to `cursor`. Does not claim
+    /// or ACK.
     pub fn check(
         &self,
         p: impl AsRef<Path>,
         s: &[String],
         select: Select<'_>,
+        cursor: Option<&str>,
         deadline: Instant,
     ) -> Result<Option<ObservedMessage>> {
         self.scope_valid(s)?;
         let mut c = self.open_until(p, deadline)?;
+        let select = match cursor {
+            Some(id) => select.after(self.position(&c, id, s)?),
+            None => select,
+        };
         let found = open_mail::first(&mut c, self.name(), s, select, deadline)
             .map_err(|fault| MailboxError::new(fault.reason()))?;
-        Ok(found.map(|message| {
-            let e = message.envelope;
-            ObservedMessage {
-                correlation_id: e.correlation_id.unwrap_or_else(|| message.id.clone()),
-                message_id: message.id.clone(),
-                id: message.id,
-                conversation_id: message.conversation_id,
-                sender: e.sender,
-                recipient: self.name(),
-                body: e.body,
-                state: if e.in_reply_to.is_some() {
-                    "reply_received"
-                } else {
-                    "pending"
-                },
-                in_reply_to: e.in_reply_to,
-                reply_id: None,
-            }
-        }))
+        let Some(message) = found else {
+            return Ok(None);
+        };
+        self.observed(&c, message.into(), None)?
+            .map(Some)
+            .ok_or_else(|| MailboxError::new("storage_unavailable"))
+    }
+    /// The queue position of an answer that the client has seen.
+    fn position(&self, c: &Connection, id: &str, s: &[String]) -> Result<i64> {
+        self.message_id(id)?;
+        if self.original(c, id, s)?.parent.is_none() {
+            return Err(MailboxError::new("cursor_requires_terminal_answer"));
+        }
+        Ok(c.query_row("SELECT seq FROM messages WHERE id=?", [id], |r| r.get(0))?)
     }
     /// Revalidates trusted authorization after acquiring the write lock, even on retry.
     pub fn reply(
         &self,
         p: impl AsRef<Path>,
         id: &str,
-        text: &str,
+        (text, limit): (&str, usize),
+        lock_wait: Duration,
         mut authorize: impl FnMut() -> Result<Vec<String>>,
     ) -> Result<Completion> {
-        identifier(id)?;
-        body(text, MAX_REPLY_BYTES)?;
+        self.message_id(id)?;
+        body(text, limit)?;
         self.scope_valid(&authorize()?)?;
-        let mut c = connect(p, false)?;
+        let mut c = connect_waiting(p, false, lock_wait)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schema(&tx)?;
         self.require_prepared(&tx)?;
@@ -431,13 +601,19 @@ impl Mailbox {
         type Stored = (String, String, Option<String>, Option<String>);
         let old: Option<Stored> = tx.query_row(&format!("SELECT id,CASE WHEN length(CAST(body AS BLOB))<=16384 THEN body ELSE '' END,in_reply_to,correlation_id FROM messages WHERE sender='{mailbox}' AND recipient=? AND idempotency_key=?" , mailbox = self.name()),
         params![r.sender,key],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        let unmatched: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM messages WHERE sender='{mailbox}' AND recipient=? AND in_reply_to=? AND (idempotency_key IS NULL OR idempotency_key<>?))" , mailbox = self.name()),
+        // For Dot, a stored answer to a different peer also stops a second one.
+        let to_sender = if self.is_dot() {
+            ""
+        } else {
+            "AND recipient=?1"
+        };
+        let unmatched: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM messages WHERE sender='{mailbox}' AND in_reply_to=?2 {to_sender} AND NOT(recipient=?1 AND idempotency_key IS ?3))" , mailbox = self.name()),
         params![r.sender,id,key],|r| r.get(0))?;
         if unmatched {
             return Err(MailboxError::new("reconciliation_required"));
         }
         if let Some((reply_id, old_body, parent, correlation)) = old {
-            identifier(&reply_id)?;
+            self.identifier(&reply_id)?;
             if bound.as_deref() != Some(reply_id.as_str()) || r.acknowledged.is_none() {
                 return Err(MailboxError::new("reconciliation_required"));
             }
@@ -501,7 +677,7 @@ impl Mailbox {
                 reply_id: &reply_id,
                 reply_new: true,
                 ack: Ack::DeferredClaim { now, until },
-                binding: Some(self.0),
+                binding: Some(self.table),
             },
             || {
                 let latest = authorize()?;
