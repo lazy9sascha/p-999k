@@ -98,14 +98,6 @@ pub(crate) fn is_row_fault(error: &rusqlite::Error) -> bool {
     )
 }
 
-/// Another connection holds the lock that this one needs.
-pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-    )
-}
-
 /// Counts only. It never holds an ID, a sender or a body.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Inspection {

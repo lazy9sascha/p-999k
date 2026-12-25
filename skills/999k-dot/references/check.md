@@ -54,7 +54,7 @@ Hub errors are JSON with an `error` code. An HTML page or a Cloudflare error pag
 | --- | --- |
 | `401` | Missing, wrong, or revoked token. |
 | `406` | Include `Accept: application/json, text/event-stream`. |
-| JSON-RPC `error` | HTTP status is 200. Read `error.data.reason`. `recipient_not_authorized` means that the peer is unknown or revoked. |
+| JSON-RPC `error` | HTTP status is 200. Read `error.data.reason`. `forbidden` means that the recipient is unknown or revoked. |
 | `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts `run`. |
 | `404 route_not_found` | Wrong path. Use `/dot/mcp`. |
 | `405 post_required` | Only POST works. |

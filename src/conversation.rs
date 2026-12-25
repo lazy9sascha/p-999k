@@ -208,7 +208,6 @@ pub fn read_thread_tool(
     mailbox: &str,
     args: &serde_json::Value,
     mut authorize: impl FnMut() -> std::result::Result<Vec<String>, (u16, &'static str)>,
-    storage: impl FnOnce(Error) -> (u16, &'static str),
 ) -> std::result::Result<serde_json::Value, (u16, &'static str)> {
     let read = serde_json::from_value(args.clone()).map_err(|_| (400, "invalid_fields"))?;
     let peers = authorize()?;
@@ -223,7 +222,7 @@ pub fn read_thread_tool(
     .map_err(|error| match error {
         Error::Invalid("invalid_thread_cursor") => (400, "invalid_thread_cursor"),
         Error::Invalid("invalid_conversation_identifier") => (400, "invalid_fields"),
-        error => storage(error),
+        _ => (503, "storage_unavailable"),
     });
     if authorize()? != peers {
         return Err((403, "thread_scope_changed"));

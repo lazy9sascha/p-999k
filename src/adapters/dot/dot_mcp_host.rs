@@ -54,9 +54,7 @@ fn operation_fault<T>(
     fault: Fault,
 ) -> std::result::Result<std::result::Result<T, ErrorData>, HttpFault> {
     match fault.reason {
-        "setup_or_storage_error" | "storage_busy" | "request_failed" => {
-            Err((400, "request_failed"))
-        }
+        "setup_or_storage_error" | "request_failed" => Err((400, "request_failed")),
         _ if fault.code == -32001 => Err(auth_fault(fault)),
         _ => Ok(Err(ErrorData::new(
             ErrorCode(fault.code),
@@ -129,7 +127,6 @@ impl<B: Backend> Host<B> {
                         .call_tool(&owner, bearer, name, &args, context)
                         .map_err(|fault| {
                             let failure = match fault.reason {
-                                "storage_busy" => (503, "storage_busy"),
                                 "check_incomplete" => (503, "check_incomplete"),
                                 "storage_unavailable" => (503, "storage_unavailable"),
                                 _ if fault.code == -32003 => (403, fault.reason),
@@ -140,10 +137,7 @@ impl<B: Backend> Host<B> {
                         })
                 }) {
                     Ok(value) => Ok(Ok(mcp_sdk::successful_tool(value))),
-                    Err((
-                        503,
-                        reason @ ("storage_busy" | "storage_unavailable" | "check_incomplete"),
-                    )) => {
+                    Err((503, reason @ ("storage_unavailable" | "check_incomplete"))) => {
                         storage_failed = true;
                         Ok(Err(ErrorData::internal_error(
                             reason,
@@ -198,7 +192,7 @@ fn identifier(v: &Value) -> Result<()> {
             && s.len() <= 128
             && !s.chars().any(|c| (c as u32) < 32)
     }) {
-        return Err(invalid("invalid_string"));
+        return Err(invalid("invalid_fields"));
     }
     Ok(())
 }
@@ -228,7 +222,7 @@ fn validate_tool(params: &Value) -> Result<()> {
                         .map_err(|_| invalid("invalid_conversation_context"))?;
                 for recipient in args["recipient"]
                     .as_str()
-                    .ok_or_else(|| invalid("invalid_string"))?
+                    .ok_or_else(|| invalid("invalid_fields"))?
                     .split(',')
                     .map(str::trim)
                 {
@@ -279,7 +273,7 @@ fn validate_tool(params: &Value) -> Result<()> {
         Some("p-999k_wait") => {
             fields(args, &["timeout_ms"], &["cursor", "in_reply_to"])?;
             if crate::mcp_request::wait_milliseconds(&args["timeout_ms"]).is_none() {
-                return Err(invalid("invalid_wait_timeout"));
+                return Err(invalid("invalid_timeout"));
             }
             for key in ["cursor", "in_reply_to"] {
                 if let Some(value) = args.get(key)

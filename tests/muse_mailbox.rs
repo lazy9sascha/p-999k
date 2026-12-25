@@ -285,7 +285,7 @@ fn input_and_scope_bounds_are_enforced() {
     }
     assert_eq!(
         read(&f.path, "bad id", &scope()).unwrap_err(),
-        "invalid_identifier"
+        "message_not_available"
     );
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -477,7 +477,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
     .unwrap();
     assert_eq!(
         read(&f.path, &request, &scope()).unwrap_err(),
-        "invalid_body"
+        "message_not_available"
     );
     f.untouched(&request);
 }
@@ -503,7 +503,7 @@ fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     .unwrap();
     assert_eq!(
         read(&f.path, &terminal, &scope()).unwrap_err(),
-        "invalid_body"
+        "message_not_available"
     );
     f.untouched(&terminal);
 }

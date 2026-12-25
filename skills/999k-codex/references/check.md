@@ -57,9 +57,8 @@ Tool failures return HTTP 200 and `result.isError: true`. Parse the first text i
 | --- | --- |
 | `401` | Missing, wrong, or revoked token. |
 | `406` | Include `Accept: application/json, text/event-stream`. |
-| `result.isError: true` with `forbidden` | HTTP status is 200. The policy blocks the operation or peer. `p-999k_recipients` needs `send`. |
+| `result.isError: true` with `forbidden` | HTTP status is 200. The policy blocks the operation, or the recipient is unknown or revoked. `p-999k_recipients` needs `send`. |
 | `result.isError: true` with `message_not_available` | The message ID is unknown, or its sender is unknown or revoked. |
-| `result.isError: true` with `recipient_not_registered` | The recipient is unknown or revoked. |
 | `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts `run`. |
 | `404 route_not_found` | Wrong path. Use `/codex/mcp`. |
 | `405 post_required` | Only POST works. |

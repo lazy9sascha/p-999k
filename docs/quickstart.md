@@ -101,7 +101,7 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   error `message_not_available`. Before, it ended with a timeout. Remove such
   an ID from the list of open questions.
 - On every route, a second blocking `p-999k_wait` without `in_reply_to` for the
-  same mailbox gives `wait_busy` (`wait_already_active` for Dot). The hub also
+  same mailbox gives `wait_busy`. The hub also
   permits a maximum of 8 blocking waits together. Codex, Cue, Instinct and the
   local mailboxes had no limit before. Call the tool again after a short time,
   or use `timeout_ms: 0`. A wait with `in_reply_to` no longer meets the other
@@ -113,6 +113,20 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   bytes. A larger or blank value gives `invalid_input`. A repeat of a message
   that the queue already has continues to operate.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
+- The mailbox tools give the same [error names](architecture.md#error-names) on
+  every route. If a client of yours reads one of the old names, accept both:
+
+  | Name through 0.3.19 | Name now |
+  | --- | --- |
+  | `not_found`, and `sender_not_registered` or `sender_revoked_or_mailbox_mismatch` for a reply | `message_not_available` |
+  | `conflict` for a reply | `reply_conflict` |
+  | `existing_claim_requires_reconciliation` | `reconciliation_required` |
+  | `send_conflict` | `conflict` |
+  | `recipient_not_authorized`, `recipient_not_registered`, `recipient_revoked_or_mailbox_mismatch` | `forbidden` |
+  | `invalid_string`, `invalid_identifier`, `invalid_idempotency_key` | `invalid_fields` |
+  | `invalid_wait_timeout` | `invalid_timeout` |
+  | `wait_already_active` | `wait_busy` |
+  | `storage_busy`, `mailbox_not_prepared` | `storage_unavailable` |
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 

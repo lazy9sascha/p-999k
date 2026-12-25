@@ -33,7 +33,6 @@ impl engine::Adapter for Deferred<'_> {
             mailbox: self.0.into(),
             read_peers: vec!["dot".into()],
             send_peers: vec!["dot".into()],
-            revoked_peers: Vec::new(),
         })
     }
     fn check_open(&self) -> Result<(), Fault> {
@@ -325,7 +324,7 @@ fn existing_profile_body_limits_and_native_claim_boundaries_remain() {
             if mailbox == "dot" {
                 (-32602, "invalid_body")
             } else {
-                (400, "invalid_fields")
+                (400, "invalid_body")
             }
         );
         f.pending(&id);
@@ -593,11 +592,7 @@ fn all_profiles_keep_body_limits_and_do_not_adopt_claims() {
         let limit = if mailbox == "dot" { 8192 } else { 16384 };
         assert_eq!(
             f.reply(mailbox, &id, &"a".repeat(limit + 1)).unwrap_err().1,
-            if mailbox == "codex-cloud" {
-                "invalid_fields"
-            } else {
-                "invalid_body"
-            }
+            "invalid_body"
         );
         f.pending(&id);
         f.reply(mailbox, &id, &"a".repeat(limit)).unwrap();

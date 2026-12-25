@@ -12,8 +12,8 @@ use crate::{
     mailbox_catalog::accepts_requests,
     mailbox_tools::{READ_THREAD, correlation_is_readable},
     mailbox_waits::WaitRooms,
-    mcp_request::{registered_send, registered_wait},
-    open_mail::{self, Select, is_busy, is_row_fault, lock_budget},
+    mcp_request::wait_milliseconds,
+    open_mail::{self, Select, is_row_fault, lock_budget},
     private_file,
 };
 use rusqlite::{Connection, Transaction, params};
@@ -31,7 +31,9 @@ pub type Fault = (u16, &'static str);
 
 const NOT_AVAILABLE: Fault = (404, "message_not_available");
 const INVALID_FIELDS: Fault = (400, "invalid_fields");
+const INVALID_BODY: Fault = (400, "invalid_body");
 const FORBIDDEN: Fault = (403, "forbidden");
+const STORAGE: Fault = (503, "storage_unavailable");
 const RECONCILE: Fault = (409, "reconciliation_required");
 const INTERNAL: Fault = (500, "internal_error");
 /// The largest answer that a route can store, except where the profile gives a smaller limit.
@@ -68,8 +70,6 @@ pub struct Authority {
     pub read_peers: Vec<String>,
     /// The peers that this mailbox can send to and reply to.
     pub send_peers: Vec<String>,
-    /// Registered peers without access. They only select the name of an error.
-    pub revoked_peers: Vec<String>,
 }
 
 /// The part of a route that the engine cannot share.
@@ -109,13 +109,11 @@ pub struct Compatibility {
     pub envelope: bool,
     /// The message of a `send` also has its nested `envelope`.
     pub sent_envelope: bool,
-    /// The registered mailboxes, Muse and GrokBot. They keep the names of their argument
-    /// errors, and one name for each refused peer. A queue file that others can
-    /// read stops only `read_thread`.
+    /// The registered mailboxes, Muse and GrokBot. A queue file that others can read stops only
+    /// `read_thread`.
     pub registered: bool,
-    /// Dot. An error keeps the detailed reason of the queue, and `storage_busy` except in
-    /// `inbox` and `wait`. An exact read waits only 50 milliseconds for a lock. A queue file
-    /// that others can read stops nothing.
+    /// Dot. An exact read waits only 50 milliseconds for a lock. A queue file that others can
+    /// read stops nothing.
     pub dot: bool,
 }
 
@@ -175,16 +173,12 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     fn queue(&self) -> Result<Queue, Fault> {
-        Queue::open_existing(self.db).map_err(|error| self.unopened(error))
+        Queue::open_existing(self.db).map_err(|_| STORAGE)
     }
 
-    /// The public error of a queue that does not open.
-    fn unopened(&self, error: Error) -> Fault {
-        match error {
-            Error::Invalid(_) if self.dot() => (503, "storage_unavailable"),
-            error if self.dot() => self.mapped(error),
-            error => mapped(error),
-        }
+    /// The queue of a check or a page. Its lock waits end with the request.
+    fn queue_until(&self, deadline: Instant) -> Result<Queue, Fault> {
+        Queue::open_existing_until(self.db, deadline).map_err(|_| STORAGE)
     }
 
     /// The reader and the reply transaction of a mailbox with its own reply table.
@@ -199,14 +193,6 @@ impl<A: Adapter> Call<'_, A> {
         self.profile.compatibility.dot
     }
 
-    /// The public error of a read, a reply or a confirmation.
-    fn exact_fault(&self, error: MailboxError) -> Fault {
-        if self.dot() && error.reason == "storage_busy" {
-            return (503, "storage_busy");
-        }
-        deferred_fault(error)
-    }
-
     /// The lock wait of an operation. Only Dot limits it to the time of the request.
     fn lock_wait(&self, limit: Duration) -> Duration {
         if self.dot() {
@@ -216,37 +202,12 @@ impl<A: Adapter> Call<'_, A> {
         }
     }
 
-    fn registered(&self) -> bool {
-        self.profile.compatibility.registered
-    }
-
-    /// The public error of a send or a confirmation.
-    fn mapped(&self, error: Error) -> Fault {
-        match error {
-            Error::Invalid(reason) if self.dot() => (400, reason),
-            Error::Database(error) if self.dot() && is_busy(&error) => (503, "storage_busy"),
-            Error::Json(_) | Error::Schema(_) if self.registered() => (500, "internal_error"),
-            error => mapped(error),
-        }
-    }
-
-    /// A confirmation must not show an answer that a read hides.
-    fn confirmation_fault(&self, error: Error) -> Fault {
-        match error {
-            Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
-            Error::Invalid("reconciliation_required") => RECONCILE,
-            Error::Invalid("invalid_terminal_relationship") => NOT_AVAILABLE,
-            Error::Invalid(reason) if self.dot() => (409, reason),
-            error => self.mapped(error),
-        }
-    }
-
     fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
         if let Some(mailbox) = self.deferred() {
             return self.deferred_inbox(mailbox, arguments);
         }
         self.enter(&[Operation::Read])?;
-        let queue = Queue::open_existing_until(self.db, self.deadline).map_err(mapped)?;
+        let queue = self.queue_until(self.deadline)?;
         inbox_page::list_with(
             self.db,
             self.mailbox,
@@ -312,47 +273,29 @@ impl<A: Adapter> Call<'_, A> {
         let mut recipients = self.enter(&[Operation::Send])?.send_peers;
         // A comma separates the recipients of one send, so it is not part of a name here.
         recipients.retain(|peer| {
-            peer != self.mailbox
-                && valid_name(peer)
-                && !peer.contains(',')
-                && accepts_requests(peer)
+            peer != self.mailbox && valid_id(peer) && !peer.contains(',') && accepts_requests(peer)
         });
         Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
     }
 
     fn read_thread(&self, arguments: &Value) -> Result<Value, Fault> {
-        conversation::read_thread_tool(
-            self.db,
-            self.mailbox,
-            arguments,
-            || Ok(self.enter(&[Operation::Read])?.read_peers),
-            |error| match error {
-                Error::Database(error) if self.dot() && is_busy(&error) => (503, "storage_busy"),
-                _ => (503, "storage_unavailable"),
-            },
-        )
+        conversation::read_thread_tool(self.db, self.mailbox, arguments, || {
+            Ok(self.enter(&[Operation::Read])?.read_peers)
+        })
     }
 
     fn wait(&self, arguments: Value) -> Result<Value, Fault> {
-        let wait = if self.registered() {
-            let (timeout_ms, original) = registered_wait(&arguments)?;
-            Wait {
-                timeout_ms,
-                in_reply_to: original.map(str::to_owned),
-                cursor: None,
-            }
-        } else {
-            if !self.profile.wait_cursor && arguments.get("cursor").is_some() {
-                return Err(INVALID_FIELDS);
-            }
-            fields(arguments)?
-        };
+        if !self.profile.wait_cursor && arguments.get("cursor").is_some() {
+            return Err(INVALID_FIELDS);
+        }
+        let wait: Wait = fields(arguments)?;
+        let timeout_ms = wait_milliseconds(&wait.timeout_ms).ok_or((400, "invalid_timeout"))?;
         let original = wait.in_reply_to.as_deref();
         let cursor = wait.cursor.as_deref();
         if [original, cursor]
             .into_iter()
             .flatten()
-            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
+            .any(|id| !valid_id(id))
         {
             return Err(INVALID_FIELDS);
         }
@@ -361,7 +304,7 @@ impl<A: Adapter> Call<'_, A> {
             None => Select::Requests,
         };
         // A check with no wait takes no room, so it never meets a blocking wait.
-        let _room = if wait.timeout_ms > 0 {
+        let _room = if timeout_ms > 0 {
             self.enter(&[Operation::Wait])?;
             let any_request = original.is_none().then_some(self.mailbox);
             Some(self.adapter.waits().enter(any_request)?)
@@ -369,7 +312,7 @@ impl<A: Adapter> Call<'_, A> {
             None
         };
         let message = open_mail::poll(
-            Instant::now() + Duration::from_millis(wait.timeout_ms),
+            Instant::now() + Duration::from_millis(timeout_ms),
             self.deadline,
             || (503, "check_incomplete"),
             || self.adapter.check_open(),
@@ -382,8 +325,7 @@ impl<A: Adapter> Call<'_, A> {
                         .map(json)
                         .transpose();
                 }
-                let mut queue =
-                    Queue::open_existing_until(self.db, self.deadline).map_err(mapped)?;
+                let mut queue = self.queue_until(self.deadline)?;
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
                     .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?
@@ -403,23 +345,18 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     fn read(&self, read: Read) -> Result<Value, Fault> {
+        let id = read.valid()?;
         if let Some(mailbox) = self.deferred() {
             let peers = self.enter(&[Operation::Read])?.read_peers;
             let message = mailbox
-                .read(
-                    self.db,
-                    &read.message_id,
-                    &peers,
-                    self.lock_wait(DOT_READ_LOCK_LIMIT),
-                )
-                .map_err(|error| self.exact_fault(error))?;
+                .read(self.db, id, &peers, self.lock_wait(DOT_READ_LOCK_LIMIT))
+                .map_err(deferred_fault)?;
             let peers = self.enter(&[Operation::Read])?.read_peers;
             if !peers.contains(&message.sender) {
                 return Err(NOT_AVAILABLE);
             }
             return json(message);
         }
-        let id = read.valid()?;
         let peers = self.enter(&[Operation::Read])?.read_peers;
         let queue = self.queue()?;
         // The sender comes before the row, so that a damaged row of a revoked peer does not show.
@@ -452,11 +389,6 @@ impl<A: Adapter> Call<'_, A> {
         if let Some(mailbox) = self.deferred() {
             // Its reader has stricter limits. A confirmation must not show a row that a read
             // refuses.
-            let refusal = |error: MailboxError| match error.reason {
-                "message_not_available" | "invalid_identifier" => NOT_AVAILABLE,
-                "invalid_body" if !self.dot() => NOT_AVAILABLE,
-                _ => self.exact_fault(error),
-            };
             let lock_wait = self.lock_wait(deferred_mailbox::LOCK_LIMIT);
             let (sender, answer) = if self.dot() {
                 // It also confirms an answer with a damaged conversation context.
@@ -466,7 +398,7 @@ impl<A: Adapter> Call<'_, A> {
                     .read(self.db, id, &peers, lock_wait)
                     .map(|message| (message.sender, message.in_reply_to.is_some()))
             }
-            .map_err(refusal)?;
+            .map_err(deferred_fault)?;
             if !answer {
                 visible(&sender)?;
                 return Err((400, "terminal_answer_required"));
@@ -475,18 +407,23 @@ impl<A: Adapter> Call<'_, A> {
         let refused = Refusal::default();
         let mut queue = if self.dot() {
             let until = Instant::now() + deferred_mailbox::LOCK_LIMIT;
-            Queue::open_existing_until(self.db, self.deadline.min(until))
-                .map_err(|error| self.unopened(error))?
+            self.queue_until(self.deadline.min(until))?
         } else {
             self.queue()?
         };
         let duplicate = queue
             .confirm_terminal_checked(self.mailbox, id, |sender| refused.keep(visible(sender)))
-            .map_err(|error| refused.or(self.confirmation_fault(error)))?;
+            .map_err(|error| refused.or(confirmation_fault(error)))?;
         Ok(json!({"state":"acknowledged","message_id":id,"duplicate":duplicate}))
     }
 
     fn reply(&self, reply: Reply) -> Result<Value, Fault> {
+        let id = reply.message_id;
+        if !valid_id(&id) {
+            return Err(INVALID_FIELDS);
+        }
+        // This limit also counts the separators U+001C to U+001F as blank.
+        deferred_mailbox::body(&reply.body, self.profile.reply_limit).map_err(|_| INVALID_BODY)?;
         if let Some(mailbox) = self.deferred() {
             let authorize = || {
                 self.enter(&[Operation::Reply])
@@ -496,21 +433,13 @@ impl<A: Adapter> Call<'_, A> {
             return mailbox
                 .reply(
                     self.db,
-                    &reply.message_id,
+                    &id,
                     (&reply.body, self.profile.reply_limit),
                     self.lock_wait(deferred_mailbox::LOCK_LIMIT),
                     authorize,
                 )
-                .map_err(|error| self.exact_fault(error))
+                .map_err(deferred_fault)
                 .and_then(json);
-        }
-        let id = reply.message_id;
-        if id.is_empty()
-            || id.len() > MAX_ID_BYTES
-            || reply.body.trim().is_empty()
-            || reply.body.len() > self.profile.reply_limit
-        {
-            return Err(INVALID_FIELDS);
         }
         self.enter(&[Operation::Reply])?;
         let mut queue = self.queue()?;
@@ -573,25 +502,25 @@ impl<A: Adapter> Call<'_, A> {
         &self,
         arguments: Value,
     ) -> Result<(Envelope, Option<String>, Option<Context>), Fault> {
-        let limit = self.profile.request_write_limit;
-        if self.registered() {
-            let (envelope, parent) = registered_send(self.mailbox, &arguments, limit)?;
-            return Ok((envelope, parent.map(str::to_owned), None));
-        }
         if !self.profile.conversation && arguments.get("conversation").is_some() {
             return Err(INVALID_FIELDS);
         }
         let mut send: Send = fields(arguments)?;
         let correlation = send.correlation_id.as_deref();
-        if !valid_name(&send.recipient)
-            || !valid_name(&send.idempotency_key)
-            || correlation.is_some_and(|value| {
-                !valid_name(value) || !correlation_is_readable(self.mailbox, &send.recipient, value)
-            })
-            || deferred_mailbox::body(&send.body, limit(&send.recipient)).is_err()
+        let ids = [
+            Some(send.recipient.as_str()),
+            Some(&send.idempotency_key),
+            send.continue_from_message_id.as_deref(),
+            correlation,
+        ];
+        if ids.into_iter().flatten().any(|id| !valid_id(id))
+            || correlation
+                .is_some_and(|value| !correlation_is_readable(self.mailbox, &send.recipient, value))
         {
             return Err(INVALID_FIELDS);
         }
+        let limit = (self.profile.request_write_limit)(&send.recipient);
+        deferred_mailbox::body(&send.body, limit).map_err(|_| INVALID_BODY)?;
         if let Some(context) = &send.conversation {
             // The context gives the correlation ID, and it starts its own thread.
             if send.continue_from_message_id.is_some() || send.correlation_id.is_some() {
@@ -616,9 +545,6 @@ impl<A: Adapter> Call<'_, A> {
     fn send(&self, arguments: Value) -> Result<Value, Fault> {
         let (envelope, parent, context) = self.request(arguments)?;
         let recipient = envelope.recipient.clone();
-        if self.registered() && !accepts_requests(&recipient) {
-            return Err(FORBIDDEN);
-        }
         // To continue a conversation, the caller must also be able to read it.
         let operations: &[Operation] = if parent.is_some() {
             &[Operation::Send, Operation::Read]
@@ -631,20 +557,15 @@ impl<A: Adapter> Call<'_, A> {
             .collect();
         let permitted = || {
             let authority = self.enter(operations)?;
-            for target in &targets {
-                let listed = |peers: &[String]| peers.iter().any(|peer| peer == target);
-                if !accepts_requests(target) {
-                    return Err(FORBIDDEN);
-                } else if listed(&authority.send_peers) {
-                    continue;
-                } else if self.registered() {
-                    return Err(FORBIDDEN);
-                } else if listed(&authority.revoked_peers) {
-                    return Err((403, "recipient_revoked_or_mailbox_mismatch"));
-                }
-                return Err((403, "recipient_not_registered"));
+            let listed = |target: &&str| authority.send_peers.iter().any(|peer| peer == target);
+            if targets
+                .iter()
+                .all(|target| accepts_requests(target) && listed(target))
+            {
+                Ok(authority.read_peers)
+            } else {
+                Err(FORBIDDEN)
             }
-            Ok(authority.read_peers)
         };
         let peers = permitted()?;
         let refused = Refusal::default();
@@ -673,7 +594,7 @@ impl<A: Adapter> Call<'_, A> {
             ),
             (None, None) => queue.send_checked(envelope, authorize),
         }
-        .map_err(|error| refused.or(self.mapped(error)))?;
+        .map_err(|error| refused.or(send_fault(error, context.is_some())))?;
         let (id, thread) = (
             sent.message.id.clone(),
             sent.message.conversation_id.clone(),
@@ -783,7 +704,7 @@ struct Read {
 }
 impl Read {
     fn valid(&self) -> Result<&str, Fault> {
-        if valid_name(&self.message_id) {
+        if valid_id(&self.message_id) {
             Ok(&self.message_id)
         } else {
             Err(INVALID_FIELDS)
@@ -793,14 +714,13 @@ impl Read {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wait {
-    #[serde(default, deserialize_with = "wait_timeout_ms")]
-    timeout_ms: u64,
+    #[serde(default = "no_wait")]
+    timeout_ms: Value,
     in_reply_to: Option<String>,
     cursor: Option<String>,
 }
-fn wait_timeout_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    crate::mcp_request::wait_milliseconds(&Value::deserialize(d)?)
-        .ok_or_else(|| serde::de::Error::custom("invalid wait timeout"))
+fn no_wait() -> Value {
+    json!(0)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -821,32 +741,52 @@ pub(crate) fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
 }
 
+/// The one rule for an ID, a key or a mailbox name in an argument.
+fn valid_id(value: &str) -> bool {
+    deferred_mailbox::text_name(value, MAX_ID_BYTES).is_ok()
+}
+
 /// The public error for a fault of the queue.
-pub fn mapped(error: Error) -> Fault {
+fn mapped(error: Error) -> Fault {
     match error {
         Error::NotFound => NOT_AVAILABLE,
         Error::Conflict => (409, "conflict"),
-        Error::Invalid(_) => (400, "invalid_input"),
-        _ => (503, "storage_unavailable"),
+        Error::Invalid(_) => INVALID_FIELDS,
+        _ => STORAGE,
+    }
+}
+
+fn send_fault(error: Error, conversation: bool) -> Fault {
+    match error {
+        Error::Invalid(_) if conversation => (400, "invalid_conversation_context"),
+        error => mapped(error),
+    }
+}
+
+/// A confirmation must not show an answer that a read hides.
+fn confirmation_fault(error: Error) -> Fault {
+    match error {
+        Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
+        Error::Invalid("reconciliation_required") => RECONCILE,
+        Error::Invalid(_) => NOT_AVAILABLE,
+        error => mapped(error),
     }
 }
 
 /// The public error for a fault of the open-mail check, of the reply table and its readers.
 fn deferred_fault(error: MailboxError) -> Fault {
     let status = match error.reason {
+        // Only the operator can correct these. `999k doctor` gives the exact reason.
+        "mailbox_not_prepared" | "requires_current_schema_queue" => return STORAGE,
         "forbidden" => 403,
         "unauthorized" | "credential_expired" => 401,
         "request_cancelled" => 499,
         "message_not_available" => 404,
-        "reply_conflict" | "reconciliation_required" => 409,
-        "check_incomplete"
-        | "storage_unavailable"
-        | "storage_busy"
-        | "auth_unavailable"
-        | "mailbox_not_prepared" => 503,
+        "reply_conflict" | "reply_is_terminal" | "reconciliation_required" => 409,
+        "check_incomplete" | "storage_unavailable" | "auth_unavailable" => 503,
         _ => 400,
     };
-    (status, error.without_busy().reason)
+    (status, error.reason)
 }
 
 /// The number of answers whose original request has no ACK. [`commit_reply`] stores both in one

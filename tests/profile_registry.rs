@@ -723,16 +723,8 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
         rejected(tool(sender, "p-999k_send", missing), "invalid_fields");
         for (field, value, reason) in [
             ("idempotency_key", Value::Null, "invalid_fields"),
-            (
-                "idempotency_key",
-                json!(" \n\u{1c}"),
-                "invalid_idempotency_key",
-            ),
-            (
-                "idempotency_key",
-                json!("é".repeat(65)),
-                "invalid_idempotency_key",
-            ),
+            ("idempotency_key", json!(" \n\u{1c}"), "invalid_fields"),
+            ("idempotency_key", json!("é".repeat(65)), "invalid_fields"),
             ("in_reply_to", json!("unbound"), "invalid_fields"),
             ("body", json!("\t \u{1c}"), "invalid_body"),
             (
@@ -740,12 +732,8 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
                 json!("é".repeat(deferred / 2) + "x"),
                 "invalid_body",
             ),
-            ("correlation_id", json!("café"), "invalid_identifier"),
-            (
-                "correlation_id",
-                json!("x".repeat(129)),
-                "invalid_identifier",
-            ),
+            ("correlation_id", json!("café"), "invalid_fields"),
+            ("correlation_id", json!("x".repeat(129)), "invalid_fields"),
         ] {
             let mut invalid = valid.clone();
             invalid[field] = value;
@@ -778,7 +766,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
                 "recipient":dot.0.id,"body":" \u{1c}","idempotency_key":"test"
             }),
         ),
-        "invalid_fields",
+        "invalid_body",
     );
     let denied = tool(
         dot,
@@ -1747,7 +1735,7 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         for invalid in [
             json!(""),
             json!("a".repeat(129)),
-            json!("has space"),
+            json!("has\nline"),
             json!(5),
         ] {
             let (failed, reply) = call(

@@ -74,7 +74,7 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
         params![oversized, id],
     )
     .unwrap();
-    assert_eq!(read(&path, &id).unwrap_err(), "invalid_body");
+    assert_eq!(read(&path, &id).unwrap_err(), "message_not_available");
     db.execute("UPDATE messages SET body=? WHERE id=?", params![body, id])
         .unwrap();
     assert_eq!(reply(&path, &id, &oversized).unwrap_err(), "invalid_body");

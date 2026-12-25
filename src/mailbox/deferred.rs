@@ -2,7 +2,7 @@
 //! and the readers that show its state. `mailbox_engine` runs the tools on it.
 use crate::conversation::{self, Context};
 use crate::mailbox_engine::{Ack, ReplyCommit, ReplyTable, commit_reply, insert_message};
-use crate::open_mail::{self, Select, is_busy, is_row_fault, unused};
+use crate::open_mail::{self, Select, is_row_fault, unused};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
@@ -28,23 +28,9 @@ impl MailboxError {
         Self { reason }
     }
 }
-impl MailboxError {
-    /// The one name for each storage fault, for a client that does not know `storage_busy`.
-    pub(crate) fn without_busy(self) -> Self {
-        match self.reason {
-            "storage_busy" => Self::new("storage_unavailable"),
-            _ => self,
-        }
-    }
-}
 impl From<rusqlite::Error> for MailboxError {
-    fn from(error: rusqlite::Error) -> Self {
-        // Only Dot shows this name. See `without_busy`.
-        Self::new(if is_busy(&error) {
-            "storage_busy"
-        } else {
-            "storage_unavailable"
-        })
+    fn from(_: rusqlite::Error) -> Self {
+        Self::new("storage_unavailable")
     }
 }
 pub type Result<T> = std::result::Result<T, MailboxError>;
@@ -87,7 +73,7 @@ fn blank(s: &str) -> bool {
         .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 /// The names that Dot accepts. The other mailboxes use [`identifier`].
-fn text_name(s: &str, limit: usize) -> Result<()> {
+pub(crate) fn text_name(s: &str, limit: usize) -> Result<()> {
     if blank(s) || s.len() > limit || s.chars().any(|c| c < ' ') {
         return Err(MailboxError::new("invalid_string"));
     }
@@ -229,12 +215,14 @@ impl Mailbox {
     fn table(&self) -> &'static str {
         self.table.name()
     }
+    /// No stored message that `read` accepts has a different ID.
     fn message_id(&self, value: &str) -> Result<()> {
         if self.is_dot() {
             text_name(value, 128)
         } else {
             identifier(value)
         }
+        .map_err(|_| MailboxError::new("message_not_available"))
     }
     fn identifier(&self, value: &str) -> Result<()> {
         if self.is_dot() {
@@ -323,9 +311,6 @@ impl Mailbox {
     }
     /// Explicit table-only installation. Never creates a queue or migrates its schema.
     pub fn prepare(&self, p: impl AsRef<Path>) -> Result<()> {
-        self.create_table(p).map_err(MailboxError::without_busy)
-    }
-    fn create_table(&self, p: impl AsRef<Path>) -> Result<()> {
         let mut c = connect(p, false)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schema(&tx)?;
@@ -364,7 +349,8 @@ impl Mailbox {
             row => {
                 let row = row?;
                 let links = [&row.correlation, &row.parent];
-                self.validate(&row.id, &row.sender, links, &row.body)?;
+                self.validate(&row.id, &row.sender, links, &row.body)
+                    .map_err(|_| MailboxError::new("message_not_available"))?;
                 Ok(Some(row))
             }
         }
@@ -435,8 +421,9 @@ impl Mailbox {
         }
         if let Some(id) = &reply_id
             && !self.is_dot()
+            && identifier(id).is_err()
         {
-            identifier(id)?;
+            return Ok(None);
         }
         let state = if r.parent.is_some() {
             "reply_received"
@@ -551,12 +538,7 @@ impl Mailbox {
         };
         match read() {
             Err(MailboxError {
-                reason:
-                    "message_not_available"
-                    | "invalid_body"
-                    | "invalid_identifier"
-                    | "invalid_string"
-                    | "invalid_conversation_context",
+                reason: "message_not_available" | "invalid_conversation_context",
             }) => Ok(None),
             row => row,
         }
@@ -653,7 +635,8 @@ impl Mailbox {
             return Err(MailboxError::new("reconciliation_required"));
         }
         if let Some((reply_id, old_body, parent, correlation)) = old {
-            self.identifier(&reply_id)?;
+            self.identifier(&reply_id)
+                .map_err(|_| MailboxError::new("storage_unavailable"))?;
             if bound.as_deref() != Some(reply_id.as_str()) || r.acknowledged.is_none() {
                 return Err(MailboxError::new("reconciliation_required"));
             }

@@ -88,10 +88,10 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `406` on a Streamable HTTP endpoint | Send `Accept: application/json, text/event-stream`. |
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
-| `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
+| `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For `p-999k_send`, also check that the recipient is registered and active. |
 | `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
-| `wait_busy`, or `wait_already_active` for Dot | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
+| `wait_busy` | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
 | `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
 | `reconciliation_required` in `p-999k_reply` or `p-999k_confirm_terminal` | A worker holds the message, or a message from a different path already answers it. Nothing was stored. Do not send the reply again. Use `999k trace --id ID` on the hub to see its state. |
 | `conflict` in `p-999k_send` | The idempotency key already belongs to a different message. Use the original text, or a new key for a new message. |

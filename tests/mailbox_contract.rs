@@ -397,11 +397,7 @@ impl Failures {
         }
     }
     fn expect_busy(&mut self, cell: &str, profile: &HttpProfile, reply: &Reply) {
-        let name = if profile.adapter == Adapter::Dot {
-            "wait_already_active"
-        } else {
-            "wait_busy"
-        };
+        let name = "wait_busy";
         if !matches!(&reply.value, Err(error) if refuses(profile, error, name)) {
             let got = reply.outcome();
             self.0.push(format!("{cell}: wanted {name}, got {got}"));
@@ -976,7 +972,7 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
             "blank ID of the",
             "correlation_id",
             "correlation_id",
-            "empty",
+            "invalid_fields",
         ),
     ];
     // An ID is unique in the queue, so each route has its own number of spaces.
@@ -1024,6 +1020,7 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
                 let good = match wanted {
                     "answer" => found == id,
                     "storage" => found.contains("storage_unavailable"),
+                    "invalid_fields" => found.contains("invalid_fields"),
                     _ => found == "empty",
                 };
                 if !good {
@@ -1032,8 +1029,7 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
                         .push(format!("{cell}: wanted {wanted}, got {found}"));
                 }
             } else if wanted == "storage" && !found.contains("storage_unavailable")
-                // Muse, GrokBot and Dot refuse the blank argument itself.
-                || name.starts_with("blank ID") && !found.contains("-32602")
+                || wanted == "invalid_fields" && !found.contains(wanted)
             {
                 failures
                     .0
@@ -1689,10 +1685,13 @@ fn a_pending_request_can_have_a_reply_on_every_route() {
     failures.finish();
 }
 
-/// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form.
+/// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form, and
+/// each route does so for `invalid_fields`.
 fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
     error.contains(&if profile.adapter == Adapter::Dot {
         format!(r#""reason":"{name}""#)
+    } else if name == "invalid_fields" {
+        format!(r#""message":"{name}""#)
     } else {
         format!(r#"{{\"error\":\"{name}\"}}"#)
     })
@@ -1785,6 +1784,59 @@ fn every_route_gives_the_same_error_names() {
                     cases.push((tool, arguments, "message_not_available"));
                 }
             }
+        }
+        for timeout in [
+            json!(-1),
+            json!(10_001),
+            json!(1.5),
+            json!("5"),
+            Value::Null,
+        ] {
+            cases.push(("wait", json!({"timeout_ms":timeout}), "invalid_timeout"));
+        }
+        let send = |field: &str, value: Value| {
+            let mut arguments = json!({"recipient":"peer","body":"new","idempotency_key":"new"});
+            arguments[field] = value;
+            arguments
+        };
+        for id in [
+            json!(""),
+            json!(" \u{1c}"),
+            json!("a\nb"),
+            json!("x".repeat(129)),
+            json!(5),
+        ] {
+            cases.extend(
+                [
+                    ("read", json!({"message_id":id})),
+                    ("confirm_terminal", json!({"message_id":id})),
+                    ("reply", json!({"message_id":id,"body":"done"})),
+                    ("wait", json!({"timeout_ms":0,"in_reply_to":id})),
+                    ("send", send("idempotency_key", id.clone())),
+                    ("send", send("recipient", id.clone())),
+                    ("send", send("continue_from_message_id", id)),
+                ]
+                .map(|(tool, arguments)| (tool, arguments, "invalid_fields")),
+            );
+        }
+        for body in ["", " \u{1c}", &"x".repeat(16_385)] {
+            let answer = json!({"message_id":id("good"),"body":body});
+            cases.push(("reply", answer, "invalid_body"));
+            cases.push(("send", send("body", json!(body)), "invalid_body"));
+        }
+        for recipient in ["revoked", "stranger"] {
+            cases.push(("send", send("recipient", json!(recipient)), "forbidden"));
+        }
+        for tool in [
+            "wait",
+            "read",
+            "reply",
+            "send",
+            "confirm_terminal",
+            "recipients",
+        ] {
+            let unknown = json!({"timeout_ms":0,"message_id":id("good"),"other":1});
+            cases.push((tool, unknown, "invalid_fields"));
         }
         for (tool, arguments, name) in cases {
             let result = hub.call(profile, tool, &arguments).value;

@@ -1,7 +1,7 @@
 //! Shared MCP request context, faults, and strict JSON parsing.
 //! Source: PigeonMQ e399161, src/dot_mcp_host.rs (MIT).
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,23 +163,6 @@ pub fn accepted_cancellation(
     Ok(params.request_id)
 }
 
-fn registered_mailbox_fields<'a>(
-    value: &'a Value,
-    required: &[&str],
-    optional: &[&str],
-) -> std::result::Result<&'a Map<String, Value>, HttpFault> {
-    let object = value.as_object().ok_or((400, "invalid_fields"))?;
-    if required.iter().any(|key| !object.contains_key(*key))
-        || object
-            .keys()
-            .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
-        || object.get("_meta").is_some_and(|value| !value.is_object())
-    {
-        return Err((400, "invalid_fields"));
-    }
-    Ok(object)
-}
-
 /// The wait time of `p-999k_wait`, a whole number from 0 through 10000. In a JSON Schema
 /// integer, `1.0` is the same number as `1`.
 pub(crate) fn wait_milliseconds(value: &Value) -> Option<u64> {
@@ -187,67 +170,4 @@ pub(crate) fn wait_milliseconds(value: &Value) -> Option<u64> {
         .as_f64()
         .filter(|ms| ms.fract() == 0.0 && (0.0..=10000.0).contains(ms))
         .map(|ms| ms as u64)
-}
-
-/// Parse the wait contract shared by the registered Muse and Grok routes.
-pub(crate) fn registered_wait(
-    arguments: &Value,
-) -> std::result::Result<(u64, Option<&str>), HttpFault> {
-    let args = registered_mailbox_fields(arguments, &["timeout_ms"], &["in_reply_to"])?;
-    let timeout = wait_milliseconds(&args["timeout_ms"]).ok_or((400, "invalid_timeout"))?;
-    let original = args
-        .get("in_reply_to")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|id| crate::deferred_mailbox::identifier(id).is_ok())
-                .ok_or((400, "invalid_fields"))
-        })
-        .transpose()?;
-    Ok((timeout, original))
-}
-
-/// Parse the ordinary send contract shared by the registered Muse and Grok routes.
-pub(crate) fn registered_send<'a>(
-    sender: &str,
-    arguments: &'a Value,
-    write_limit: fn(&str) -> usize,
-) -> std::result::Result<(crate::Envelope, Option<&'a str>), HttpFault> {
-    let args = registered_mailbox_fields(
-        arguments,
-        &["recipient", "body", "idempotency_key"],
-        &["correlation_id", crate::mailbox_tools::CONTINUE_FROM],
-    )?;
-    let required = |name| args[name].as_str().ok_or((400, "invalid_fields"));
-    let optional = |name| {
-        args.get(name)
-            .map(|value| value.as_str().ok_or((400, "invalid_fields")))
-            .transpose()
-    };
-    let recipient = required("recipient")?;
-    let body = required("body")?;
-    let key = required("idempotency_key")?;
-    let correlation = optional("correlation_id")?;
-    let parent = optional(crate::mailbox_tools::CONTINUE_FROM)?;
-    crate::deferred_mailbox::body(body, write_limit(recipient)).map_err(|e| (400, e.reason))?;
-    if crate::py_strip_empty(key) || key.len() > 128 || key.bytes().any(|b| b < b' ') {
-        return Err((400, "invalid_idempotency_key"));
-    }
-    if correlation.is_some_and(|value| {
-        !crate::mailbox_tools::correlation_is_readable(sender, recipient, value)
-    }) {
-        return Err((400, "invalid_identifier"));
-    }
-    Ok((
-        crate::Envelope {
-            sender: sender.into(),
-            recipient: recipient.into(),
-            body: body.into(),
-            correlation_id: correlation.map(str::to_owned),
-            in_reply_to: None,
-            idempotency_key: Some(key.into()),
-        },
-        parent,
-    ))
 }

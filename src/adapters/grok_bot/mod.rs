@@ -125,7 +125,6 @@ impl engine::Adapter for GrokRoute<'_> {
             mailbox: "grok-bot".into(),
             read_peers: peers.clone(),
             send_peers: peers,
-            revoked_peers: Vec::new(),
         })
     }
     fn check_open(&self) -> Result<(), Fault> {

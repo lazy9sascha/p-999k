@@ -819,9 +819,8 @@ fn dot_native_post_queues_reads_and_completes_atomically() {
     assert!(ack.is_some());
     assert_eq!(replies, 0);
 }
-/// `inbox` and `wait` use the name of the other mailboxes, `storage_unavailable`.
 #[test]
-fn a_held_lock_is_storage_busy_for_the_other_dot_tools() {
+fn a_held_lock_is_a_storage_fault_for_the_other_dot_tools() {
     let (_temp, _queue, state) = fixture();
     let lock = rusqlite::Connection::open(&state.db).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -837,7 +836,7 @@ fn a_held_lock_is_storage_busy_for_the_other_dot_tools() {
             let state = &state;
             scope.spawn(move || {
                 let (status, response) = post(state, TOKEN, json!(name), name, arguments);
-                let data = json!({"reason":"storage_busy","retryable":true});
+                let data = json!({"reason":"storage_unavailable","retryable":true});
                 assert_eq!(status, 503, "{name} {response}");
                 assert_eq!(response["error"]["code"], -32603, "{name}");
                 assert_eq!(response["error"]["data"], data, "{name}");

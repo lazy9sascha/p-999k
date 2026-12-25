@@ -16,46 +16,46 @@ read {} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"inva
 read {"message_id":"unknown","x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read {"_meta":{},"message_id":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read {"message_id":"unknown"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+read {"message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read {"message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read {"message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read {"message_id":"bad id"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"<128 bytes>"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+read {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read {"message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read {"message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read_thread {} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read_thread {"conversation_id":"unknown"} -> ok {"messages":[],"next_cursor":null}
-read_thread {"conversation_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read_thread {"conversation_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read_thread {"conversation_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+read_thread {"conversation_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read_thread {"conversation_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read_thread {"conversation_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read_thread {"conversation_id":"bad id"} -> ok {"messages":[],"next_cursor":null}
 read_thread {"conversation_id":"<128 bytes>"} -> ok {"messages":[],"next_cursor":null}
-read_thread {"conversation_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read_thread {"conversation_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read_thread {"conversation_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+read_thread {"conversation_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read_thread {"conversation_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read_thread {"conversation_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 read_thread {"conversation_id":"unknown","cursor":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_thread_cursor"},"message":"invalid_thread_cursor"}
-read_thread {"conversation_id":"unknown","cursor":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+read_thread {"conversation_id":"unknown","cursor":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"timeout_ms":0.0} -> ok {"message":null,"state":"timeout"}
-wait {"timeout_ms":1.5} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
-wait {"timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
-wait {"timeout_ms":10001} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
-wait {"timeout_ms":"1"} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
-wait {"timeout_ms":null} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
+wait {"timeout_ms":1.5} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
+wait {"timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
+wait {"timeout_ms":10001} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
+wait {"timeout_ms":"1"} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
+wait {"timeout_ms":null} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
 wait {} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"in_reply_to":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"timeout_ms":0,"x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"in_reply_to":"","timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
+wait {"in_reply_to":"","timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
 wait {"in_reply_to":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"in_reply_to":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"in_reply_to":" ","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"in_reply_to":"\u001c","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+wait {"in_reply_to":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"in_reply_to":" ","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"in_reply_to":"\u001c","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"in_reply_to":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"<128 bytes>","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"in_reply_to":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"in_reply_to":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+wait {"in_reply_to":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"in_reply_to":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"in_reply_to":null,"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 confirm_terminal {} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 confirm_terminal {"message_id":"unknown","x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
@@ -64,22 +64,22 @@ reply {"body":"done"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"
 reply {"body":"done","message_id":"unknown","x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 confirm_terminal {"message_id":"unknown"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"unknown"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-confirm_terminal {"message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+confirm_terminal {"message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":""} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+confirm_terminal {"message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+confirm_terminal {"message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":"\u001c"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 confirm_terminal {"message_id":"bad id"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"bad id"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"<128 bytes>"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"<128 bytes>"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-confirm_terminal {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+confirm_terminal {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+confirm_terminal {"message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+confirm_terminal {"message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":null} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 reply {"body":"","message_id":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
 reply {"body":" ","message_id":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
 reply {"body":"\u001c","message_id":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
@@ -93,15 +93,15 @@ recipients {"x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"mes
 send {} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","idempotency_key":"key","recipient":"peer","x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
-send {"body":"hello","idempotency_key":"key","recipient":""} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"key","recipient":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","idempotency_key":"key","recipient":"revoked"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","idempotency_key":"key","recipient":"project-cli"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","idempotency_key":"key","recipient":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"key","recipient":"bad name"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","idempotency_key":"key","recipient":7} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"key","recipient":null} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+send {"body":"hello","idempotency_key":"key","recipient":""} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":" "} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"revoked"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"project-cli"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"<129 bytes>"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"bad name"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":7} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":null} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","idempotency_key":"key","recipient":"peer,stranger"} -> HTTP 400 {"error":{"code":"request_failed"}}
 send {"body":"hello","idempotency_key":"key","recipient":"peer,revoked"} -> HTTP 400 {"error":{"code":"request_failed"}}
 send {"body":"hello","idempotency_key":"key","recipient":"peer,project-cli"} -> HTTP 400 {"error":{"code":"request_failed"}}
@@ -114,14 +114,14 @@ send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {
 send {"body":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
 send {"body":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
 send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer,other"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-send {"body":"hello","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":" ","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"<129 bytes>","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":7,"recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":null,"recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer,other"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+send {"body":"hello","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":" ","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"<129 bytes>","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":7,"recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":null,"recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer,other"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
@@ -130,19 +130,19 @@ send {"body":"hello","correlation_id":"<129 bytes>","idempotency_key":"key","rec
 send {"body":"hello","correlation_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-send {"body":"hello","continue_from_message_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","continue_from_message_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","continue_from_message_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+send {"body":"hello","continue_from_message_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","continue_from_message_id":"bad id","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"hello","continue_from_message_id":"<128 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-send {"body":"hello","continue_from_message_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","continue_from_message_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-send {"body":"hello","continue_from_message_id":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+send {"body":"hello","continue_from_message_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer,other"} -> ok {"accepted":0,"recipients":[{"code":400,"error":"message_not_available","recipient":"peer","state":"uncertain"},{"code":400,"error":"message_not_available","recipient":"other","state":"uncertain"}],"state":"submission_results"}
-send {"body":"","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+send {"body":"","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":"bad id","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 send {"body":"hello","correlation_id":"bad id","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
-send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 == one open request
 recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
 inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
@@ -355,17 +355,17 @@ read {"message_id":"to-nothing"} -> rpc {"code":-32004,"data":{"reason":"message
 confirm_terminal {"message_id":"to-nothing"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"to-nothing"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"next","continue_from_message_id":"to-nothing","idempotency_key":"next to-nothing","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"too-large"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"too-large"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"too-large"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"too-large"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"too-large"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"too-large"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"next","continue_from_message_id":"too-large","idempotency_key":"next too-large","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"largest"} -> ok {"body":"<16384 bytes>","conversation_id":"largest","correlation_id":"largest","created_at_ms":1700000000000,"id":"largest","in_reply_to":null,"message_id":"largest","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"largest"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"largest"} -> ok {"duplicate":false,"reply_id":"<id 4>","state":"replied"}
 send {"body":"next","continue_from_message_id":"largest","idempotency_key":"next largest","recipient":"peer"} -> ok {"conversation_id":"largest","duplicate":false,"message":{"body":"next","conversation_id":"largest","correlation_id":null,"created_at_ms":"<now>","id":"<id 5>","in_reply_to":null,"message_id":"<id 5>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 5>","state":"queued"}
-read {"message_id":"blank"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"blank"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"blank"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"blank"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"blank"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"blank"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"next","continue_from_message_id":"blank","idempotency_key":"next blank","recipient":"peer"} -> ok {"conversation_id":"blank","duplicate":false,"message":{"body":"next","conversation_id":"blank","correlation_id":null,"created_at_ms":"<now>","id":"<id 6>","in_reply_to":null,"message_id":"<id 6>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 6>","state":"queued"}
 read {"message_id":"bad-correlation"} -> ok {"body":"synthetic","conversation_id":"bad-correlation","correlation_id":"bad id","created_at_ms":1700000000000,"id":"bad-correlation","in_reply_to":null,"message_id":"bad-correlation","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"bad-correlation"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
@@ -387,9 +387,9 @@ read {"message_id":"stranger-answer"} -> rpc {"code":-32004,"data":{"reason":"me
 confirm_terminal {"message_id":"stranger-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"stranger-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"next","continue_from_message_id":"stranger-answer","idempotency_key":"next stranger-answer","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-read {"message_id":"large-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"large-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"large-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"large-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"large-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"large-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"next","continue_from_message_id":"large-answer","idempotency_key":"next large-answer","recipient":"peer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"no-ack-answer"} -> ok {"body":"synthetic","conversation_id":"no-ack-question","correlation_id":"no-ack-question","created_at_ms":1700000000000,"id":"no-ack-answer","in_reply_to":"no-ack-question","message_id":"no-ack-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
 confirm_terminal {"message_id":"no-ack-answer"} -> ok {"duplicate":false,"message_id":"no-ack-answer","state":"acknowledged"}
@@ -491,18 +491,18 @@ inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"
 wait {"cursor":"one-answer","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 == a request with body=''
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-read {"message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with body=''
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-read {"message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
-wait {"cursor":"one-answer","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+wait {"cursor":"one-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 == one-question with body=''
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -513,18 +513,18 @@ inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"
 wait {"cursor":"one-answer","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 == a request with body=printf('%.*c',16385,'x')
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-read {"message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"request"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 inbox {} -> ok {"messages":[{"conversation_id":"good","correlation_id":"good","id":"good","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
 == one-answer with body=printf('%.*c',16385,'x')
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-read {"message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
-reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+read {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
-wait {"cursor":"one-answer","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_body"},"message":"invalid_body"}
+wait {"cursor":"one-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 == one-question with body=printf('%.*c',16385,'x')
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
@@ -1074,8 +1074,8 @@ read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":nul
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 400 {"error":{"code":"request_failed"}}
 confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
@@ -1086,8 +1086,8 @@ read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":nul
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"one-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 400 {"error":{"code":"request_failed"}}
 confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
@@ -1148,13 +1148,13 @@ confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"mailb
 reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
 == calls during a blocking wait
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"timeout_ms":1} -> rpc {"code":-32020,"data":{"reason":"wait_already_active"},"message":"wait_already_active"}
+wait {"timeout_ms":1} -> rpc {"code":-32020,"data":{"reason":"wait_busy"},"message":"wait_busy"}
 wait {"in_reply_to":"unknown","timeout_ms":1} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"bad id","timeout_ms":1} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
+wait {"timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_timeout"},"message":"invalid_timeout"}
 recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
 -- the ID of the wait again
-wait {"timeout_ms":10000} -> rpc {"code":-32020,"data":{"reason":"wait_already_active"},"message":"wait_already_active"}
+wait {"timeout_ms":10000} -> rpc {"code":-32020,"data":{"reason":"wait_busy"},"message":"wait_busy"}
 -- a cancellation
 -- different: HTTP 202 ""
 -- blocking: HTTP 202 ""
@@ -1175,9 +1175,9 @@ wait {"cursor":"revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"r
 wait {"cursor":"damaged-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"cursor":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"cursor":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"cursor":"one-answer","in_reply_to":"two-question","timeout_ms":1} -> ok {"message":{"body":"synthetic","conversation_id":"two-question","correlation_id":"two-question","created_at_ms":1700000000000,"id":"two-answer","in_reply_to":"two-question","message_id":"two-answer","recipient":"{me}","reply_id":null,"sender":"other","state":"reply_received"},"state":"message"}
 wait {"cursor":"two-answer","in_reply_to":"two-question","timeout_ms":1} -> ok {"message":null,"state":"timeout"}
 wait {"cursor":"two-answer","in_reply_to":"one-question","timeout_ms":1} -> ok {"message":null,"state":"timeout"}
@@ -1194,9 +1194,9 @@ wait {"cursor":"revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"r
 wait {"cursor":"damaged-answer","timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 wait {"cursor":"damaged-revoked-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"cursor":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
-wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"cursor":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+wait {"cursor":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"cursor":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+wait {"cursor":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
    row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
    row one-answer peer {me} one-question one-question 0 no receipt no lease open not bound
    row two-question {me} other NULL NULL 1 receipt no lease ack not bound
@@ -1231,12 +1231,12 @@ send {"body":"hello","conversation":{"conversation_id":"odd topic","participants
 send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"other","role":"to"}]},"idempotency_key":"absent","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
 send {"body":"hello","conversation":{"conversation_id":"topic","participants":[]},"idempotency_key":"none","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
 send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"peer","role":"to"}]},"idempotency_key":"repeated","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
-send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"stranger","role":"to"}]},"idempotency_key":"stranger","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"revoked","role":"to"}]},"idempotency_key":"revoked","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"project-cli","role":"to"}]},"idempotency_key":"private","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"stranger","role":"to"}]},"idempotency_key":"stranger","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"revoked","role":"to"}]},"idempotency_key":"revoked","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"project-cli","role":"to"}]},"idempotency_key":"private","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":" ","role":"to"}]},"idempotency_key":"blank","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
-send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"{me}","role":"to"}]},"idempotency_key":"me","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
-send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"stranger","role":"to"}]},"idempotency_key":"to-stranger","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"peer","role":"to"},{"mailbox":"{me}","role":"to"}]},"idempotency_key":"me","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
+send {"body":"hello","conversation":{"conversation_id":"topic","participants":[{"mailbox":"stranger","role":"to"}]},"idempotency_key":"to-stranger","recipient":"stranger"} -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 send {"body":"hello","conversation":{"conversation_id":" ","participants":[{"mailbox":"peer","role":"to"}]},"idempotency_key":"blank-id","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
 send {"body":"hello","conversation":{"conversation_id":"<129 bytes>","participants":[{"mailbox":"peer","role":"to"}]},"idempotency_key":"long-id","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
 send {"body":"hello","conversation":null,"idempotency_key":"null","recipient":"peer"} -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_context"},"message":"invalid_conversation_context"}
@@ -1343,14 +1343,14 @@ reply {"body":"changed","message_id":"wide-correlation"} -> ok {"duplicate":fals
 read {"message_id":"wide-correlation"} -> ok {"body":"synthetic","conversation_id":"wide-correlation","correlation_id":"<1024 bytes>","created_at_ms":1700000000000,"id":"wide-correlation","in_reply_to":null,"message_id":"wide-correlation","recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}
 confirm_terminal {"message_id":"wide-correlation"} -> rpc {"code":-32009,"data":{"reason":"terminal_answer_required"},"message":"terminal_answer_required"}
 reply {"body":"done","message_id":"wide-correlation"} -> rpc {"code":-32009,"data":{"reason":"reply_conflict"},"message":"reply_conflict"}
-reply {"body":"changed","message_id":"wider-correlation"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":"wider-correlation"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":"wider-correlation"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":"wider-correlation"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"changed","message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-read {"message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-confirm_terminal {"message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-reply {"body":"done","message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
+reply {"body":"changed","message_id":"wider-correlation"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+read {"message_id":"wider-correlation"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+confirm_terminal {"message_id":"wider-correlation"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"done","message_id":"wider-correlation"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+reply {"body":"changed","message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+read {"message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+confirm_terminal {"message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+reply {"body":"done","message_id":"control\u0001"} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 reply {"body":"changed","message_id":"binary-large"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 read {"message_id":"binary-large"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
 confirm_terminal {"message_id":"binary-large"} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}
@@ -1403,8 +1403,8 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 inbox {"order":"oldest","scope":"all"} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 == a control character after the first 32
--- send with U+007F in continue_from_message_id -> rpc {"code":-32602,"data":{"reason":"invalid_conversation_identifier"},"message":"invalid_conversation_identifier"}
--- send with U+007F in recipient -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
+-- send with U+007F in continue_from_message_id -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
+-- send with U+007F in recipient -> rpc {"code":-32003,"data":{"reason":"forbidden"},"message":"forbidden"}
 -- send with U+007F in idempotency_key -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
 == an empty queue without a reply table
 wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":-32603,"data":{"reason":"storage_unavailable","retryable":true},"message":"storage_unavailable"},"id":"recorded","jsonrpc":"2.0"}

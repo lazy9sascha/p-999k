@@ -124,7 +124,7 @@ impl Profile {
         auth::require_private_file(&self.db)?;
         auth::validate_private(&self.policy)?;
         registration::validate_registration(&self.registration, self.mailbox(), self.mailbox())?;
-        Queue::open_existing(&self.db).map_err(engine::mapped)?;
+        Queue::open_existing(&self.db).map_err(|_| (503, "storage_unavailable"))?;
         Ok(())
     }
     /// The peers of this mailbox, from the current registration.
@@ -136,11 +136,9 @@ impl Profile {
             mailbox: self.mailbox().into(),
             read_peers: Vec::new(),
             send_peers: Vec::new(),
-            revoked_peers: Vec::new(),
         };
         for (id, entry) in registration::load_registrations(&self.registration)?.0 {
             if entry.revoked || entry.mailbox != id {
-                authority.revoked_peers.push(id);
                 continue;
             }
             // A named local mailbox reads only its own mail.
@@ -368,7 +366,16 @@ impl<F: Fn() -> Result<(), Fault>> engine::Adapter for Route<'_, F> {
         } else {
             Instant::now() + LOCK_LIMIT
         };
-        let principal = self.profile.owner_until(self.headers, deadline)?;
+        let principal = self
+            .profile
+            .owner_until(self.headers, deadline)
+            .map_err(|fault| match fault {
+                // The registration of this mailbox changed during the call.
+                (403, "sender_not_registered" | "sender_revoked_or_mailbox_mismatch") => {
+                    (403, "forbidden")
+                }
+                fault => fault,
+            })?;
         for operation in operations {
             principal.operation(match operation {
                 Operation::Read => auth::Operation::Read,
@@ -1254,7 +1261,7 @@ mod tests {
         ] {
             assert_eq!(
                 p.call(&headers(), "p-999k_wait", json!({"timeout_ms":timeout})),
-                Err((400, "invalid_fields")),
+                Err((400, "invalid_timeout")),
                 "{timeout}"
             );
         }

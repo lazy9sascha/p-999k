@@ -64,17 +64,13 @@ impl Adapter for Fake {
         if self.me == ME {
             active.push(ME.into());
         }
-        let mut revoked = Vec::new();
-        if self.revoked {
-            revoked.push(PEER.into());
-        } else {
+        if !self.revoked {
             active.push(PEER.into());
         }
         Ok(Authority {
             mailbox: self.me.into(),
             read_peers: active.clone(),
             send_peers: active,
-            revoked_peers: revoked,
         })
     }
     fn check_open(&self) -> Result<(), Fault> {
@@ -314,7 +310,7 @@ fn stops_at_each_refused_check(me: &'static str, profile: Profile) {
 }
 
 #[test]
-fn a_revoked_peer_keeps_the_error_names() {
+fn a_revoked_peer_gives_the_names_of_an_unknown_one() {
     let (_directory, db) = queue();
     let request = store(&db, envelope(PEER, ME));
     let mine = store(&db, envelope(ME, PEER));
@@ -329,16 +325,8 @@ fn a_revoked_peer_keeps_the_error_names() {
             json!({"message_id":request,"body":"x"}),
             (404, "message_not_available"),
         ),
-        (
-            "p-999k_send",
-            send(PEER),
-            (403, "recipient_revoked_or_mailbox_mismatch"),
-        ),
-        (
-            "p-999k_send",
-            send("stranger"),
-            (403, "recipient_not_registered"),
-        ),
+        ("p-999k_send", send(PEER), (403, "forbidden")),
+        ("p-999k_send", send("stranger"), (403, "forbidden")),
         (
             "p-999k_read",
             json!({"message_id":request}),
@@ -366,7 +354,7 @@ fn the_request_limit_of_the_profile_applies_to_a_send() {
     let send =
         |bytes: usize| json!({"recipient":PEER,"body":"x".repeat(bytes),"idempotency_key":"k"});
     let result = run(&Fake::new(), &small, &db, "p-999k_send", send(17));
-    assert_eq!(result, Err((400, "invalid_fields")));
+    assert_eq!(result, Err((400, "invalid_body")));
     assert_eq!(rows(&db), 0);
     run(&Fake::new(), &small, &db, "p-999k_send", send(16)).unwrap();
     assert_eq!(rows(&db), 1);
@@ -383,12 +371,7 @@ fn the_reply_limit_of_the_profile_applies_to_a_reply() {
             let arguments = json!({"message_id":request,"body":"x".repeat(bytes)});
             name(run(&Fake::of(me), &profile, &db, "p-999k_reply", arguments))
         };
-        let refused = if me == ME {
-            "invalid_fields"
-        } else {
-            "invalid_body"
-        };
-        assert_eq!(reply(limit + 1), Err(refused), "{me}");
+        assert_eq!(reply(limit + 1), Err("invalid_body"), "{me}");
         assert_eq!(rows(&db), 1, "{me}");
         assert_eq!(reply(limit).unwrap()["state"], "replied", "{me}");
     }
@@ -444,7 +427,7 @@ fn only_a_profile_that_permits_them_has_a_cursor_and_a_conversation() {
             "conversation":context});
         run(&Fake::of(me), &profile, &db, "p-999k_send", arguments)
     };
-    let refused = Err((403, "recipient_not_registered"));
+    let refused = Err((403, "forbidden"));
     assert_eq!(send("stranger"), refused);
     assert_eq!(rows(&db), 2);
     let mut context = context.clone();
@@ -479,7 +462,7 @@ fn a_profile_whose_reply_table_is_absent_changes_nothing() {
         ] {
             assert_eq!(
                 run(&Fake::of(me), &profile, &db, tool, arguments),
-                Err((503, "mailbox_not_prepared")),
+                Err((503, "storage_unavailable")),
                 "{me} {tool}"
             );
         }
@@ -493,6 +476,35 @@ fn a_profile_whose_reply_table_is_absent_changes_nothing() {
             .unwrap();
         assert_eq!((rows(&db), changed), (3, 0), "{me}");
     }
+}
+
+/// A different process holds the queue for longer than the call waits.
+#[test]
+fn a_locked_queue_is_a_storage_fault_on_every_route() {
+    let routes = routes();
+    std::thread::scope(|scope| {
+        for (me, profile) in &routes {
+            scope.spawn(move || {
+                let (_directory, db) = queue();
+                let id = store(&db, envelope(PEER, me));
+                let lock = Connection::open(&db).unwrap();
+                lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                for (tool, arguments) in [
+                    ("p-999k_read", json!({"message_id":id})),
+                    ("p-999k_reply", json!({"message_id":id,"body":"done"})),
+                    ("p-999k_confirm_terminal", json!({"message_id":id})),
+                    (
+                        "p-999k_send",
+                        json!({"recipient":PEER,"body":"new","idempotency_key":"new"}),
+                    ),
+                    ("p-999k_read_thread", json!({"conversation_id":id})),
+                ] {
+                    let result = run(&Fake::of(me), profile, &db, tool, arguments);
+                    assert_eq!(result, Err(STORAGE), "{me} {tool}");
+                }
+            });
+        }
+    });
 }
 
 #[test]

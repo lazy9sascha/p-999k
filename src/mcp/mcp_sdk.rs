@@ -226,8 +226,6 @@ pub(crate) fn execute_tool(
                             "conflict"
                             | "invalid_fields"
                             | "invalid_body"
-                            | "invalid_identifier"
-                            | "invalid_idempotency_key"
                             | "invalid_conversation_identifier",
                         ) => "rejected",
                         _ => "uncertain",

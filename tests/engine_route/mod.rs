@@ -33,7 +33,6 @@ impl<F: FnMut() -> Result<Vec<String>>> Adapter for Route<'_, F> {
             mailbox: self.mailbox.into(),
             read_peers: peers.clone(),
             send_peers: peers,
-            revoked_peers: Vec::new(),
         })
     }
     fn check_open(&self) -> std::result::Result<(), Fault> {

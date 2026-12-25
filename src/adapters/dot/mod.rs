@@ -115,12 +115,7 @@ impl DotRoute<'_> {
         }
         let (code, reason) = match (status, reason) {
             (499, _) => (-32021, "wait_cancelled"),
-            (
-                _,
-                "forbidden" | "recipient_not_registered" | "recipient_revoked_or_mailbox_mismatch",
-            ) => (-32003, "recipient_not_authorized"),
-            (_, "mailbox_not_prepared") => (-32603, "storage_unavailable"),
-            (_, "wait_busy") => (-32020, "wait_already_active"),
+            (_, "wait_busy") => (-32020, reason),
             (409, _) | (_, "terminal_answer_required" | "reply_is_terminal") => (-32009, reason),
             (404, _) => (-32004, reason),
             (403, _) => (-32003, reason),
@@ -144,7 +139,6 @@ impl engine::Adapter for DotRoute<'_> {
             mailbox: "dot".into(),
             read_peers: peers.clone(),
             send_peers: peers,
-            revoked_peers: Vec::new(),
         })
     }
     /// The failure count of the hub leaves out the code of this error.
