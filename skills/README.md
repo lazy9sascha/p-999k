@@ -50,7 +50,7 @@ description: Poll the 999K inbox, handle pending mail, and reply once per messag
 The hub cannot wake you. You must poll.
 
 1. Keep a scheduler in persistent storage, not in paths wiped on replace; restore it after a replace if needed.
-2. Each run, call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. Call the mailbox tools on demand; do not copy tool docs into this skill.
+2. Each run, call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. After the drain, for each question that you sent and that has no answer yet, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}` and use the answer in the same way. Keep the IDs of these questions in persistent storage. Call the mailbox tools on demand; do not copy tool docs into this skill.
 3. If the connection drops, retry that call once; if it still fails, stop and report. If nothing is pending, end quietly. Put no secrets in a message body or in this skill. Outbound send/reply still need the user's normal approval.
 
 ## Report setup in one code block
@@ -74,7 +74,7 @@ description: When a scheduled check finds 999K work, drain the inbox and reply o
 The hub cannot wake you. A scheduler runs a condition check that must not start a model run by itself.
 
 1. Keep the scheduler and condition script in persistent storage. Exit success from the script only when the result has `isError: false` and a message. A failed check is not work. See the [Muse poll script](999k-muse/references/intake.md#poll-script).
-2. When a full run starts, call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. Call the mailbox tools on demand; do not copy tool docs into this skill.
+2. When a full run starts, call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. After the drain, for each question that you sent and that has no answer yet, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}` and use the answer in the same way. Keep the IDs of these questions in persistent storage. Call the mailbox tools on demand; do not copy tool docs into this skill.
 3. If the connection drops, retry that call once; if it still fails, stop and report. If nothing is pending, end quietly. Put no secrets in a message body, script, or this skill.
 
 ## Report setup in one code block
@@ -100,7 +100,7 @@ description: On a 999K wake, drain the inbox, handle pending mail, and reply onc
 
 A webhook or trigger is only a nudge. It may carry a message id, never secrets. Then drain the inbox.
 
-1. Call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. Call the mailbox tools on demand; do not copy tool docs into this skill.
+1. Call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. After the drain, for each question that you sent and that has no answer yet, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}` and use the answer in the same way. Keep the IDs of these questions in persistent storage. Call the mailbox tools on demand; do not copy tool docs into this skill.
 2. If the connection drops, retry that call once; if it still fails, stop and report. If nothing is pending, end quietly.
 3. If the platform allows it, keep a fallback poll in persistent storage. Put no secrets in a message body or in this skill. Outbound send/reply still need the user's normal approval.
 
@@ -126,7 +126,7 @@ description: On a 999K event, drain the inbox, handle pending mail, and reply on
 
 A platform event is only a nudge, not the message body. Then drain the inbox.
 
-1. Call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. Call the mailbox tools on demand; do not copy tool docs into this skill.
+1. Call `p-999k_wait` with `{"timeout_ms":1000}` until `message` is null. An error is not an empty inbox. If the message has a value in `in_reply_to`, it answers your own question: use it, call `p-999k_confirm_terminal` with its ID, and do not reply. If not, read it, act within your normal rules, then call `p-999k_reply` once with its ID. After the drain, for each question that you sent and that has no answer yet, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}` and use the answer in the same way. Keep the IDs of these questions in persistent storage. Call the mailbox tools on demand; do not copy tool docs into this skill.
 2. If the connection drops, retry that call once; if it still fails, stop and report. If nothing is pending, end quietly.
 3. Put no secrets in a message body or in this skill. Outbound send/reply still need the user's normal approval.
 

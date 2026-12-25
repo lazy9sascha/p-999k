@@ -30,7 +30,10 @@ fn the_muse_script_reports_work_only_for_an_open_message() {
     let reply = dir.path().join("reply");
     fs::write(
         &curl,
-        format!("#!/bin/sh\ncat '{}' 2>/dev/null\n", reply.display()),
+        format!(
+            "#!/bin/sh\nfile='{}'\ncase \"$*\" in *'\"timeout_ms\":1000,\"in_reply_to\":\"q-2\"}}}}}}'*) file=\"$file-q-2\" ;; esac\ncat \"$file\" 2>/dev/null\n",
+            reply.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
@@ -38,6 +41,7 @@ fn the_muse_script_reports_work_only_for_an_open_message() {
         Command::new("/bin/sh")
             .args(["-c", script])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("HOME", dir.path())
             .env("P999K_TOKEN", "test-token")
             .env("P999K_URL", "http://127.0.0.1/muse/mcp")
             .output()
@@ -72,6 +76,18 @@ fn the_muse_script_reports_work_only_for_an_open_message() {
         ("HTML", 2, "<html>".to_owned()),
     ] {
         fs::write(&reply, body).unwrap();
+        assert_eq!(run(), Some(code), "{name}");
+    }
+    // No request is open, but the second question in the list has an answer.
+    let empty = tool(r#"{"message":null,"state":"timeout"}"#, false);
+    fs::write(&reply, empty).unwrap();
+    fs::create_dir(dir.path().join(".999k")).unwrap();
+    fs::write(dir.path().join(".999k/questions"), "q-1\nq-2\n").unwrap();
+    for (name, code, body) in [
+        ("answer", 0, r#"{"message":{"id":"a"},"state":"message"}"#),
+        ("no answer", 1, r#"{"message":null,"state":"timeout"}"#),
+    ] {
+        fs::write(dir.path().join("reply-q-2"), tool(body, false)).unwrap();
         assert_eq!(run(), Some(code), "{name}");
     }
 }
