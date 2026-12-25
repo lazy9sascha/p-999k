@@ -86,7 +86,6 @@ fn profile() -> Profile {
         reply_table: None,
         request_write_limit: |_| 8192,
         reply_limit: MAX_REPLY_BYTES,
-        plain_wait_returns_answers: false,
         wait_cursor: false,
         conversation: false,
         compatibility: Compatibility {

@@ -33,8 +33,8 @@ fn routes() -> impl Iterator<Item = &'static HttpProfile> {
         .filter(|profile| profile.adapter != Adapter::Receiver)
 }
 
-/// Phase 1 keeps this difference. On the other routes a plain wait returns requests only.
-fn plain_wait_returns_answers(profile: &HttpProfile) -> bool {
+/// These routes do not use the creation time or the key of a stored row.
+fn has_reply_table(profile: &HttpProfile) -> bool {
     matches!(
         profile.adapter,
         Adapter::Muse | Adapter::Dot | Adapter::Grok
@@ -575,8 +575,10 @@ fn a_filtered_wait_finds_only_its_answer_on_every_route() {
     failures.finish();
 }
 
+/// A drain loop cannot reply to an answer, so a plain wait never gives one. The answer stays
+/// there for a wait that names its question.
 #[test]
-fn requests_come_before_unconfirmed_answers_on_every_route() {
+fn a_plain_wait_gives_no_answer_on_every_route() {
     let hub = Hub::start();
     hub.insert(
         routes()
@@ -590,33 +592,32 @@ fn requests_come_before_unconfirmed_answers_on_every_route() {
     );
     on_every_route(|profile, failures| {
         let cell = |step: &str| format!("{} / {step}", profile.id);
+        let id = |name: &str| format!("{name}-{}", profile.id);
         let wait = || hub.call(profile, "wait", &json!({"timeout_ms":0}));
-        failures.expect(&cell("request"), &format!("good-{}", profile.id), &wait());
+        failures.expect(&cell("request"), &id("good"), &wait());
         let replied = hub.call(
             profile,
             "reply",
-            &json!({"message_id":format!("good-{}", profile.id),"body":"done"}),
+            &json!({"message_id":id("good"),"body":"done"}),
         );
         if let Err(error) = replied.value {
             failures.0.push(format!("{}: {error}", cell("reply")));
         }
         for name in ["first", "second"] {
-            let answer = format!("{name}-answer-{}", profile.id);
-            let wanted = if plain_wait_returns_answers(profile) {
-                &answer
-            } else {
-                "empty"
-            };
-            failures.expect(&cell(name), wanted, &wait());
-            failures.expect(&cell(&format!("{name}, again")), wanted, &wait());
-            let confirmed = hub.call(
-                profile,
-                "confirm_terminal",
-                &json!({"message_id":answer.as_str()}),
-            );
+            let answer = id(&format!("{name}-answer"));
+            let question = id(&format!("{name}-question"));
+            let filtered = json!({"timeout_ms":0,"in_reply_to":question});
+            failures.expect(&cell(name), "empty", &wait());
+            for step in ["by its question", "by its question, again"] {
+                let found = hub.call(profile, "wait", &filtered);
+                failures.expect(&cell(&format!("{name} {step}")), &answer, &found);
+            }
+            let confirmed = hub.call(profile, "confirm_terminal", &json!({"message_id":answer}));
             if let Err(error) = confirmed.value {
                 failures.0.push(format!("{}: {error}", cell("confirm")));
             }
+            let found = hub.call(profile, "wait", &filtered);
+            failures.expect(&cell(&format!("{name} confirmed")), "empty", &found);
         }
         failures.expect(&cell("drained"), "empty", &wait());
     })
@@ -817,37 +818,33 @@ fn wait_and_read_agree_on_each_damaged_answer() {
             let cell = format!("{} / answer {column}={value}", profile.id);
             let filtered =
                 json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
-            let mut waits = vec![("filtered", filtered)];
-            if plain_wait_returns_answers(profile) {
-                waits.push(("plain", json!({"timeout_ms":0})));
-            }
-            // Each wait has its own result. One good wait does not excuse the other.
-            let found: Vec<_> = waits
-                .into_iter()
-                .map(|(name, arguments)| (name, hub.call(profile, "wait", &arguments).outcome()))
-                .collect();
+            let found = hub.call(profile, "wait", &filtered).outcome();
+            // Only the wait for this one answer reports its damaged value. A damaged link makes
+            // the row a request without a readable link, and no wait gives that.
+            failures.expect(
+                &format!("{cell} / plain wait"),
+                "empty",
+                &hub.call(profile, "wait", &json!({"timeout_ms":0})),
+            );
             let read = hub.call(profile, "read", &json!({"message_id":id}));
-            for (name, found) in &found {
-                let cell = format!("{cell} / {name} wait");
-                if *found == id {
-                    if let Err(error) = &read.value {
-                        failures.0.push(format!("{cell} gives it, read {error}"));
-                    }
-                    let confirmed =
-                        hub.call(profile, "confirm_terminal", &json!({"message_id":id}));
-                    if let Err(error) = confirmed.value {
-                        failures.0.push(format!("{cell} gives it, confirm {error}"));
-                    }
-                } else if *open && read_as_open(&read) {
+            if found == id {
+                if let Err(error) = &read.value {
                     failures
                         .0
-                        .push(format!("{cell}: read accepts it, wait {found}"));
-                } else if found != "empty"
-                    && !(*name == "filtered" && found.contains("storage_unavailable"))
-                {
-                    // Only a wait for this one answer reports its damaged value.
-                    failures.0.push(format!("{cell}: {found}"));
+                        .push(format!("{cell}: wait gives it, read {error}"));
                 }
+                let confirmed = hub.call(profile, "confirm_terminal", &json!({"message_id":id}));
+                if let Err(error) = confirmed.value {
+                    failures
+                        .0
+                        .push(format!("{cell}: wait gives it, confirm {error}"));
+                }
+            } else if *open && read_as_open(&read) {
+                failures
+                    .0
+                    .push(format!("{cell}: read accepts it, wait {found}"));
+            } else if found != "empty" && !found.contains("storage_unavailable") {
+                failures.0.push(format!("{cell}: {found}"));
             }
         });
         failures.0.extend(broken.0);
@@ -895,7 +892,7 @@ fn an_unused_field_does_not_hide_a_row() {
         }
         let broken = on_every_route(|profile, failures| {
             // A shared route returns the whole message, so its `read` uses both fields.
-            if !plain_wait_returns_answers(profile) {
+            if !has_reply_table(profile) {
                 failures.expect(
                     &format!("{} / {column}={value}", profile.id),
                     "empty",
@@ -1068,8 +1065,9 @@ fn a_private_route_gives_no_answer_without_an_ack() {
     .finish();
 }
 
+/// A plain wait has no answer to skip, but it still checks the cursor.
 #[test]
-fn the_dot_cursor_skips_the_answers_up_to_it() {
+fn the_dot_cursor_has_an_effect_only_for_one_question() {
     let hub = Hub::start();
     let dot = routes().find(|p| p.adapter == Adapter::Dot).unwrap();
     hub.insert(
@@ -1079,22 +1077,38 @@ fn the_dot_cursor_skips_the_answers_up_to_it() {
             .collect(),
     );
     let mut failures = Failures::default();
-    for (cursor, wanted) in [
-        (None, "first-answer-dot"),
-        (Some("first-answer-dot"), "second-answer-dot"),
-        (Some("second-answer-dot"), "empty"),
-        (None, "first-answer-dot"),
-    ] {
-        let mut arguments = json!({"timeout_ms":0});
-        if let Some(cursor) = cursor {
-            arguments["cursor"] = json!(cursor);
+    let mut expect = |arguments: Value, wanted: &str| {
+        let reply = hub.call(dot, "wait", &arguments);
+        let good = match &reply.value {
+            Err(error) => refuses(dot, error, wanted),
+            Ok(_) => reply.outcome() == wanted,
+        };
+        if !good {
+            let got = reply.outcome();
+            failures
+                .0
+                .push(format!("dot / {arguments}: wanted {wanted}, got {got}"));
         }
-        failures.expect(
-            &format!("dot / cursor {cursor:?}"),
-            wanted,
-            &hub.call(dot, "wait", &arguments),
-        );
+    };
+    let (first, second) = ("first-answer-dot", "second-answer-dot");
+    for (question, cursor, wanted) in [
+        ("first-question-dot", None, first),
+        ("first-question-dot", Some(first), "empty"),
+        ("second-question-dot", Some(first), second),
+        ("first-question-dot", Some(second), "empty"),
+        ("first-question-dot", None, first),
+    ] {
+        let arguments = json!({"timeout_ms":0,"in_reply_to":question,"cursor":cursor});
+        expect(arguments, wanted);
     }
+    let plain = |cursor: &str| json!({"timeout_ms":0,"cursor":cursor});
+    expect(plain(first), "empty");
+    hub.insert(vec![good(dot)]);
+    for cursor in [first, second] {
+        expect(plain(cursor), "good-dot");
+    }
+    expect(plain("unknown"), "message_not_available");
+    expect(plain("good-dot"), "cursor_requires_terminal_answer");
     failures.finish();
 }
 
@@ -1130,7 +1144,7 @@ fn every_route_accepts_a_whole_number_of_milliseconds() {
 fn a_zero_check_works_during_a_blocking_wait() {
     let hub = Hub::start();
     on_every_route(|profile, failures| {
-        if !plain_wait_returns_answers(profile) {
+        if !has_reply_table(profile) {
             return;
         }
         thread::scope(|scope| {

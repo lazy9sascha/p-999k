@@ -21,29 +21,20 @@ use std::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Which open mail a caller wants. Requests always come before answers.
+/// Which open mail a caller wants.
 #[derive(Clone, Copy)]
 pub enum Select<'a> {
+    /// The oldest request. An answer is never here, because its reader cannot reply to it.
     Requests,
-    /// The oldest request. Without one, the oldest answer after this queue position.
-    RequestsThenAnswers {
-        after: i64,
-    },
     /// Only an answer to this original, which this mailbox sent.
-    AnswerTo {
-        original: &'a str,
-        after: i64,
-    },
+    AnswerTo { original: &'a str, after: i64 },
 }
 
 impl Select<'_> {
     /// Without the answers up to the queue position `after`.
     pub(crate) fn after(mut self, position: i64) -> Self {
-        match &mut self {
-            Self::Requests => {}
-            Self::RequestsThenAnswers { after } | Self::AnswerTo { after, .. } => {
-                *after = position;
-            }
+        if let Self::AnswerTo { after, .. } = &mut self {
+            *after = position;
         }
         self
     }
@@ -206,10 +197,6 @@ pub(crate) fn first(
     };
     within(connection, deadline, |c| match select {
         Select::Requests => Ok(oldest(c, Kind::Request)?.0),
-        Select::RequestsThenAnswers { after } => match oldest(c, Kind::Request)?.0 {
-            Some(request) => Ok(Some(request)),
-            None => Ok(oldest(c, Kind::Answer { to: None, after })?.0),
-        },
         Select::AnswerTo { original, after } => {
             // Do not report "no answer yet" when a damaged value hides the result.
             let adapter = adapter_of(mailbox);

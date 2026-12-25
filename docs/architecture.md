@@ -285,7 +285,7 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 | Part | Content |
 | --- | --- |
 | Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `start_wait()` can refuse a second blocking wait. |
-| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether a wait without `in_reply_to` also returns answers, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse and Grok Bot. The `dot` flag keeps those of Dot. |
+| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse and Grok Bot. The `dot` flag keeps those of Dot. |
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 
@@ -319,7 +319,8 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
   has the same limits as for `p-999k_read`.
 - On the shared mailbox routes, the error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse, Grok Bot and Dot, the wait for such a question ends with a timeout. For Muse and Grok Bot, `p-999k_confirm_terminal` calls the error `not_found`.
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
-- Without it, it returns the oldest open request. For Muse, Grok Bot and Dot, it returns the oldest unconfirmed answer when no request is open.
+- Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
+- Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.
 - For Muse and Grok Bot, an answer must come after its question in the queue.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
 - A check with `timeout_ms: 0` does not wait for a blocking wait of the same mailbox.

@@ -13,7 +13,6 @@ pub fn profile() -> Profile {
         reply_table: Some(ReplyTable::Dot),
         request_write_limit: |_| MAX_REQUEST_WRITE_BYTES,
         reply_limit: MAX_REPLY_BYTES,
-        plain_wait_returns_answers: true,
         wait_cursor: true,
         conversation: true,
         compatibility: Compatibility {

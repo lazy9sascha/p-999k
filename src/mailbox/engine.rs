@@ -95,11 +95,9 @@ pub struct Profile {
     pub request_write_limit: fn(&str) -> usize,
     /// The largest answer that this mailbox stores, in UTF-8 bytes.
     pub reply_limit: usize,
-    /// A wait without `in_reply_to` also gives the oldest unconfirmed answer, after all
-    /// requests. Without this flag it gives only requests.
-    pub plain_wait_returns_answers: bool,
-    /// `wait` accepts `cursor`, the ID of an answer. It then skips the answers up to that one.
-    /// This needs a [`Self::reply_table`].
+    /// `wait` accepts `cursor`, the ID of an answer. With `in_reply_to`, it then skips the
+    /// answers up to that one. Without it, there is no answer to skip. This needs a
+    /// [`Self::reply_table`].
     pub wait_cursor: bool,
     /// `send` accepts `conversation`, and `read` and `wait` show it.
     pub conversation: bool,
@@ -385,9 +383,6 @@ impl<A: Adapter> Call<'_, A> {
         }
         let select = match original {
             Some(original) => Select::AnswerTo { original, after: 0 },
-            None if self.profile.plain_wait_returns_answers => {
-                Select::RequestsThenAnswers { after: 0 }
-            }
             None => Select::Requests,
         };
         if wait.timeout_ms > 0 {

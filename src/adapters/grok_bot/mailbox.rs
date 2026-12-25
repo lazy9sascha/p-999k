@@ -24,7 +24,6 @@ pub fn profile() -> Profile {
         reply_table: Some(ReplyTable::Grok),
         request_write_limit,
         reply_limit: MAX_REPLY_BYTES,
-        plain_wait_returns_answers: true,
         wait_cursor: false,
         conversation: false,
         compatibility: Compatibility {

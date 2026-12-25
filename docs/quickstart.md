@@ -84,12 +84,15 @@ The installer backs up each binary it replaces and restores the backups if the u
 
 Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
 
+- For Muse, Grok Bot and Dot, `p-999k_wait` without `in_reply_to` gives only
+  open requests. Before, it also gave answers. A saved task that waits for
+  answers must pass the message ID of its question as `in_reply_to`. Update
+  the peer skill and each saved task, or they do not see their answers.
+- To find an answer without the ID of its question, use `p-999k_inbox`. Read
+  the answer and call `p-999k_confirm_terminal` for it.
 - Dot `p-999k_wait` keeps no read position. It gives the same unconfirmed
-  answer on each call. Call `p-999k_confirm_terminal` for each answer, or pass
-  `cursor` to skip it. Before, a saved task could call `p-999k_wait` again to
-  get the next answer. Update that task, or it repeats one answer.
-- Dot `p-999k_wait` gives an open request before an older unconfirmed answer.
-  Before, the answer hid the request.
+  answer on each call with `in_reply_to`. `cursor` has no effect without
+  `in_reply_to`.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).

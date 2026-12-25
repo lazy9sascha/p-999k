@@ -698,7 +698,7 @@ fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<Peer
                     warn(
                         PeerLiveness::Attention,
                         format!(
-                            "{count} answers have waited more than 5 minutes for a confirmation. Ask this peer to empty its mailbox and to call p-999k_confirm_terminal for each answer."
+                            "{count} answers have waited more than 5 minutes for a confirmation. A wait returns an answer only for the ID of its question. Ask this peer to find each answer with p-999k_inbox, to read it and to call p-999k_confirm_terminal for it."
                         ),
                     );
                 }

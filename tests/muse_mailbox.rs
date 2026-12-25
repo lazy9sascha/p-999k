@@ -20,6 +20,11 @@ fn check(path: &Path, peers: &[String]) -> Result<Option<Value>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     engine_route::check("muse", path, peers, None, deadline)
 }
+/// The answer to `original`. A wait without it gives only requests.
+fn answer_to(path: &Path, original: &str, peers: &[String]) -> Result<Option<Value>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    engine_route::check("muse", path, peers, Some(original), deadline)
+}
 fn read(path: &Path, id: &str, peers: &[String]) -> Result<Value> {
     engine_route::read("muse", path, id, peers)
 }
@@ -154,12 +159,19 @@ fn rpc_sender_mailbox_and_unrelated_replies_are_excluded() {
 fn terminal_observation_does_not_ack_or_reply() {
     let f = Fixture::new();
     let parent = f.send("muse", "alice", None, None, false);
-    let id = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
+    let id = f.send(
+        "alice",
+        "muse",
+        Some(parent.clone()),
+        Some(parent.clone()),
+        false,
+    );
     assert_eq!(
         read(&f.path, &id, &scope()).unwrap()["state"],
         "reply_received"
     );
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], id);
+    let found = answer_to(&f.path, &parent, &scope()).unwrap().unwrap();
+    assert_eq!(found["id"], id);
     assert_eq!(f.reply(&id, "answer").unwrap_err(), "reply_is_terminal");
     f.untouched(&id);
 }
@@ -327,15 +339,23 @@ fn a_check_that_the_deadline_stops_is_never_an_empty_result() {
 }
 
 #[test]
-fn pending_request_precedes_older_terminal_and_terminal_repeats_without_ack() {
+fn a_plain_wait_gives_no_terminal_and_a_filtered_one_repeats_it_without_ack() {
     let f = Fixture::new();
     let parent = f.send("muse", "alice", None, None, false);
-    let terminal = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
+    let terminal = f.send(
+        "alice",
+        "muse",
+        Some(parent.clone()),
+        Some(parent.clone()),
+        false,
+    );
     let pending = f.request();
     assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], pending);
     f.reply(&pending, "answer").unwrap();
     for _ in 0..2 {
-        assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["id"], terminal);
+        assert!(check(&f.path, &scope()).unwrap().is_none());
+        let found = answer_to(&f.path, &parent, &scope()).unwrap().unwrap();
+        assert_eq!(found["id"], terminal);
         f.untouched(&terminal);
     }
 }
@@ -468,7 +488,13 @@ fn request_and_reply_accept_16384_utf8_bytes_and_reject_one_more() {
 fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     let f = Fixture::new();
     let parent = f.send("muse", "alice", None, None, false);
-    let terminal = f.send("alice", "muse", Some(parent.clone()), Some(parent), false);
+    let terminal = f.send(
+        "alice",
+        "muse",
+        Some(parent.clone()),
+        Some(parent.clone()),
+        false,
+    );
     let answer = "é".repeat(8192);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
@@ -476,7 +502,8 @@ fn terminal_read_and_check_accept_16384_utf8_bytes_without_ack() {
     )
     .unwrap();
     assert_eq!(read(&f.path, &terminal, &scope()).unwrap()["body"], answer);
-    assert_eq!(check(&f.path, &scope()).unwrap().unwrap()["body"], answer);
+    let found = answer_to(&f.path, &parent, &scope()).unwrap().unwrap();
+    assert_eq!(found["body"], answer);
     f.untouched(&terminal);
     f.db.execute(
         "UPDATE messages SET body=? WHERE id=?",
