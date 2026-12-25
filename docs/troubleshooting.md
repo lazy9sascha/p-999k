@@ -293,13 +293,25 @@ changes nothing. It proves that the stored mail can be read. It does not
 prove that a peer can call the hub. The output has counts only, and it does
 not change `healthy`.
 
+The reply table of an enabled mailbox is necessary. Doctor finds the enabled
+mailboxes in the first of these sources that applies:
+
+1. The manifest of `999k doctor --home DIR --profiles-file PATH`. Use this
+   option when you start the hub with a
+   [profile manifest](configuration.md#select-existing-hub-profiles). PATH is
+   absolute. If doctor cannot use the manifest, `state` is `unavailable` and
+   `warnings` has one entry for it.
+2. The active profiles of a managed home. If doctor cannot read them, it gives
+   a warning and handles each registered mailbox as enabled.
+3. The last state of a foreground hub and the conventional policy files.
+
 Staged local mailboxes (`init <agent>`, `serve-hub --mailbox-home`) are not
 in this check. Test one with a `p-999k_wait` call on its own route.
 
 | Field | Meaning | Action |
 | --- | --- | --- |
 | `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. `mailbox_not_prepared` means that the reply table of an enabled mailbox is absent. | Check the queue database. Run doctor again. |
-| `state: not_prepared` | The mailbox is registered, but it has no policy file and no reply table. Nothing was checked. | None, if you do not use this mailbox. |
+| `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
 | `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to empty its mailbox and to call `p-999k_confirm_terminal` for each answer. |
 

@@ -1,4 +1,5 @@
-use super::{QUEUE, report, tunnel_health};
+use super::{QUEUE, RUNTIME_STATE_LIMIT, STATE_FILE, report, state_file, tunnel_health};
+use crate::mailbox_startup::{Manifest, selected_policy};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
 use p_999k::old_names::{self, file};
 use p_999k::{
@@ -516,11 +517,57 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
     (by_peer, warnings)
 }
 
+/// Where doctor reads which mailboxes the hub serves, the most exact source first.
+enum Enabled {
+    Manifest(Manifest),
+    Managed(BTreeSet<String>),
+    /// The managed state exists, but doctor cannot read it. Each mailbox can be in use.
+    Unknown,
+    /// The last state of a foreground hub. The conventional policy files also count.
+    Foreground(Value),
+}
+impl Enabled {
+    fn load(home: &Path, profiles_file: Option<&Path>) -> io::Result<Self> {
+        if let Some(path) = profiles_file {
+            return Manifest::load(path, home).map(Self::Manifest);
+        }
+        Ok(match lifecycle::active_mailboxes(home) {
+            Ok(Some(active)) => Self::Managed(active),
+            Err(_) => Self::Unknown,
+            Ok(None) => Self::Foreground(
+                state_file(&file(home, STATE_FILE), RUNTIME_STATE_LIMIT).unwrap_or(Value::Null),
+            ),
+        })
+    }
+    fn contains(&self, home: &Path, profile: &mailbox_catalog::HttpProfile) -> bool {
+        match self {
+            Self::Manifest(manifest) => selected_policy(home, Some(manifest), profile).is_some(),
+            Self::Managed(active) => active.contains(profile.id),
+            Self::Unknown => true,
+            Self::Foreground(state) => {
+                state["delivery_enabled"][profile.enabled_key] == true
+                    || selected_policy(home, None, profile).is_some()
+            }
+        }
+    }
+}
+
 /// Run the check behind `p-999k_wait` for each registered mailbox, read-only. It proves
 /// that the stored mail can be read. It does not prove that a peer can call the hub.
-fn storage_checks(home: &Path) -> (Value, Vec<PeerWarning>) {
+fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<PeerWarning>) {
     let db = file(home, QUEUE);
     let mut warnings = Vec::new();
+    let Ok(enabled) = Enabled::load(home, profiles_file) else {
+        warnings.push(PeerWarning {
+            peer: "hub".to_owned(),
+            state: PeerLiveness::Degraded,
+            hint: "Cannot use the manifest of --profiles-file, so the storage checks did not run. Give the absolute path of the manifest that the hub uses. Check that the manifest, its policy files and its registration are private and valid.".to_owned(),
+        });
+        return (json!({"state":"unavailable"}), warnings);
+    };
+    if matches!(enabled, Enabled::Unknown) {
+        warnings.push(file_warning("hub", "the managed profiles.json"));
+    }
     let Ok(registry) = load_mailboxes(home) else {
         return (json!({"state":"unavailable"}), warnings);
     };
@@ -554,8 +601,7 @@ fn storage_checks(home: &Path) -> (Value, Vec<PeerWarning>) {
             Duration::from_secs(STALE_UNCLAIMED_SECS as u64),
             Instant::now() + STORAGE_CHECK_BUDGET,
         );
-        // As at hub start, a policy file enables the route.
-        let enabled = crate::mailbox_startup::selected_policy(home, None, profile).is_some();
+        let enabled = enabled.contains(home, profile);
         let entry = match checked {
             Err(open_mail::Fault::NotPrepared) if !enabled => json!({"state":"not_prepared"}),
             Ok(found) => {
@@ -805,7 +851,7 @@ fn names(home: &Path) -> Value {
     })
 }
 
-pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
+pub(crate) fn doctor(home: &Path, profiles_file: Option<&Path>, probe_public: bool) -> i32 {
     let mut result = json!({
         "healthy":false,
         "cli":{"version":env!("CARGO_PKG_VERSION"),"latest_check":"not_checked"},
@@ -830,7 +876,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
-        let (checks, found) = storage_checks(&home);
+        let (checks, found) = storage_checks(&home, profiles_file);
         result["peers"]["storage_checks"] = checks;
         warnings.extend(found);
         warnings.sort_by(|a, b| a.peer.cmp(&b.peer));
@@ -1335,7 +1381,7 @@ mod tests {
         let dir = peer_home("muse");
         let home = dir.path();
         let state = |mailbox: &str| {
-            let (checks, warnings) = storage_checks(home);
+            let (checks, warnings) = storage_checks(home, None);
             let text = format!("{checks}{}", json!(warnings));
             for private in ["orca", "synthetic", "fixture-id"] {
                 assert!(!text.contains(private), "message data in {text}");
@@ -1406,7 +1452,7 @@ mod tests {
         let dir = peer_home("muse");
         let home = dir.path();
         let state = || {
-            let (checks, warnings) = storage_checks(home);
+            let (checks, warnings) = storage_checks(home, None);
             (checks["by_mailbox"]["muse"].clone(), warnings.len())
         };
         // A registration alone does not enable the route.
@@ -1426,6 +1472,101 @@ mod tests {
         );
     }
 
+    /// A Muse home without the reply table, and what the check says about it.
+    fn unprepared(home: &Path, profiles_file: Option<&Path>) -> (Value, usize) {
+        let (checks, warnings) = storage_checks(home, profiles_file);
+        let muse = &checks["by_mailbox"]["muse"];
+        assert!(!json!(warnings).to_string().contains(home.to_str().unwrap()));
+        (
+            if muse.is_null() { checks } else { muse.clone() },
+            warnings.len(),
+        )
+    }
+
+    fn failed() -> Value {
+        json!({"state":"failed","error":"mailbox_not_prepared"})
+    }
+
+    #[test]
+    fn storage_checks_use_the_routes_of_the_selected_manifest() {
+        let dir = peer_home("muse");
+        let home = &dir.path().canonicalize().unwrap();
+        let (file, custom) = (home.join("profiles.json"), home.join("custom.json"));
+        let manifest = |entry: Value| {
+            let text = json!({ "profiles": [entry] }).to_string();
+            private_file::replace_private(&file, text.as_bytes()).unwrap();
+        };
+        private_file::replace_private(&custom, b"{}").unwrap();
+        // The route has a policy file with a name of its own.
+        manifest(json!({"adapter":"muse","route":"/team-muse/mcp","policy":custom}));
+        assert_eq!(unprepared(home, Some(&file)), (failed(), 1));
+
+        // The conventional policy file stays, but the manifest does not mount the route.
+        let conventional = mailbox_catalog::http_by_id("muse").unwrap().policy_file;
+        private_file::replace_private(&home.join(conventional), b"{}").unwrap();
+        manifest(json!({"adapter":"cue","route":"/cue/mcp","policy":custom}));
+        assert_eq!(
+            unprepared(home, Some(&file)),
+            (json!({"state":"not_prepared"}), 0)
+        );
+        assert_eq!(unprepared(home, None), (failed(), 1));
+
+        for wrong in [home.join("absent.json"), "profiles.json".into(), custom] {
+            let (checks, warnings) = storage_checks(home, Some(&wrong));
+            assert_eq!(checks, json!({"state":"unavailable"}));
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].state, PeerLiveness::Degraded);
+        }
+    }
+
+    #[test]
+    fn storage_checks_use_the_active_profiles_of_a_managed_home() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = home.join(".999k-lifecycle/profiles.json");
+        let managed = |phase: &str| {
+            let policy = home.join("custom.json");
+            let text = json!({"port":54321,"registration":home.join("registry"),
+                "relay_command":null,"profiles":{"muse":{"phase":phase,"policy":policy,
+                "source":{"policy":policy,"route":"/muse/mcp"}}}})
+            .to_string();
+            private_file::replace_private(&state, text.as_bytes()).unwrap();
+        };
+        managed("active");
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        // A managed home does not mount a route for its conventional policy file.
+        let conventional = mailbox_catalog::http_by_id("muse").unwrap().policy_file;
+        private_file::replace_private(&home.join(conventional), b"{}").unwrap();
+        for phase in ["staged", "retired"] {
+            managed(phase);
+            assert_eq!(
+                unprepared(home, None),
+                (json!({"state":"not_prepared"}), 0),
+                "{phase}"
+            );
+        }
+        std::fs::remove_file(home.join(conventional)).unwrap();
+        // One warning for the file, and one for the table that can be necessary.
+        private_file::replace_private(&state, b"{").unwrap();
+        assert_eq!(unprepared(home, None), (failed(), 2));
+    }
+
+    #[test]
+    fn storage_checks_use_the_last_state_of_a_foreground_hub() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let key = mailbox_catalog::http_by_id("muse").unwrap().enabled_key;
+        for (enabled, expected) in [
+            (true, (failed(), 1)),
+            (false, (json!({"state":"not_prepared"}), 0)),
+        ] {
+            let state = json!({"delivery_enabled":{(key):enabled}}).to_string();
+            let path = home.join(STATE_FILE);
+            private_file::replace_private(&path, state.as_bytes()).unwrap();
+            assert_eq!(unprepared(home, None), expected);
+        }
+    }
+
     #[test]
     fn storage_checks_do_not_ask_the_shared_routes_to_confirm() {
         let dir = peer_home("codex-cloud");
@@ -1439,7 +1580,7 @@ mod tests {
                  VALUES('a','q','orca','codex-cloud','a','q','q',1);",
             )
             .unwrap();
-        let (checks, warnings) = storage_checks(home);
+        let (checks, warnings) = storage_checks(home, None);
         assert_eq!(
             checks["by_mailbox"],
             json!({"codex-cloud":{"state":"complete","damaged":0}})

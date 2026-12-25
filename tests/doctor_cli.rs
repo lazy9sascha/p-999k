@@ -562,3 +562,82 @@ fn doctor_reports_per_peer_liveness_and_sorted_warnings() {
     let (_, state) = doctor(&home, &[]);
     assert_eq!(state["peers"]["by_peer"]["dot"]["state"], "degraded");
 }
+
+/// A mailbox that the hub serves needs its reply table, also with a policy file that has
+/// a name of its own.
+#[test]
+fn storage_checks_warn_for_each_enabled_mailbox_without_its_reply_table() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let write = |name: &str, value: &Value| {
+        private_file::replace_private(&home.join(name), value.to_string().as_bytes()).unwrap();
+    };
+    mode(home, 0o700);
+    std::fs::create_dir(home.join(".999k-lifecycle")).unwrap();
+    mode(&home.join(".999k-lifecycle"), 0o700);
+    drop(Queue::open(home.join(QUEUE)).unwrap());
+    mode(&home.join(QUEUE), 0o600);
+    write(
+        "999k-cloud-registration.json",
+        &json!({"muse":{"mailbox":"muse","revoked":false}}),
+    );
+    write("custom-policy.json", &json!({}));
+    let manifest = home.join("profiles.json");
+    let flags = ["--profiles-file", manifest.to_str().unwrap()];
+    let check = |flags: &[&str]| {
+        let state = doctor(home, flags).1;
+        let checks = state["peers"]["storage_checks"].clone();
+        (checks, state["warnings"].as_array().unwrap().clone())
+    };
+    let failed = json!({"state":"failed","error":"mailbox_not_prepared"});
+
+    let policy = home.join("custom-policy.json");
+    write(
+        "profiles.json",
+        &json!({"profiles":[{"adapter":"muse","route":"/team-muse/mcp","policy":policy}]}),
+    );
+    let (checks, warnings) = check(&flags);
+    assert_eq!(checks["by_mailbox"]["muse"], failed);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["peer"], "muse");
+
+    // The conventional policy file stays, but this manifest does not mount the route.
+    write("999k-cloud-muse-policy.json", &json!({}));
+    write(
+        "profiles.json",
+        &json!({"profiles":[{"adapter":"cue","route":"/cue/mcp","policy":policy}]}),
+    );
+    let (checks, warnings) = check(&flags);
+    assert_eq!(
+        checks["by_mailbox"]["muse"],
+        json!({"state":"not_prepared"})
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(check(&[]).0["by_mailbox"]["muse"], failed);
+
+    write("profiles.json", &json!({"profiles":[]}));
+    let (checks, warnings) = check(&flags);
+    assert_eq!(checks, json!({"state":"unavailable"}));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["state"], "degraded");
+
+    // A managed home records the policy path of each active profile.
+    std::fs::remove_file(home.join("999k-cloud-muse-policy.json")).unwrap();
+    assert_eq!(
+        check(&[]).0["by_mailbox"]["muse"],
+        json!({"state":"not_prepared"})
+    );
+    write(
+        ".999k-lifecycle/profiles.json",
+        &json!({"port":54321,"registration":home.join("registry"),"relay_command":null,
+            "profiles":{"muse":{"phase":"active","policy":policy,
+                "source":{"policy":policy,"route":"/muse/mcp"}}}}),
+    );
+    let (checks, warnings) = check(&[]);
+    assert_eq!(checks["by_mailbox"]["muse"], failed);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}

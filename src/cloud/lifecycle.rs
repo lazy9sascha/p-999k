@@ -22,7 +22,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
     os::{
@@ -533,6 +533,15 @@ fn optional_registry(home: &Path) -> io::Result<Option<Registry>> {
     } else {
         read_json(&path).map(Some)
     }
+}
+
+/// The active mailboxes of a managed home. None means that this home is not managed.
+pub(crate) fn active_mailboxes(home: &Path) -> io::Result<Option<BTreeSet<String>>> {
+    Ok(optional_registry(home)?.map(|state| {
+        let active =
+            |(name, profile): (String, Profile)| (profile.phase == Phase::Active).then_some(name);
+        state.profiles.into_iter().filter_map(active).collect()
+    }))
 }
 
 pub(crate) fn has_email_recipient(home: &Path, name: &str) -> io::Result<bool> {
