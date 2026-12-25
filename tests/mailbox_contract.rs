@@ -895,32 +895,48 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
             "empty",
         ),
         ("binary body", "body", "X'ff00'", "storage"),
+        // The rows below have the blank ID and the link to it.
+        (
+            "blank ID of the",
+            "correlation_id",
+            "correlation_id",
+            "empty",
+        ),
     ];
+    // An ID is unique in the queue, so each route has its own number of spaces.
+    let original = |name: &str, profile: &HttpProfile| {
+        if name.starts_with("blank ID") {
+            " ".repeat(1 + routes().position(|p| p.id == profile.id).unwrap())
+        } else {
+            format!("one-question-{}", profile.id)
+        }
+    };
     let mut failures = Failures::default();
     for (name, column, value, wanted) in cases {
         hub.insert(
             routes()
                 .flat_map(|p| {
                     let [question, answer] = question_and_answer(p, "one");
-                    // The limit of the original is the limit of its recipient.
-                    let peer = "muse";
-                    let question = question.set("recipient", peer.to_owned());
-                    let answer = answer.set("sender", peer.to_owned());
+                    // The limit of the original is the limit of its recipient. Muse and
+                    // GrokBot have the same limit.
+                    let peer = if p.id == "muse" { "grok-bot" } else { "muse" };
+                    let id = original(name, p);
+                    let question = question
+                        .set("recipient", peer.to_owned())
+                        .set("id", id.clone())
+                        .set("correlation_id", format!("one-question-{}", p.id));
+                    let answer = answer.set("sender", peer.to_owned()).set("in_reply_to", id);
                     [question, answer]
                 })
                 .collect(),
         );
         for profile in routes() {
-            hub.damage(&format!("one-question-{}", profile.id), column, value);
+            hub.damage(&original(name, profile), column, value);
         }
         let broken = on_every_route(|profile, failures| {
-            if profile.id == "muse" {
-                return;
-            }
             let id = format!("one-answer-{}", profile.id);
             let cell = format!("{} / {name} original", profile.id);
-            let filtered =
-                json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+            let filtered = json!({"timeout_ms":0,"in_reply_to":original(name, profile)});
             let found = hub.call(profile, "wait", &filtered).outcome();
             let read = hub.call(profile, "read", &json!({"message_id":id}));
             if found == id && read.value.is_err() {
@@ -939,7 +955,10 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
                         .0
                         .push(format!("{cell}: wanted {wanted}, got {found}"));
                 }
-            } else if wanted == "storage" && !found.contains("storage_unavailable") {
+            } else if wanted == "storage" && !found.contains("storage_unavailable")
+                // Muse, GrokBot and Dot refuse the blank argument itself.
+                || name.starts_with("blank ID") && !found.contains("-32602")
+            {
                 failures
                     .0
                     .push(format!("{cell}: wanted {wanted}, got {found}"));

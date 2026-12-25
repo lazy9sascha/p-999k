@@ -5,8 +5,8 @@ use crate::conversation::{
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
     Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
-    mailbox_tools::ordinary_request_limit, nonempty, now_ms, private_file, read_message,
-    runtime_admission, validate_queue_journal, validate_schema,
+    mailbox_tools::ordinary_request_limit, nonempty, now_ms, private_file, py_strip_empty,
+    read_message, runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -63,12 +63,15 @@ const PAGE_SIZE: usize = 20;
 
 /// The message that an exact read of `recipient` accepts. A request has the size limit of
 /// its recipient. A row with a damaged delivery state is not available, because no wait
-/// returns it.
+/// returns it. No read accepts a blank name, so a message with one is not available.
 pub(crate) fn ordinary(
     connection: &Connection,
     id: &str,
     recipient: &str,
 ) -> rusqlite::Result<Option<Message>> {
+    if py_strip_empty(id) || py_strip_empty(recipient) {
+        return Ok(None);
+    }
     let request_bytes = ordinary_request_limit(recipient);
     connection.query_row(
         &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
