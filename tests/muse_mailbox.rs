@@ -205,7 +205,7 @@ fn expired_claims_and_orphan_receipts_require_reconciliation() {
         );
         assert_eq!(
             f.reply(&id, "answer").unwrap_err(),
-            "existing_claim_requires_reconciliation"
+            "reconciliation_required"
         );
         assert_eq!(f.count(), 1);
     }

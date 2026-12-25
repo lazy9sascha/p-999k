@@ -22,7 +22,7 @@ pub(crate) fn confirm(tx: &Transaction<'_>, recipient: &str, id: &str, now: i64)
     }
     crate::runtime_admission::validate_terminal(tx, id, recipient)?;
     if attempts != 0 || lease.unwrap_or(0) > now {
-        return Err(Error::Invalid("existing_claim_requires_reconciliation"));
+        return Err(Error::Invalid("reconciliation_required"));
     }
     let duplicate = ack.is_some();
     if !duplicate {

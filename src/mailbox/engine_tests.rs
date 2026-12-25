@@ -112,15 +112,6 @@ fn routes() -> Vec<(&'static str, Profile)> {
     ]
 }
 
-/// A confirmation of a row that the caller cannot see.
-fn hidden(me: &str) -> &'static str {
-    if ["muse", "grok-bot"].contains(&me) {
-        "not_found"
-    } else {
-        "message_not_available"
-    }
-}
-
 /// The name of an error. The status of a reply error is not a part of the present contract.
 fn name(result: Result<Value, Fault>) -> Result<Value, &'static str> {
     result.map_err(|(_, name)| name)
@@ -336,7 +327,7 @@ fn a_revoked_peer_keeps_the_error_names() {
         (
             "p-999k_reply",
             json!({"message_id":request,"body":"x"}),
-            (403, "sender_revoked_or_mailbox_mismatch"),
+            (404, "message_not_available"),
         ),
         (
             "p-999k_send",
@@ -766,19 +757,11 @@ fn by_id(
 #[test]
 fn the_sender_comes_before_the_row() {
     for (me, profile) in routes() {
-        for (sender, revoked, refused) in [
-            (PEER, true, "sender_revoked_or_mailbox_mismatch"),
-            ("stranger", false, "sender_not_registered"),
-            ("stranger", true, "sender_not_registered"),
-        ] {
+        for (sender, revoked) in [(PEER, true), ("stranger", false), ("stranger", true)] {
             let (_directory, db) = queue();
             for (kind, id) in row_kinds(&db, me, sender) {
                 for tool in BY_ID {
-                    let fault = match tool {
-                        "p-999k_reply" if me == ME => refused,
-                        "p-999k_confirm_terminal" => hidden(me),
-                        _ => "message_not_available",
-                    };
+                    let fault = "message_not_available";
                     let adapter = Fake {
                         revoked,
                         ..Fake::of(me)
@@ -801,7 +784,6 @@ fn a_damaged_row_of_a_permitted_sender_stays_a_storage_fault() {
             for tool in BY_ID {
                 let fault = match (kind, tool) {
                     ("damaged request" | "damaged answer", _) => Some("storage_unavailable"),
-                    ("dead letter", "p-999k_confirm_terminal") => Some(hidden(me)),
                     ("dead letter", _) => Some("message_not_available"),
                     ("answer", "p-999k_reply") => Some("reply_is_terminal"),
                     ("request", "p-999k_confirm_terminal") => Some("terminal_answer_required"),
@@ -829,11 +811,7 @@ fn a_sender_that_is_not_text_makes_the_row_unavailable() {
                 )
                 .unwrap();
             for tool in BY_ID {
-                let fault = if tool == "p-999k_confirm_terminal" {
-                    hidden(me)
-                } else {
-                    "message_not_available"
-                };
+                let fault = "message_not_available";
                 let result = by_id(&Fake::of(me), &profile, &db, tool, &id);
                 assert_eq!(result, Err(fault), "{me} {tool} {value}");
             }

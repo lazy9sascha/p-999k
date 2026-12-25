@@ -346,8 +346,8 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`. `in_reply_to: null` is the same as
   no `in_reply_to`.
-- The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse and Grok Bot, `p-999k_confirm_terminal` calls the error `not_found`.
-- On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
+- The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies.
+- On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives `message_not_available` for a request, an answer, a dead letter and a damaged message. `continue_from_message_id` gives the same error for a message that this mailbox cannot read.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
 - Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.
 - An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer, and the wait ends with a timeout.
@@ -483,7 +483,9 @@ can be hosted or under your control. [HTTPS ingress and TLS](tunnels.md#use-your
 | Situation | Result |
 | --- | --- |
 | Same reply sent again for the same original | The queue returns the existing reply. |
-| Different reply for an already answered original | The hub returns `reply_conflict`. Codex, Cue, Instinct and the local senders get `conflict`. |
+| Different reply for an already answered original | The hub returns `reply_conflict`. |
+| Reply to a request that a worker holds, or that has an answer from a different path | The hub returns `reconciliation_required` and stores nothing. |
+| Different message with a used idempotency key | The hub returns `conflict`. |
 | Transaction fails mid-way | Nothing is stored. Retry is safe. |
 | Hub restarts | Replies and ACKs survive. Delivery skips answered requests. |
 | Send repeated with the same idempotency key | Stored once. |

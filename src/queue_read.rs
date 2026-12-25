@@ -230,6 +230,16 @@ impl Queue {
             "message_id":message.id,"conversation_id":message.conversation_id,"correlation_id":e.correlation_id,"in_reply_to":e.in_reply_to,"state":state,"reply_id":reply_id}),
         )
     }
+    /// Whether the request `id` has one stored answer, and no other linked message.
+    pub(crate) fn has_one_answer(&self, id: &str, recipient: &str) -> Result<bool> {
+        let replied = self.ordinary_metadata(id, recipient)?["state"] == "replied";
+        Ok(replied
+            && self.connection.query_row(
+                "SELECT count(*)=1 FROM messages WHERE in_reply_to=?1",
+                [id],
+                |row| row.get(0),
+            )?)
+    }
     /// Whether a message already answers the open request `id`, or has the key of its answer. A
     /// reply stores the answer with the ACK, so this one came from a different path. Then
     /// `p-999k_reply` refuses a new answer.

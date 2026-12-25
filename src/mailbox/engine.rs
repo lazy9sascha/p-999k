@@ -32,6 +32,7 @@ pub type Fault = (u16, &'static str);
 const NOT_AVAILABLE: Fault = (404, "message_not_available");
 const INVALID_FIELDS: Fault = (400, "invalid_fields");
 const FORBIDDEN: Fault = (403, "forbidden");
+const RECONCILE: Fault = (409, "reconciliation_required");
 const INTERNAL: Fault = (500, "internal_error");
 /// The largest answer that a route can store, except where the profile gives a smaller limit.
 pub const MAX_REPLY_BYTES: usize = 16384;
@@ -109,7 +110,7 @@ pub struct Compatibility {
     /// The message of a `send` also has its nested `envelope`.
     pub sent_envelope: bool,
     /// The registered mailboxes, Muse and GrokBot. They keep the names of their argument
-    /// errors, one name for each refused peer, and `not_found`. A queue file that others can
+    /// errors, and one name for each refused peer. A queue file that others can
     /// read stops only `read_thread`.
     pub registered: bool,
     /// Dot. An error keeps the detailed reason of the queue, and `storage_busy` except in
@@ -219,19 +220,9 @@ impl<A: Adapter> Call<'_, A> {
         self.profile.compatibility.registered
     }
 
-    /// The name for a message or an original that the caller cannot see.
-    fn hidden(&self) -> Fault {
-        if self.registered() {
-            (404, "not_found")
-        } else {
-            NOT_AVAILABLE
-        }
-    }
-
     /// The public error of a send or a confirmation.
     fn mapped(&self, error: Error) -> Fault {
         match error {
-            Error::NotFound => self.hidden(),
             Error::Invalid(reason) if self.dot() => (400, reason),
             Error::Database(error) if self.dot() && is_busy(&error) => (503, "storage_busy"),
             Error::Json(_) | Error::Schema(_) if self.registered() => (500, "internal_error"),
@@ -242,12 +233,10 @@ impl<A: Adapter> Call<'_, A> {
     /// A confirmation must not show an answer that a read hides.
     fn confirmation_fault(&self, error: Error) -> Fault {
         match error {
-            Error::Invalid(reason) if self.dot() => (409, reason),
             Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
-            Error::Invalid("existing_claim_requires_reconciliation") => {
-                (409, "existing_claim_requires_reconciliation")
-            }
-            Error::Invalid("invalid_terminal_relationship") => self.hidden(),
+            Error::Invalid("reconciliation_required") => RECONCILE,
+            Error::Invalid("invalid_terminal_relationship") => NOT_AVAILABLE,
+            Error::Invalid(reason) if self.dot() => (409, reason),
             error => self.mapped(error),
         }
     }
@@ -426,11 +415,7 @@ impl<A: Adapter> Call<'_, A> {
                 .map_err(|error| self.exact_fault(error))?;
             let peers = self.enter(&[Operation::Read])?.read_peers;
             if !peers.contains(&message.sender) {
-                return Err(if self.registered() {
-                    FORBIDDEN
-                } else {
-                    NOT_AVAILABLE
-                });
+                return Err(NOT_AVAILABLE);
             }
             return json(message);
         }
@@ -461,15 +446,15 @@ impl<A: Adapter> Call<'_, A> {
             if authority.read_peers.iter().any(|peer| peer == sender) {
                 Ok(())
             } else {
-                Err(self.hidden())
+                Err(NOT_AVAILABLE)
             }
         };
         if let Some(mailbox) = self.deferred() {
             // Its reader has stricter limits. A confirmation must not show a row that a read
             // refuses.
             let refusal = |error: MailboxError| match error.reason {
-                "message_not_available" | "invalid_identifier" => self.hidden(),
-                "invalid_body" if !self.dot() => self.hidden(),
+                "message_not_available" | "invalid_identifier" => NOT_AVAILABLE,
+                "invalid_body" if !self.dot() => NOT_AVAILABLE,
                 _ => self.exact_fault(error),
             };
             let lock_wait = self.lock_wait(deferred_mailbox::LOCK_LIMIT);
@@ -534,10 +519,8 @@ impl<A: Adapter> Call<'_, A> {
             let authority = self.enter(&[Operation::Reply])?;
             if authority.send_peers.contains(&sender) {
                 Ok(())
-            } else if authority.revoked_peers.contains(&sender) {
-                Err((403, "sender_revoked_or_mailbox_mismatch"))
             } else {
-                Err((403, "sender_not_registered"))
+                Err(NOT_AVAILABLE)
             }
         };
         // The sender comes before the row, so that its kind and its damage do not show.
@@ -564,8 +547,25 @@ impl<A: Adapter> Call<'_, A> {
                 },
                 || refused.keep(permitted()),
             )
-            .map_err(|error| refused.or(mapped(error)))?;
+            .map_err(|error| refused.or(self.reply_fault(&queue, &id, error)))?;
         Ok(json!({"state":"replied","reply_id":stored.message.id,"duplicate":stored.duplicate}))
+    }
+
+    /// The public error of a reply that the queue refused. The caller has access to the request.
+    fn reply_fault(&self, queue: &Queue, id: &str, error: Error) -> Fault {
+        match error {
+            Error::Conflict => match queue.has_one_answer(id, self.mailbox) {
+                Ok(true) => (409, "reply_conflict"),
+                Ok(false) => RECONCILE,
+                Err(error) => mapped(error),
+            },
+            Error::Invalid(
+                "existing claim requires reconciliation"
+                | "original already acknowledged"
+                | "RPC requests require respond, not reply",
+            ) => RECONCILE,
+            error => mapped(error),
+        }
     }
 
     /// The new request, the message that it continues, and its conversation context.
@@ -838,9 +838,7 @@ fn deferred_fault(error: MailboxError) -> Fault {
         "unauthorized" | "credential_expired" => 401,
         "request_cancelled" => 499,
         "message_not_available" => 404,
-        "reply_conflict" | "reconciliation_required" | "existing_claim_requires_reconciliation" => {
-            409
-        }
+        "reply_conflict" | "reconciliation_required" => 409,
         "check_incomplete"
         | "storage_unavailable"
         | "storage_busy"

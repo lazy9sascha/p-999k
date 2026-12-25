@@ -259,7 +259,7 @@ fn shared_insert_keeps_adapter_wire_shapes_bindings_and_database_identity() {
             if mailbox == "dot" {
                 (-32009, "reply_conflict")
             } else {
-                (409, "conflict")
+                (409, "reply_conflict")
             }
         );
     }
@@ -341,9 +341,9 @@ fn existing_profile_body_limits_and_native_claim_boundaries_remain() {
         assert_eq!(
             f.reply(mailbox, &claimed, "must not adopt").unwrap_err(),
             if mailbox == "dot" {
-                (-32009, "existing_claim_requires_reconciliation")
+                (-32009, "reconciliation_required")
             } else {
-                (400, "invalid_input")
+                (409, "reconciliation_required")
             }
         );
         assert_eq!(std::fs::read(&f.codex.db).unwrap(), before);
@@ -412,7 +412,7 @@ fn dot_final_cancellation_and_codex_revocation_leave_no_completion() {
     );
     assert_eq!(
         f.reply("codex-cloud", &id, "answer").unwrap_err(),
-        (403, "sender_revoked_or_mailbox_mismatch")
+        (404, "message_not_available")
     );
     f.pending(&id);
 }
@@ -534,11 +534,7 @@ fn all_profiles_keep_completion_replay_and_table_ownership() {
         assert!(claimed_and_acked);
         assert_eq!(
             f.reply(mailbox, &id, "changed").unwrap_err().1,
-            if reply_table(mailbox).is_some() {
-                "reply_conflict"
-            } else {
-                "conflict"
-            }
+            "reply_conflict"
         );
     }
     assert_eq!(f.schema(), schema);
@@ -615,11 +611,7 @@ fn all_profiles_keep_body_limits_and_do_not_adopt_claims() {
         let before = std::fs::read(&f.codex.db).unwrap();
         assert_eq!(
             f.reply(mailbox, &id, "must not adopt").unwrap_err().1,
-            if mailbox == "codex-cloud" {
-                "invalid_input"
-            } else {
-                "existing_claim_requires_reconciliation"
-            }
+            "reconciliation_required"
         );
         assert_eq!(std::fs::read(&f.codex.db).unwrap(), before);
     }

@@ -43,8 +43,13 @@ impl Client {
             401 => Err("receiver_api_unauthorized"),
             403 => Err("receiver_api_forbidden"),
             404 => Err("receiver_api_unavailable_or_not_found"),
-            409 if value["error"]["code"] == "existing_claim_requires_reconciliation" => {
-                Err("existing_claim_requires_reconciliation")
+            // The first name is of a hub through 0.3.19.
+            409 if matches!(
+                value["error"]["code"].as_str(),
+                Some("existing_claim_requires_reconciliation" | "reconciliation_required")
+            ) =>
+            {
+                Err("reconciliation_required")
             }
             409 => Err("receiver_api_conflict"),
             _ => Err("receiver_api_rejected"),
@@ -79,7 +84,7 @@ mod tests {
         }
     }
 
-    fn exchange(response: &'static str) -> (Result<Value, &'static str>, Value) {
+    fn exchange(response: &str) -> (Result<Value, &'static str>, Value) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let token = dir.path().join("token");
@@ -87,6 +92,7 @@ mod tests {
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let response = response.to_owned();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream
@@ -140,10 +146,15 @@ mod tests {
             "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"private fixture details\"}}",
         );
         assert_eq!(result, Err("receiver_api_forbidden"));
-        let (result, _) = exchange(
-            "HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"existing_claim_requires_reconciliation\"}}",
-        );
-        assert_eq!(result, Err("existing_claim_requires_reconciliation"));
+        for code in [
+            "existing_claim_requires_reconciliation",
+            "reconciliation_required",
+        ] {
+            let (result, _) = exchange(&format!(
+                "HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n{{\"error\":{{\"code\":\"{code}\"}}}}"
+            ));
+            assert_eq!(result, Err("reconciliation_required"));
+        }
         let (result, _) = exchange(
             "HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"conflict\"}}",
         );

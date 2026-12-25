@@ -115,7 +115,6 @@ impl DotRoute<'_> {
         }
         let (code, reason) = match (status, reason) {
             (499, _) => (-32021, "wait_cancelled"),
-            (_, "conflict") => (-32009, "send_conflict"),
             (
                 _,
                 "forbidden" | "recipient_not_registered" | "recipient_revoked_or_mailbox_mismatch",

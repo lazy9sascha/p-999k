@@ -771,7 +771,7 @@ mod tests {
                 }
                 assert_eq!(
                     result,
-                    Err((403, "sender_revoked_or_mailbox_mismatch")),
+                    Err((404, "message_not_available")),
                     "replay {replay}, look {revoke_at}"
                 );
                 assert_eq!(count(&p), before, "replay {replay}, look {revoke_at}");

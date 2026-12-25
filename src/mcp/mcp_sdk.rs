@@ -223,7 +223,7 @@ pub(crate) fn execute_tool(
                         (401 | 403 | 409, _)
                         | (
                             400,
-                            "send_conflict"
+                            "conflict"
                             | "invalid_fields"
                             | "invalid_body"
                             | "invalid_identifier"

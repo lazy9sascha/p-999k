@@ -1105,11 +1105,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
 
     for role in [0, 2, 3] {
         let (profile, route, token) = ROLES[role];
-        let hidden = if profile.adapter == catalog::Adapter::SharedMailbox {
-            "message_not_available"
-        } else {
-            "not_found"
-        };
+        let hidden = "message_not_available";
         let call = |id: &str| {
             let (status, response) = hub.request(
                 route,
@@ -1227,10 +1223,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
         for id in [&claimed, &previous] {
             assert_eq!(
                 call(id),
-                (
-                    true,
-                    json!({"error":"existing_claim_requires_reconciliation"})
-                ),
+                (true, json!({"error":"reconciliation_required"})),
                 "{}",
                 profile.id
             );

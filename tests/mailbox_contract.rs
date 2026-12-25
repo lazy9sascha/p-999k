@@ -1698,8 +1698,112 @@ fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
     })
 }
 
+/// The error names of the contract, as one table for every route. No row changes.
+#[test]
+fn every_route_gives_the_same_error_names() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                let id = |name: &str| format!("{name}-{}", p.id);
+                let claimed = |row: Row| {
+                    row.set("receipt", "held".to_owned())
+                        .set("attempts", 1_i64)
+                        .set("lease_until_ms", i64::MAX)
+                };
+                let [question, answer] = question_and_answer(p, "one");
+                let [other_question, held] = question_and_answer(p, "held");
+                let linked = |name: &str| {
+                    Row::new(id(name), p.id, "peer")
+                        .set("in_reply_to", id("linked"))
+                        .set("correlation_id", id("linked"))
+                };
+                [
+                    good(p),
+                    question,
+                    answer,
+                    other_question,
+                    claimed(held),
+                    Row::new(id("done"), "peer", p.id),
+                    claimed(Row::new(id("claimed"), "peer", p.id)),
+                    Row::new(id("handled"), "peer", p.id).handled(),
+                    Row::new(id("linked"), "peer", p.id).handled(),
+                    linked("first-answer"),
+                    linked("second-answer"),
+                    Row::new(id("foreign"), "peer", "other"),
+                    Row::new(id("revoked"), "revoked", p.id),
+                    Row::new(id("stranger"), "stranger", p.id),
+                    Row::new(id("dead"), "peer", p.id).set("dead_lettered_at_ms", 1_i64),
+                ]
+            })
+            .collect(),
+    );
+    for profile in routes() {
+        let done = json!({"message_id":format!("done-{}", profile.id),"body":"done"});
+        hub.call(profile, "reply", &done).value.unwrap();
+        let sent = json!({"recipient":"peer","body":"hello","idempotency_key":"used"});
+        hub.call(profile, "send", &sent).value.unwrap();
+    }
+    let before = hub.delivery_state();
+    on_every_route(|profile, failures| {
+        let id = |name: &str| json!(format!("{name}-{}", profile.id));
+        let reply = |name: &str| json!({"message_id":id(name),"body":"changed"});
+        let mut cases = vec![
+            ("reply", reply("done"), "reply_conflict"),
+            ("reply", reply("claimed"), "reconciliation_required"),
+            ("reply", reply("handled"), "reconciliation_required"),
+            ("reply", reply("linked"), "reconciliation_required"),
+            ("reply", reply("one-answer"), "reply_is_terminal"),
+            (
+                "confirm_terminal",
+                json!({"message_id":id("held-answer")}),
+                "reconciliation_required",
+            ),
+            (
+                "confirm_terminal",
+                json!({"message_id":id("good")}),
+                "terminal_answer_required",
+            ),
+            (
+                "send",
+                json!({"recipient":"peer","body":"changed","idempotency_key":"used"}),
+                "conflict",
+            ),
+        ];
+        // One name for each message that this mailbox cannot see.
+        for name in ["unknown", "foreign", "revoked", "stranger", "dead"] {
+            let next = json!({"recipient":"peer","body":"next","idempotency_key":name,
+                "continue_from_message_id":id(name)});
+            for (tool, arguments) in [
+                ("read", json!({"message_id":id(name)})),
+                ("confirm_terminal", json!({"message_id":id(name)})),
+                ("reply", reply(name)),
+                ("send", next),
+            ] {
+                // A dead letter keeps its conversation.
+                if (tool, name) != ("send", "dead") {
+                    cases.push((tool, arguments, "message_not_available"));
+                }
+            }
+        }
+        for (tool, arguments, name) in cases {
+            let result = hub.call(profile, tool, &arguments).value;
+            if !result
+                .as_ref()
+                .is_err_and(|error| refuses(profile, error, name))
+            {
+                failures.0.push(format!(
+                    "{} / {tool} {arguments}: {result:?}, not {name}",
+                    profile.id
+                ));
+            }
+        }
+    })
+    .finish();
+    assert_eq!(hub.delivery_state(), before);
+}
+
 /// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
-/// Muse and GrokBot call it `not_found` in a confirmation.
 #[test]
 fn a_route_does_not_show_which_original_exists() {
     let hub = Hub::start();
@@ -1757,10 +1861,7 @@ fn a_route_does_not_show_which_original_exists() {
                     json!({"message_id":id})
                 };
                 let reply = hub.call(profile, tool, &arguments);
-                let hidden = match profile.adapter {
-                    Adapter::Muse | Adapter::Grok if tool == "confirm_terminal" => "not_found",
-                    _ => "message_not_available",
-                };
+                let hidden = "message_not_available";
                 let uniform = reply
                     .value
                     .as_ref()
@@ -2299,11 +2400,7 @@ fn a_damaged_row_of_a_sender_without_access_does_not_show() {
                         })
                     };
                     let (intact, damaged) = (result("intact"), result("damaged"));
-                    let hidden = match (profile.adapter, tool) {
-                        (Adapter::SharedMailbox, "reply") => "sender_",
-                        (Adapter::Muse | Adapter::Grok, "confirm_terminal") => "not_found",
-                        _ => "message_not_available",
-                    };
+                    let hidden = "message_not_available";
                     if damaged != intact || !damaged.as_ref().is_some_and(|e| e.contains(hidden)) {
                         failures.0.push(format!(
                             "{} / {tool} {column}={value} of {sender}: {damaged:?}, not {intact:?}",

@@ -690,7 +690,7 @@ impl Mailbox {
         }
         let now = now_ms()?;
         if bound.is_some() || r.claimed(now) {
-            return Err(MailboxError::new("existing_claim_requires_reconciliation"));
+            return Err(MailboxError::new("reconciliation_required"));
         }
         let until = now
             .checked_add(1000)
