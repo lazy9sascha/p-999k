@@ -1,27 +1,26 @@
 //! Source: PigeonMQ e399161, src/codex_mcp.rs (MIT).
-//! Shared ordinary mailbox tools. Deferred reply reuses the common atomic completion.
+//! The adapter of the shared mailbox routes. It checks their credentials and gives the peers
+//! of a mailbox. `mailbox_engine` runs the tools.
 use crate::{
-    auth::{self, Operation, Principal},
-    local_http::terminal_confirmation_fault,
+    auth::{self, Principal},
     runtime_profiles::LocalIdentity,
 };
+#[cfg(test)]
+use p_999k::Envelope;
 use p_999k::{
-    Envelope, Error, Message, Queue,
-    conversation::{self, ThreadScope},
-    inbox_page, mailbox_catalog as catalog,
-    mailbox_tools::{
-        READ_THREAD, common_ordinary_body_is_valid, correlation_is_readable, inbox_tool,
-    },
-    open_mail::{self, Select},
+    MAX_ORDINARY_REQUEST_BYTES, Queue, mailbox_catalog as catalog,
+    mailbox_engine::{self as engine, Authority, Fault, Operation},
+    mailbox_tools::inbox_tool,
     registration,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-type Fault = (u16, &'static str);
+/// The longest lock wait of one check that is not a wait for mail.
+const LOCK_LIMIT: Duration = Duration::from_secs(2);
+
 pub(crate) enum Identity {
     BuiltIn(&'static str),
     Local(LocalIdentity),
@@ -83,14 +82,8 @@ impl Profile {
             Identity::Local(local) => local.tool_enabled(name),
         }
     }
-    fn registered_sender(&self, sender: &str) -> Result<(), Fault> {
-        if self.local() && sender != self.mailbox() {
-            return Err((403, "sender_not_registered"));
-        }
-        registration::validate_registration(&self.registration, sender, self.mailbox())
-    }
     fn owner(&self, authorization: &[Vec<u8>]) -> Result<Principal, Fault> {
-        self.owner_until(authorization, Instant::now() + Duration::from_secs(2))
+        self.owner_until(authorization, Instant::now() + LOCK_LIMIT)
     }
     /// [`Self::owner`] whose lock waits end at `deadline`.
     fn owner_until(
@@ -130,62 +123,48 @@ impl Profile {
         auth::require_private_file(&self.db)?;
         auth::validate_private(&self.policy)?;
         registration::validate_registration(&self.registration, self.mailbox(), self.mailbox())?;
-        Queue::open_existing(&self.db).map_err(mapped)?;
+        Queue::open_existing(&self.db).map_err(engine::mapped)?;
         Ok(())
     }
-    fn send_authority(&self, headers: &[Vec<u8>], recipient: &str) -> Result<(), Fault> {
-        let p = self.owner(headers)?;
-        p.operation(Operation::Send)?;
-        if !catalog::accepts_requests(recipient) {
-            return Err((403, "forbidden"));
+    /// The peers of this mailbox, from the current registration.
+    fn authority(&self) -> Result<Authority, Fault> {
+        if !self.registration.is_absolute() {
+            return Err((503, "auth_unavailable"));
         }
-        registration::validate_registration(&self.registration, self.mailbox(), recipient)
-    }
-    fn read_peers(&self, headers: &[Vec<u8>]) -> Result<Vec<String>, Fault> {
-        self.mailbox_authority(headers, Operation::Read)?;
-        self.known_peers()
-    }
-    fn known_peers(&self) -> Result<Vec<String>, Fault> {
-        let mut peers = if self.local() {
-            Vec::new()
-        } else {
-            registration::active_peers_matching(&self.registration, self.mailbox(), |_| true)?
+        let mut authority = Authority {
+            mailbox: self.mailbox().into(),
+            read_peers: Vec::new(),
+            send_peers: Vec::new(),
+            revoked_peers: Vec::new(),
         };
-        peers.push(self.mailbox().into());
-        Ok(peers)
-    }
-    fn read_authority(&self, headers: &[Vec<u8>], sender: &str) -> Result<(), Fault> {
-        let p = self.owner(headers)?;
-        p.operation(Operation::Read)?;
-        p.mailbox(self.mailbox())?;
-        self.available_sender(sender)
-    }
-    /// The mail of a revoked or unregistered peer gives the error of an unknown ID.
-    fn available_sender(&self, sender: &str) -> Result<(), Fault> {
-        self.registered_sender(sender).map_err(|error| {
-            if error.0 == 403 {
-                mapped(Error::NotFound)
-            } else {
-                error
+        for (id, entry) in registration::load_registrations(&self.registration)?.0 {
+            if entry.revoked || entry.mailbox != id {
+                authority.revoked_peers.push(id);
+                continue;
             }
-        })
-    }
-    fn mailbox_authority(&self, headers: &[Vec<u8>], operation: Operation) -> Result<(), Fault> {
-        let p = self.owner(headers)?;
-        p.operation(operation)?;
-        p.mailbox(self.mailbox())
-    }
-    fn observed(&self, queue: &Queue, message: &Message) -> Result<(), Fault> {
-        if let Some(parent_id) = &message.envelope.in_reply_to {
-            let parent = queue
-                .observe_ordinary(parent_id, &message.envelope.sender)
-                .map_err(|error| match error {
-                    Error::Invalid(_) => mapped(Error::NotFound),
-                    error => mapped(error),
-                })?;
-            validate_terminal(message, &parent, self.mailbox())?;
+            // A named local mailbox reads only its own mail.
+            if !self.local() || id == self.mailbox() {
+                authority.read_peers.push(id.clone());
+            }
+            authority.send_peers.push(id);
         }
-        self.registered_sender(&message.envelope.sender)
+        // The registration can change after the check of the owner.
+        if authority.send_peers.contains(&authority.mailbox) {
+            Ok(authority)
+        } else {
+            Err((403, "forbidden"))
+        }
+    }
+    fn engine_profile(&self) -> engine::Profile {
+        engine::Profile {
+            tools: engine::TOOLS
+                .into_iter()
+                .filter(|name| self.tool_enabled(name))
+                .collect(),
+            reply_table: None,
+            request_bytes: MAX_ORDINARY_REQUEST_BYTES,
+            compatibility: engine::Compatibility { envelope: true },
+        }
     }
     #[cfg(test)]
     fn call(&self, headers: &[Vec<u8>], name: &str, args: Value) -> Result<Value, Fault> {
@@ -206,288 +185,20 @@ impl Profile {
         deadline: Instant,
         check_open: &impl Fn() -> Result<(), Fault>,
     ) -> Result<Value, Fault> {
-        check_open()?;
-        self.owner(headers)?;
-        if !self.tool_enabled(name) {
-            return Err((404, "tool_not_found"));
-        }
-        if !args.is_object() {
-            return Err((400, "invalid_fields"));
-        }
-        auth::require_private_file(&self.db)?;
-        match name {
-            "p-999k_inbox" => {
-                self.mailbox_authority(headers, Operation::Read)?;
-                let queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                inbox_page::list_with(
-                    &self.db,
-                    self.mailbox(),
-                    &args,
-                    deadline,
-                    || {
-                        check_open()?;
-                        self.read_peers(headers)
-                    },
-                    || Ok(()),
-                    |id, _| {
-                        let message = match queue.observe_ordinary(id, self.mailbox()) {
-                            Ok(message) => message,
-                            Err(Error::NotFound) => return Ok(None),
-                            Err(error) => return Err(mapped(error)),
-                        };
-                        match self.observed(&queue, &message) {
-                            Ok(()) => queue
-                                .ordinary_metadata(id, self.mailbox())
-                                .map(|metadata| {
-                                    (metadata["state"] != "dead_lettered")
-                                        .then(|| inbox_page::metadata_fields(&metadata))
-                                })
-                                .map_err(mapped),
-                            Err((403 | 404, _)) => Ok(None),
-                            Err(fault) => Err(fault),
-                        }
-                    },
-                )
-            }
-            "p-999k_recipients" => {
-                if !args.as_object().is_some_and(|args| args.is_empty()) {
-                    return Err((400, "invalid_fields"));
-                }
-                self.owner(headers)?.operation(Operation::Send)?;
-                let recipients = registration::active_peers_matching(
-                    &self.registration,
-                    self.mailbox(),
-                    // A comma is the MCP send tool's subset separator, not a literal target.
-                    |recipient| {
-                        send_recipient(recipient)
-                            && !recipient.contains(',')
-                            && catalog::accepts_requests(recipient)
-                    },
-                )?;
-                Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
-            }
-            READ_THREAD => {
-                conversation::read_thread_tool(&self.db, self.mailbox(), 8192, &args, || {
-                    check_open()?;
-                    self.read_peers(headers)
-                })
-            }
-            "p-999k_wait" => {
-                let b: Wait = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
-                if b.in_reply_to
-                    .as_ref()
-                    .is_some_and(|s| s.is_empty() || s.len() > 128)
-                {
-                    return Err((400, "invalid_fields"));
-                }
-                let select = match b.in_reply_to.as_deref() {
-                    Some(original) => Select::AnswerTo { original, after: 0 },
-                    None => Select::Requests,
-                };
-                let until = Instant::now() + Duration::from_millis(b.timeout_ms);
-                let found = open_mail::poll(
-                    until,
-                    deadline,
-                    || (503, "check_incomplete"),
-                    check_open,
-                    || {
-                        check_open()?;
-                        let principal = self.owner_until(headers, deadline)?;
-                        principal.operation(Operation::Wait)?;
-                        principal.mailbox(self.mailbox())?;
-                        self.known_peers()
-                    },
-                    |senders| {
-                        let mut queue =
-                            Queue::open_existing_until(&self.db, deadline).map_err(mapped)?;
-                        if let Some(original) = b.in_reply_to.as_deref()
-                            && !queue
-                                .sent_request_available(original, self.mailbox(), senders)
-                                .map_err(mapped)?
-                        {
-                            return Err(mapped(Error::NotFound));
-                        }
-                        queue
-                            .open_mail(self.mailbox(), senders, select, deadline)
-                            .map_err(|fault| (503, fault.reason()))
-                    },
-                )?
-                .map(observe_json)
-                .transpose()?;
-                Ok(json!({"message":found}))
-            }
-            "p-999k_confirm_terminal" => {
-                let b: Read = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
-                if b.message_id.trim().is_empty() || b.message_id.len() > 128 {
-                    return Err((400, "invalid_fields"));
-                }
-                let confirm_grants = || {
-                    check_open()?;
-                    let principal = self.owner(headers)?;
-                    principal.operation(Operation::Reply)?;
-                    principal.operation(Operation::Read)?;
-                    principal.mailbox(self.mailbox())
-                };
-                confirm_grants()?;
-                let mut queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                let mut fault = None;
-                let result =
-                    queue.confirm_terminal_checked(self.mailbox(), &b.message_id, |sender| {
-                        confirm_grants()
-                            .and_then(|_| self.available_sender(sender))
-                            .map_err(|e| {
-                                fault = Some(e);
-                                Error::Invalid("authorization_changed")
-                            })
-                    });
-                let duplicate = result
-                    .map_err(|e| fault.unwrap_or_else(|| terminal_confirmation_fault(e, mapped)))?;
-                Ok(json!({"state":"acknowledged","message_id":b.message_id,"duplicate":duplicate}))
-            }
-            "p-999k_reply" => {
-                let b: Reply = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
-                if b.message_id.is_empty()
-                    || b.message_id.len() > 128
-                    || b.body.trim().is_empty()
-                    || b.body.len() > 16384
-                {
-                    return Err((400, "invalid_fields"));
-                }
-                self.mailbox_authority(headers, Operation::Reply)?;
-                let mut queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                let original = queue
-                    .observe_ordinary(&b.message_id, self.mailbox())
-                    .map_err(mapped)?;
-                if original.envelope.in_reply_to.is_some() {
-                    return Err((409, "reply_is_terminal"));
-                }
-                let sender = original.envelope.sender.clone();
-                registration::validate_registration(&self.registration, &sender, self.mailbox())?;
-                let mut fault = None;
-                let result = queue.reply_unclaimed_checked(
-                    self.mailbox(),
-                    &b.message_id,
-                    Envelope {
-                        sender: self.mailbox().into(),
-                        recipient: sender.clone(),
-                        body: b.body,
-                        correlation_id: Some(
-                            original
-                                .envelope
-                                .correlation_id
-                                .unwrap_or_else(|| b.message_id.clone()),
-                        ),
-                        in_reply_to: Some(b.message_id.clone()),
-                        idempotency_key: Some(format!("gw-reply-{}", b.message_id)),
-                    },
-                    || {
-                        check_open()
-                            .and_then(|_| self.mailbox_authority(headers, Operation::Reply))
-                            .and_then(|_| {
-                                registration::validate_registration(
-                                    &self.registration,
-                                    &sender,
-                                    self.mailbox(),
-                                )
-                            })
-                            .map_err(|e| {
-                                fault = Some(e);
-                                Error::Invalid("authorization_changed")
-                            })
-                    },
-                );
-                let reply = result.map_err(|e| fault.unwrap_or_else(|| mapped(e)))?;
-                Ok(json!({"state":"replied","reply_id":reply.id}))
-            }
-            "p-999k_send" => {
-                let b: Send = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
-                if !send_recipient(&b.recipient)
-                    || b.correlation_id.as_ref().is_some_and(|v| {
-                        v.trim().is_empty()
-                            || v.len() > 128
-                            || !correlation_is_readable(self.mailbox(), &b.recipient, v)
-                    })
-                {
-                    return Err((400, "invalid_fields"));
-                }
-                if !common_ordinary_body_is_valid(&b.body)
-                    || b.idempotency_key.trim().is_empty()
-                    || b.idempotency_key.len() > 128
-                {
-                    return Err((400, "invalid_fields"));
-                }
-                self.send_authority(headers, &b.recipient)?;
-                let mut queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                let recipient = b.recipient.clone();
-                let mut fault = None;
-                let parent = b.continue_from_message_id;
-                let peers = parent
-                    .as_ref()
-                    .map(|_| self.read_peers(headers))
-                    .transpose()?;
-                let envelope = Envelope {
-                    sender: self.mailbox().into(),
-                    recipient: b.recipient,
-                    body: b.body,
-                    correlation_id: b.correlation_id,
-                    in_reply_to: None,
-                    idempotency_key: Some(b.idempotency_key),
-                };
-                let authorize = || {
-                    check_open()
-                        .and_then(|_| self.send_authority(headers, &recipient))
-                        .and_then(|_| {
-                            if let Some(peers) = &peers
-                                && self.read_peers(headers)? != *peers
-                            {
-                                return Err((403, "thread_scope_changed"));
-                            }
-                            Ok(())
-                        })
-                        .map_err(|e| {
-                            fault = Some(e);
-                            Error::Invalid("authorization_changed")
-                        })
-                };
-                let result = match (parent.as_deref(), peers.as_ref()) {
-                    (Some(parent), Some(peers)) => queue.continue_checked(
-                        envelope,
-                        parent,
-                        ThreadScope {
-                            mailbox: self.mailbox(),
-                            peers,
-                            request_bytes: 8192,
-                        },
-                        authorize,
-                    ),
-                    _ => queue.send_checked(envelope, authorize),
-                };
-                serde_json::to_value(result.map_err(|e| fault.unwrap_or_else(|| mapped(e)))?)
-                    .map_err(|_| (500, "internal_error"))
-            }
-            "p-999k_read" => {
-                let b: Read = serde_json::from_value(args).map_err(|_| (400, "invalid_fields"))?;
-                if b.message_id.trim().is_empty() || b.message_id.len() > 128 {
-                    return Err((400, "invalid_fields"));
-                }
-                let p = self.owner(headers)?;
-                p.operation(Operation::Read)?;
-                p.mailbox(self.mailbox())?;
-                let queue = Queue::open_existing(&self.db).map_err(mapped)?;
-                let message = queue
-                    .observe_ordinary(&b.message_id, self.mailbox())
-                    .map_err(mapped)?;
-                if let Some(parent_id) = &message.envelope.in_reply_to {
-                    let parent = queue
-                        .observe_ordinary(parent_id, &message.envelope.sender)
-                        .map_err(|_| (404, "message_not_available"))?;
-                    validate_terminal(&message, &parent, self.mailbox())?;
-                }
-                self.read_authority(headers, &message.envelope.sender)?;
-                observe_json(message)
-            }
-            _ => Err((404, "tool_not_found")),
-        }
+        let route = Route {
+            profile: self,
+            headers,
+            deadline,
+            check_open,
+        };
+        engine::call(
+            &route,
+            &self.engine_profile(),
+            &self.db,
+            deadline,
+            name,
+            args,
+        )
     }
     #[cfg(test)]
     pub fn dispatch(&self, headers: &[Vec<u8>], body: &[u8]) -> Result<Option<Value>, Fault> {
@@ -625,63 +336,39 @@ impl Profile {
             .map_err(|_| (reply.status().as_u16(), "invalid_response"))
     }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Send {
-    recipient: String,
-    continue_from_message_id: Option<String>,
-    body: String,
-    idempotency_key: String,
-    correlation_id: Option<String>,
+/// One request on a shared route, as the engine sees it.
+struct Route<'a, F> {
+    profile: &'a Profile,
+    headers: &'a [Vec<u8>],
+    deadline: Instant,
+    check_open: &'a F,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Read {
-    message_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Wait {
-    #[serde(default, deserialize_with = "wait_timeout_ms")]
-    timeout_ms: u64,
-    in_reply_to: Option<String>,
-}
-fn wait_timeout_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    let ms = f64::deserialize(d)?;
-    if !(0.0..=10000.0).contains(&ms) || ms.fract() != 0.0 {
-        return Err(serde::de::Error::custom("invalid wait timeout"));
+impl<F: Fn() -> Result<(), Fault>> engine::Adapter for Route<'_, F> {
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        // The lock waits of a wait can use the time of the whole request.
+        let deadline = if operations.contains(&Operation::Wait) {
+            self.deadline
+        } else {
+            Instant::now() + LOCK_LIMIT
+        };
+        let principal = self.profile.owner_until(self.headers, deadline)?;
+        for operation in operations {
+            principal.operation(match operation {
+                Operation::Read => auth::Operation::Read,
+                Operation::Wait => auth::Operation::Wait,
+                Operation::Reply => auth::Operation::Reply,
+                Operation::Send => auth::Operation::Send,
+            })?;
+            // A send opens no stored mail of this mailbox.
+            if *operation != Operation::Send {
+                principal.mailbox(self.profile.mailbox())?;
+            }
+        }
+        self.profile.authority()
     }
-    Ok(ms as u64)
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reply {
-    message_id: String,
-    body: String,
-}
-fn send_recipient(recipient: &str) -> bool {
-    !recipient.trim().is_empty() && recipient.len() <= 128
-}
-fn mapped(e: Error) -> Fault {
-    match e {
-        Error::NotFound => (404, "message_not_available"),
-        Error::Conflict => (409, "conflict"),
-        Error::Invalid(_) => (400, "invalid_input"),
-        _ => (503, "storage_unavailable"),
+    fn check_open(&self) -> Result<(), Fault> {
+        (self.check_open)()
     }
-}
-fn validate_terminal(reply: &Message, parent: &Message, mailbox: &str) -> Result<(), Fault> {
-    let r = &reply.envelope;
-    let p = &parent.envelope;
-    if p.in_reply_to.is_some()
-        || p.sender != mailbox
-        || p.recipient != r.sender
-        || r.recipient != mailbox
-        || r.correlation_id.as_deref() != Some(p.correlation_id.as_deref().unwrap_or(&parent.id))
-    {
-        return Err((404, "message_not_available"));
-    }
-    Ok(())
 }
 fn tools() -> Value {
     p_999k::mailbox_tools::with_thread_tools(json!([
@@ -698,12 +385,6 @@ fn tools() -> Value {
 #[cfg(test)]
 #[path = "instinct_reply_tests.rs"]
 mod instinct_reply_tests;
-
-fn observe_json(message: Message) -> Result<Value, Fault> {
-    let mut value = serde_json::to_value(&message).map_err(|_| (500, "internal_error"))?;
-    value["message_id"] = json!(message.id);
-    Ok(value)
-}
 
 #[cfg(test)]
 mod tests {

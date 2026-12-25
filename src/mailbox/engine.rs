@@ -1,9 +1,528 @@
-//! Transaction machinery shared by mailbox completion strategies.
-//! Callers retain validation, connection setup, replay decisions and authorization timing.
-use crate::{Envelope, Message};
+//! The mailbox engine: one implementation of the eight mailbox tools, and the transaction
+//! machinery that each reply strategy shares.
+//!
+//! An [`Adapter`] checks the credential of its route and tells if the request is still open.
+//! A [`Profile`] is data. The engine does the rest. The generic, receiver and A2A routes do
+//! not use the engine. They share only the transaction machinery at the end of this file.
+use crate::{
+    Envelope, Error, Message, Queue,
+    conversation::{self, ThreadScope},
+    deferred_mailbox, inbox_page,
+    mailbox_catalog::accepts_requests,
+    mailbox_tools::{READ_THREAD, correlation_is_readable},
+    open_mail::{self, Select},
+    private_file,
+};
 use rusqlite::{Connection, Transaction, params};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    path::Path,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
+/// An HTTP status for the transport, and the public name of the error.
+pub type Fault = (u16, &'static str);
+
+const NOT_AVAILABLE: Fault = (404, "message_not_available");
+const INVALID_FIELDS: Fault = (400, "invalid_fields");
+const FORBIDDEN: Fault = (403, "forbidden");
+const MAX_REPLY_BYTES: usize = 16384;
+const MAX_ID_BYTES: usize = 128;
+
+/// The eight mailbox tools.
+pub const TOOLS: [&str; 8] = [
+    "p-999k_inbox",
+    "p-999k_recipients",
+    "p-999k_confirm_terminal",
+    "p-999k_wait",
+    "p-999k_reply",
+    "p-999k_send",
+    "p-999k_read",
+    READ_THREAD,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Read,
+    Wait,
+    Reply,
+    Send,
+}
+
+/// What a credential permits at this moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authority {
+    pub mailbox: String,
+    /// The peers whose mail this mailbox can read.
+    pub read_peers: Vec<String>,
+    /// The peers that this mailbox can send to and reply to.
+    pub send_peers: Vec<String>,
+    /// Registered peers without access. They only select the name of an error.
+    pub revoked_peers: Vec<String>,
+}
+
+/// The part of a route that the engine cannot share.
+pub trait Adapter {
+    /// Check the credential for each of `operations`, from the current policy and registration.
+    /// The engine calls it at the start, before it returns a body and before each commit.
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault>;
+    /// Fails when the caller cancelled the request or when the request ended.
+    fn check_open(&self) -> Result<(), Fault>;
+}
+
+/// The differences between routes that are data.
+pub struct Profile {
+    /// The permitted tools, from [`TOOLS`].
+    pub tools: Vec<&'static str>,
+    /// Where the route records its replies. The shared routes have no such table.
+    pub reply_table: Option<ReplyTable>,
+    /// The largest request that this mailbox reads and sends, in UTF-8 bytes.
+    pub request_bytes: usize,
+    pub compatibility: Compatibility,
+}
+
+/// Old behavior that saved clients use. Each flag leaves when those clients are gone.
+pub struct Compatibility {
+    /// `read` and `wait` give the stored message with its nested `envelope`. Without this flag
+    /// they give the flat message of the contract.
+    pub envelope: bool,
+}
+
+/// Run one tool call for the route of `adapter`.
+pub fn call(
+    adapter: &impl Adapter,
+    profile: &Profile,
+    db: &Path,
+    deadline: Instant,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, Fault> {
+    adapter.check_open()?;
+    let mailbox = adapter.authorize(&[])?.mailbox;
+    if !profile.tools.contains(&tool) {
+        return Err((404, "tool_not_found"));
+    }
+    if !arguments.is_object() {
+        return Err(INVALID_FIELDS);
+    }
+    private_file::open_private_file(db)?;
+    let call = Call {
+        adapter,
+        profile,
+        db,
+        deadline,
+        mailbox: &mailbox,
+    };
+    match tool {
+        "p-999k_inbox" => call.inbox(&arguments),
+        "p-999k_recipients" => call.recipients(&arguments),
+        "p-999k_confirm_terminal" => call.confirm_terminal(fields(arguments)?),
+        "p-999k_wait" => call.wait(fields(arguments)?),
+        "p-999k_reply" => call.reply(fields(arguments)?),
+        "p-999k_send" => call.send(fields(arguments)?),
+        "p-999k_read" => call.read(fields(arguments)?),
+        READ_THREAD => call.read_thread(&arguments),
+        _ => Err((404, "tool_not_found")),
+    }
+}
+
+struct Call<'a, A> {
+    adapter: &'a A,
+    profile: &'a Profile,
+    db: &'a Path,
+    deadline: Instant,
+    mailbox: &'a str,
+}
+
+impl<A: Adapter> Call<'_, A> {
+    /// The authority for `operations`, for a request that is still open.
+    fn enter(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        self.adapter.check_open()?;
+        self.adapter.authorize(operations)
+    }
+
+    fn queue(&self) -> Result<Queue, Fault> {
+        Queue::open_existing(self.db).map_err(mapped)
+    }
+
+    fn inbox(&self, arguments: &Value) -> Result<Value, Fault> {
+        self.enter(&[Operation::Read])?;
+        let queue = self.queue()?;
+        inbox_page::list_with(
+            self.db,
+            self.mailbox,
+            arguments,
+            self.deadline,
+            || Ok(self.enter(&[Operation::Read])?.read_peers),
+            || Ok(()),
+            |id, peers| {
+                let observed = queue
+                    .observe_ordinary(id, self.mailbox)
+                    .map_err(mapped)
+                    .and_then(|message| self.visible(&queue, &message, peers));
+                match observed {
+                    Ok(()) => {}
+                    Err((404, _)) => return Ok(None),
+                    Err(fault) => return Err(fault),
+                }
+                let metadata = queue.ordinary_metadata(id, self.mailbox).map_err(mapped)?;
+                Ok((metadata["state"] != "dead_lettered")
+                    .then(|| inbox_page::metadata_fields(&metadata)))
+            },
+        )
+    }
+
+    fn recipients(&self, arguments: &Value) -> Result<Value, Fault> {
+        if arguments
+            .as_object()
+            .is_none_or(|fields| !fields.is_empty())
+        {
+            return Err(INVALID_FIELDS);
+        }
+        let mut recipients = self.enter(&[Operation::Send])?.send_peers;
+        // A comma separates the recipients of one send, so it is not part of a name here.
+        recipients.retain(|peer| {
+            peer != self.mailbox
+                && valid_name(peer)
+                && !peer.contains(',')
+                && accepts_requests(peer)
+        });
+        Ok(json!({"recipients":recipients,"connection_status":"unknown"}))
+    }
+
+    fn read_thread(&self, arguments: &Value) -> Result<Value, Fault> {
+        conversation::read_thread_tool(
+            self.db,
+            self.mailbox,
+            self.profile.request_bytes as i64,
+            arguments,
+            || Ok(self.enter(&[Operation::Read])?.read_peers),
+        )
+    }
+
+    fn wait(&self, wait: Wait) -> Result<Value, Fault> {
+        let original = wait.in_reply_to.as_deref();
+        if original.is_some_and(|id| id.is_empty() || id.len() > MAX_ID_BYTES) {
+            return Err(INVALID_FIELDS);
+        }
+        let select = match original {
+            Some(original) => Select::AnswerTo { original, after: 0 },
+            None => Select::Requests,
+        };
+        let found = open_mail::poll(
+            Instant::now() + Duration::from_millis(wait.timeout_ms),
+            self.deadline,
+            || (503, "check_incomplete"),
+            || self.adapter.check_open(),
+            || Ok(self.enter(&[Operation::Wait])?.read_peers),
+            |senders| {
+                let mut queue =
+                    Queue::open_existing_until(self.db, self.deadline).map_err(mapped)?;
+                if let Some(original) = original
+                    && !queue
+                        .sent_request_available(original, self.mailbox, senders)
+                        .map_err(mapped)?
+                {
+                    return Err(NOT_AVAILABLE);
+                }
+                queue
+                    .open_mail(self.mailbox, senders, select, self.deadline)
+                    .map_err(|fault| (503, fault.reason()))
+            },
+        )?;
+        let message = found
+            .map(|message| self.message(&self.queue()?, message))
+            .transpose()?;
+        Ok(json!({"message":message}))
+    }
+
+    fn read(&self, read: Read) -> Result<Value, Fault> {
+        let id = read.valid()?;
+        self.enter(&[Operation::Read])?;
+        let queue = self.queue()?;
+        let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
+        let peers = self.enter(&[Operation::Read])?.read_peers;
+        // `read` does not tell why it does not show a message.
+        self.visible(&queue, &message, &peers)
+            .map_err(|_| NOT_AVAILABLE)?;
+        self.message(&queue, message)
+    }
+
+    fn confirm_terminal(&self, read: Read) -> Result<Value, Fault> {
+        let id = read.valid()?;
+        let grants = [Operation::Reply, Operation::Read];
+        self.enter(&grants)?;
+        let refused = Refusal::default();
+        let duplicate = self
+            .queue()?
+            .confirm_terminal_checked(self.mailbox, id, |sender| {
+                refused.keep(self.enter(&grants).and_then(|authority| {
+                    if authority.read_peers.iter().any(|peer| peer == sender) {
+                        Ok(())
+                    } else {
+                        Err(NOT_AVAILABLE)
+                    }
+                }))
+            })
+            .map_err(|error| refused.or(terminal_confirmation_fault(error, mapped)))?;
+        Ok(json!({"state":"acknowledged","message_id":id,"duplicate":duplicate}))
+    }
+
+    fn reply(&self, reply: Reply) -> Result<Value, Fault> {
+        let id = reply.message_id;
+        if id.is_empty()
+            || id.len() > MAX_ID_BYTES
+            || reply.body.trim().is_empty()
+            || reply.body.len() > MAX_REPLY_BYTES
+        {
+            return Err(INVALID_FIELDS);
+        }
+        if self.profile.reply_table.is_some() {
+            // The reply of such a route needs its row in that table. Never store one without it.
+            return Err((503, "mailbox_not_prepared"));
+        }
+        self.enter(&[Operation::Reply])?;
+        let mut queue = self.queue()?;
+        let original = queue
+            .observe_ordinary(&id, self.mailbox)
+            .map_err(mapped)?
+            .envelope;
+        if original.in_reply_to.is_some() {
+            return Err((409, "reply_is_terminal"));
+        }
+        let permitted = || {
+            let authority = self.enter(&[Operation::Reply])?;
+            if authority.send_peers.contains(&original.sender) {
+                Ok(())
+            } else if authority.revoked_peers.contains(&original.sender) {
+                Err((403, "sender_revoked_or_mailbox_mismatch"))
+            } else {
+                Err((403, "sender_not_registered"))
+            }
+        };
+        permitted()?;
+        let refused = Refusal::default();
+        let stored = queue
+            .reply_unclaimed_checked(
+                self.mailbox,
+                &id,
+                Envelope {
+                    sender: self.mailbox.into(),
+                    recipient: original.sender.clone(),
+                    body: reply.body,
+                    correlation_id: Some(original.correlation_id.unwrap_or_else(|| id.clone())),
+                    in_reply_to: Some(id.clone()),
+                    idempotency_key: Some(format!("gw-reply-{id}")),
+                },
+                || refused.keep(permitted()),
+            )
+            .map_err(|error| refused.or(mapped(error)))?;
+        Ok(json!({"state":"replied","reply_id":stored.id}))
+    }
+
+    fn send(&self, send: Send) -> Result<Value, Fault> {
+        let correlation = send.correlation_id.as_deref();
+        if !valid_name(&send.recipient)
+            || !valid_name(&send.idempotency_key)
+            || correlation.is_some_and(|value| {
+                !valid_name(value) || !correlation_is_readable(self.mailbox, &send.recipient, value)
+            })
+            || deferred_mailbox::body(&send.body, self.profile.request_bytes).is_err()
+        {
+            return Err(INVALID_FIELDS);
+        }
+        let recipient = send.recipient.clone();
+        let parent = send.continue_from_message_id;
+        // To continue a conversation, the caller must also be able to read it.
+        let operations: &[Operation] = if parent.is_some() {
+            &[Operation::Send, Operation::Read]
+        } else {
+            &[Operation::Send]
+        };
+        let permitted = || {
+            let authority = self.enter(operations)?;
+            if !accepts_requests(&recipient) {
+                Err(FORBIDDEN)
+            } else if authority.send_peers.contains(&recipient) {
+                Ok(authority.read_peers)
+            } else if authority.revoked_peers.contains(&recipient) {
+                Err((403, "recipient_revoked_or_mailbox_mismatch"))
+            } else {
+                Err((403, "recipient_not_registered"))
+            }
+        };
+        let peers = permitted()?;
+        let refused = Refusal::default();
+        let authorize = || {
+            refused.keep(permitted().and_then(|current| {
+                if parent.is_some() && current != peers {
+                    Err((403, "thread_scope_changed"))
+                } else {
+                    Ok(())
+                }
+            }))
+        };
+        let envelope = Envelope {
+            sender: self.mailbox.into(),
+            recipient: send.recipient,
+            body: send.body,
+            correlation_id: send.correlation_id,
+            in_reply_to: None,
+            idempotency_key: Some(send.idempotency_key),
+        };
+        let mut queue = self.queue()?;
+        let sent = match parent.as_deref() {
+            Some(parent) => queue.continue_checked(
+                envelope,
+                parent,
+                ThreadScope {
+                    mailbox: self.mailbox,
+                    peers: &peers,
+                    request_bytes: self.profile.request_bytes as i64,
+                },
+                authorize,
+            ),
+            None => queue.send_checked(envelope, authorize),
+        }
+        .map_err(|error| refused.or(mapped(error)))?;
+        serde_json::to_value(sent).map_err(|_| (500, "internal_error"))
+    }
+
+    /// The sender is one of `peers`, and an answer belongs to a request of this mailbox.
+    fn visible(&self, queue: &Queue, message: &Message, peers: &[String]) -> Result<(), Fault> {
+        let e = &message.envelope;
+        if let Some(original) = &e.in_reply_to {
+            let original =
+                queue
+                    .observe_ordinary(original, &e.sender)
+                    .map_err(|error| match error {
+                        Error::Invalid(_) => NOT_AVAILABLE,
+                        error => mapped(error),
+                    })?;
+            let o = &original.envelope;
+            if o.in_reply_to.is_some()
+                || o.sender != self.mailbox
+                || e.correlation_id.as_ref()
+                    != Some(o.correlation_id.as_ref().unwrap_or(&original.id))
+            {
+                return Err(NOT_AVAILABLE);
+            }
+        }
+        if peers.contains(&e.sender) {
+            Ok(())
+        } else {
+            Err(NOT_AVAILABLE)
+        }
+    }
+
+    fn message(&self, queue: &Queue, message: Message) -> Result<Value, Fault> {
+        let internal = |_| (500, "internal_error");
+        if self.profile.compatibility.envelope {
+            let mut value = serde_json::to_value(&message).map_err(internal)?;
+            value["message_id"] = json!(message.id);
+            return Ok(value);
+        }
+        let mut value = queue
+            .ordinary_metadata(&message.id, self.mailbox)
+            .map_err(mapped)?;
+        value["body"] = json!(message.envelope.body);
+        value["created_at_ms"] = json!(message.created_at_ms);
+        Ok(value)
+    }
+}
+
+/// The reason of the adapter for a refusal inside a queue transaction. The queue itself has
+/// only its own errors.
+#[derive(Default)]
+struct Refusal(Cell<Option<Fault>>);
+impl Refusal {
+    fn keep(&self, checked: Result<(), Fault>) -> crate::Result<()> {
+        checked.map_err(|fault| {
+            self.0.set(Some(fault));
+            Error::Invalid("authorization_changed")
+        })
+    }
+    fn or(&self, other: Fault) -> Fault {
+        self.0.get().unwrap_or(other)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Send {
+    recipient: String,
+    continue_from_message_id: Option<String>,
+    body: String,
+    idempotency_key: String,
+    correlation_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    message_id: String,
+}
+impl Read {
+    fn valid(&self) -> Result<&str, Fault> {
+        if valid_name(&self.message_id) {
+            Ok(&self.message_id)
+        } else {
+            Err(INVALID_FIELDS)
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wait {
+    #[serde(default, deserialize_with = "wait_timeout_ms")]
+    timeout_ms: u64,
+    in_reply_to: Option<String>,
+}
+fn wait_timeout_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    crate::mcp_request::wait_milliseconds(&Value::deserialize(d)?)
+        .ok_or_else(|| serde::de::Error::custom("invalid wait timeout"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    message_id: String,
+    body: String,
+}
+
+fn fields<T: DeserializeOwned>(arguments: Value) -> Result<T, Fault> {
+    serde_json::from_value(arguments).map_err(|_| INVALID_FIELDS)
+}
+
+fn valid_name(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
+}
+
+/// The public error for a fault of the queue.
+pub fn mapped(error: Error) -> Fault {
+    match error {
+        Error::NotFound => NOT_AVAILABLE,
+        Error::Conflict => (409, "conflict"),
+        Error::Invalid(_) => (400, "invalid_input"),
+        _ => (503, "storage_unavailable"),
+    }
+}
+
+/// Keep the same hidden/not-found response as the existing boundary of each adapter.
+pub fn terminal_confirmation_fault(error: Error, mapped: fn(Error) -> Fault) -> Fault {
+    match error {
+        Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
+        Error::Invalid("existing_claim_requires_reconciliation") => {
+            (409, "existing_claim_requires_reconciliation")
+        }
+        Error::Invalid("invalid_terminal_relationship") => mapped(Error::NotFound),
+        other => mapped(other),
+    }
+}
+
+// Transaction machinery. Each caller keeps its validation, connection setup, replay
+// decisions and authorization timing.
 pub(crate) const PLAIN_MESSAGE: &str = "(m.in_reply_to IS NULL OR EXISTS (
  SELECT 1 FROM messages parent WHERE parent.id=m.in_reply_to
  AND parent.sender=m.recipient AND parent.recipient=m.sender AND parent.in_reply_to IS NULL
@@ -12,7 +531,7 @@ pub(crate) const PLAIN_MESSAGE: &str = "(m.in_reply_to IS NULL OR EXISTS (
  AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)";
 
 #[derive(Clone, Copy)]
-pub(crate) enum ReplyTable {
+pub enum ReplyTable {
     Muse,
     Grok,
     Dot,
@@ -129,3 +648,7 @@ pub(crate) fn commit_reply_on<E>(
     crate::trace_reply_commit(plan.original_id, plan.reply_id, plan.reply_new, ack_new);
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+#[path = "engine_tests.rs"]
+mod tests;

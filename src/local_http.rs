@@ -8,7 +8,10 @@ use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
 };
-use p_999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
+use p_999k::{
+    mailbox_engine::terminal_confirmation_fault, mcp_request::check_streamable_mailbox_body,
+    muse_mailbox,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -137,18 +140,6 @@ fn mapped(error: Error) -> Fault {
         Error::Json(_) | Error::Schema(_) => (500, "internal_error"),
     }
 }
-// Keep the same hidden/not-found response as each adapter's existing boundary.
-pub(crate) fn terminal_confirmation_fault(error: Error, mapped: fn(Error) -> Fault) -> Fault {
-    match error {
-        Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
-        Error::Invalid("existing_claim_requires_reconciliation") => {
-            (409, "existing_claim_requires_reconciliation")
-        }
-        Error::Invalid("invalid_terminal_relationship") => mapped(Error::NotFound),
-        other => mapped(other),
-    }
-}
-
 // Deferred adapters have their own exact-read body and field limits. Confirm
 // must not expose an ID that exact read would conceal.
 pub(crate) fn terminal_observation_fault(error: Fault) -> Fault {

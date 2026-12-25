@@ -1,0 +1,336 @@
+//! The engine contract, with an adapter that records each check.
+use super::*;
+use std::{cell::RefCell, os::unix::fs::PermissionsExt, path::PathBuf};
+
+const ME: &str = "project";
+const PEER: &str = "helper";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    Open,
+    Authorize,
+}
+
+struct Fake {
+    /// Each check, in order, with the operations of an authorization.
+    seen: RefCell<Vec<(Check, Vec<Operation>)>>,
+    /// The check with this number and all later ones refuse.
+    fails: Option<(usize, Check, Fault)>,
+    revoked: bool,
+}
+impl Fake {
+    fn new() -> Self {
+        Self {
+            seen: RefCell::default(),
+            fails: None,
+            revoked: false,
+        }
+    }
+    fn failing(number: usize, check: Check, fault: Fault) -> Self {
+        Self {
+            fails: Some((number, check, fault)),
+            ..Self::new()
+        }
+    }
+    fn see(&self, check: Check, operations: &[Operation]) -> Result<(), Fault> {
+        let mut seen = self.seen.borrow_mut();
+        seen.push((check, operations.to_vec()));
+        let number = seen.iter().filter(|(kind, _)| *kind == check).count();
+        match self.fails {
+            Some((first, kind, fault)) if kind == check && number >= first => Err(fault),
+            _ => Ok(()),
+        }
+    }
+    fn count(&self, check: Check) -> usize {
+        self.seen
+            .borrow()
+            .iter()
+            .filter(|(kind, _)| *kind == check)
+            .count()
+    }
+}
+impl Adapter for Fake {
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        self.see(Check::Authorize, operations)?;
+        let (active, revoked) = if self.revoked {
+            (vec![ME.into()], vec![PEER.into()])
+        } else {
+            (vec![ME.into(), PEER.into()], vec![])
+        };
+        Ok(Authority {
+            mailbox: ME.into(),
+            read_peers: active.clone(),
+            send_peers: active,
+            revoked_peers: revoked,
+        })
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        self.see(Check::Open, &[])
+    }
+}
+
+fn profile() -> Profile {
+    Profile {
+        tools: TOOLS.to_vec(),
+        reply_table: None,
+        request_bytes: 8192,
+        compatibility: Compatibility { envelope: true },
+    }
+}
+
+fn queue() -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let private = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    private(directory.path(), 0o700);
+    let db = directory.path().join("queue.db");
+    Queue::open(&db).unwrap();
+    private(&db, 0o600);
+    (directory, db)
+}
+
+fn envelope(sender: &str, recipient: &str) -> Envelope {
+    Envelope {
+        sender: sender.into(),
+        recipient: recipient.into(),
+        body: "synthetic".into(),
+        correlation_id: None,
+        in_reply_to: None,
+        idempotency_key: None,
+    }
+}
+
+fn store(db: &Path, envelope: Envelope) -> String {
+    let mut queue = Queue::open_existing(db).unwrap();
+    queue.send(envelope).unwrap().message.id
+}
+
+fn run(
+    adapter: &Fake,
+    profile: &Profile,
+    db: &Path,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, Fault> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    call(adapter, profile, db, deadline, tool, arguments)
+}
+
+fn rows(db: &Path) -> i64 {
+    Connection::open(db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_profile_permits_only_its_tools() {
+    let (_directory, db) = queue();
+    let narrow = Profile {
+        tools: vec!["p-999k_wait"],
+        ..profile()
+    };
+    for tool in TOOLS.into_iter().chain(["p-999k_other"]) {
+        let result = run(&Fake::new(), &narrow, &db, tool, json!({}));
+        if tool == "p-999k_wait" {
+            assert_eq!(result, Ok(json!({"message":null})));
+        } else {
+            assert_eq!(result, Err((404, "tool_not_found")), "{tool}");
+        }
+    }
+}
+
+#[test]
+fn a_closed_request_and_a_refused_credential_come_before_every_other_error() {
+    let (_directory, db) = queue();
+    for (check, fault) in [
+        (Check::Open, (499, "request_cancelled")),
+        (Check::Authorize, (401, "unauthorized")),
+    ] {
+        for tool in TOOLS.into_iter().chain(["p-999k_other"]) {
+            let adapter = Fake::failing(1, check, fault);
+            let result = run(&adapter, &profile(), &db, tool, json!({"unknown":1}));
+            assert_eq!(result, Err(fault), "{tool}");
+        }
+    }
+}
+
+/// Every tool asks for the operations that it uses. Refuse each later check in turn: the tool
+/// gives that fault, and no message or answer.
+#[test]
+fn each_tool_stops_at_each_refused_check() {
+    let (_directory, db) = queue();
+    let request = store(&db, envelope(PEER, ME));
+    let thread = Queue::open_existing(&db)
+        .unwrap()
+        .ordinary_metadata(&request, ME)
+        .unwrap()["conversation_id"]
+        .clone();
+    let mine = store(&db, envelope(ME, PEER));
+    let mut answer = envelope(PEER, ME);
+    answer.in_reply_to = Some(mine.clone());
+    answer.correlation_id = Some(mine.clone());
+    let answer = store(&db, answer);
+    let send = json!({"recipient":PEER,"body":"new","idempotency_key":"new"});
+    let mut continued = send.clone();
+    continued["continue_from_message_id"] = json!(request);
+    use Operation::*;
+    let cases: [(&str, Value, &[Operation]); 10] = [
+        ("p-999k_inbox", json!({}), &[Read]),
+        ("p-999k_recipients", json!({}), &[Send]),
+        ("p-999k_wait", json!({}), &[Wait]),
+        ("p-999k_wait", json!({"in_reply_to":mine}), &[Wait]),
+        ("p-999k_read", json!({"message_id":request}), &[Read]),
+        (READ_THREAD, json!({"conversation_id":thread}), &[Read]),
+        ("p-999k_send", send, &[Send]),
+        ("p-999k_send", continued, &[Send, Read]),
+        (
+            "p-999k_confirm_terminal",
+            json!({"message_id":answer}),
+            &[Reply, Read],
+        ),
+        (
+            "p-999k_reply",
+            json!({"message_id":request,"body":"done"}),
+            &[Reply],
+        ),
+    ];
+    for (tool, arguments, operations) in cases {
+        // Learn the number of checks on a copy, so that each refusal starts from the same rows.
+        let copy = db.with_file_name("copy.db");
+        let fresh = || {
+            std::fs::copy(&db, &copy).unwrap();
+        };
+        fresh();
+        let open = Fake::new();
+        let accepted = run(&open, &profile(), &copy, tool, arguments.clone());
+        assert!(accepted.is_ok(), "{tool} {arguments} {accepted:?}");
+        for (check, seen) in &open.seen.borrow()[2..] {
+            assert!(*check == Check::Open || seen == operations, "{tool}");
+        }
+        for (check, fault) in [
+            (Check::Authorize, (403, "revoked_for_test")),
+            (Check::Open, (499, "request_cancelled")),
+        ] {
+            for number in 1..=open.count(check) {
+                fresh();
+                let before = rows(&copy);
+                let adapter = Fake::failing(number, check, fault);
+                assert_eq!(
+                    run(&adapter, &profile(), &copy, tool, arguments.clone()),
+                    Err(fault),
+                    "{tool} {check:?} {number}"
+                );
+                assert_eq!(rows(&copy), before, "{tool} {check:?} {number}");
+                let acknowledged: i64 = Connection::open(&copy)
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM messages WHERE acknowledged_at_ms IS NOT NULL",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(acknowledged, 0, "{tool} {check:?} {number}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_revoked_peer_keeps_the_error_names() {
+    let (_directory, db) = queue();
+    let request = store(&db, envelope(PEER, ME));
+    let mine = store(&db, envelope(ME, PEER));
+    let revoked = Fake {
+        revoked: true,
+        ..Fake::new()
+    };
+    let send = |recipient: &str| json!({"recipient":recipient,"body":"x","idempotency_key":"k"});
+    for (tool, arguments, fault) in [
+        (
+            "p-999k_reply",
+            json!({"message_id":request,"body":"x"}),
+            (403, "sender_revoked_or_mailbox_mismatch"),
+        ),
+        (
+            "p-999k_send",
+            send(PEER),
+            (403, "recipient_revoked_or_mailbox_mismatch"),
+        ),
+        (
+            "p-999k_send",
+            send("stranger"),
+            (403, "recipient_not_registered"),
+        ),
+        (
+            "p-999k_read",
+            json!({"message_id":request}),
+            (404, "message_not_available"),
+        ),
+        (
+            "p-999k_wait",
+            json!({"in_reply_to":mine}),
+            (404, "message_not_available"),
+        ),
+    ] {
+        let result = run(&revoked, &profile(), &db, tool, arguments);
+        assert_eq!(result, Err(fault), "{tool}");
+    }
+    assert_eq!(rows(&db), 2);
+}
+
+#[test]
+fn the_request_limit_of_the_profile_applies_to_a_send() {
+    let (_directory, db) = queue();
+    let small = Profile {
+        request_bytes: 16,
+        ..profile()
+    };
+    let send =
+        |bytes: usize| json!({"recipient":PEER,"body":"x".repeat(bytes),"idempotency_key":"k"});
+    let result = run(&Fake::new(), &small, &db, "p-999k_send", send(17));
+    assert_eq!(result, Err((400, "invalid_fields")));
+    assert_eq!(rows(&db), 0);
+    run(&Fake::new(), &small, &db, "p-999k_send", send(16)).unwrap();
+    assert_eq!(rows(&db), 1);
+}
+
+/// A route with its own reply table must not get a reply without its row.
+#[test]
+fn a_profile_with_a_reply_table_stores_no_reply_yet() {
+    let (_directory, db) = queue();
+    let request = store(&db, envelope(PEER, ME));
+    let bound = Profile {
+        reply_table: Some(ReplyTable::Muse),
+        ..profile()
+    };
+    let arguments = json!({"message_id":request,"body":"done"});
+    assert_eq!(
+        run(&Fake::new(), &bound, &db, "p-999k_reply", arguments),
+        Err((503, "mailbox_not_prepared"))
+    );
+    assert_eq!(rows(&db), 1);
+}
+
+#[test]
+fn the_envelope_flag_selects_the_shape_of_a_message() {
+    let (_directory, db) = queue();
+    let request = store(&db, envelope(PEER, ME));
+    let read = |envelope| {
+        let profile = Profile {
+            compatibility: Compatibility { envelope },
+            ..profile()
+        };
+        let arguments = json!({"message_id":request});
+        run(&Fake::new(), &profile, &db, "p-999k_read", arguments).unwrap()
+    };
+    let nested = read(true);
+    assert_eq!(nested["message_id"], request);
+    assert_eq!(nested["envelope"]["body"], "synthetic");
+    let flat = read(false);
+    assert_eq!(flat["message_id"], request);
+    assert_eq!(flat["body"], "synthetic");
+    assert_eq!(flat["sender"], PEER);
+    assert!(flat.get("envelope").is_none());
+}

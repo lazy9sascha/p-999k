@@ -22,7 +22,7 @@ pub mod hub_http;
 pub mod inbox_page;
 pub mod logging;
 #[path = "mailbox/engine.rs"]
-mod mailbox_engine;
+pub mod mailbox_engine;
 pub mod mailbox_generation;
 use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply_on, insert_message};
 #[path = "mcp/catalog.rs"]
