@@ -1851,6 +1851,7 @@ fn every_route_gives_the_same_error_names() {
                 };
                 let [question, answer] = question_and_answer(p, "one");
                 let [other_question, held] = question_and_answer(p, "held");
+                let [buried_question, buried] = question_and_answer(p, "buried");
                 let linked = |name: &str| {
                     Row::new(id(name), p.id, "peer")
                         .set("in_reply_to", id("linked"))
@@ -1862,6 +1863,8 @@ fn every_route_gives_the_same_error_names() {
                     answer,
                     other_question,
                     claimed(held),
+                    buried_question,
+                    buried.set("dead_lettered_at_ms", 1_i64),
                     Row::new(id("done"), "peer", p.id),
                     claimed(Row::new(id("claimed"), "peer", p.id)),
                     Row::new(id("handled"), "peer", p.id).handled(),
@@ -1892,6 +1895,7 @@ fn every_route_gives_the_same_error_names() {
             ("reply", reply("handled"), "reconciliation_required"),
             ("reply", reply("linked"), "reconciliation_required"),
             ("reply", reply("one-answer"), "reply_is_terminal"),
+            ("reply", reply("buried-answer"), "message_not_available"),
             (
                 "confirm_terminal",
                 json!({"message_id":id("held-answer")}),

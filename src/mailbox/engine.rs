@@ -422,6 +422,10 @@ impl<A: Adapter> Call<'_, A> {
             .observe_ordinary(&id, self.mailbox)
             .map_err(mapped)?
             .envelope;
+        // A dead letter is not visible, so its kind does not show.
+        if queue.is_dead_lettered(&id, self.mailbox).map_err(mapped)? {
+            return Err(NOT_AVAILABLE);
+        }
         if original.in_reply_to.is_some() {
             return Err((409, "reply_is_terminal"));
         }
@@ -447,11 +451,18 @@ impl<A: Adapter> Call<'_, A> {
     /// The public error of a reply that the queue refused. The caller has access to the request.
     fn reply_fault(&self, queue: &Queue, id: &str, error: Error) -> Fault {
         match error {
-            Error::Conflict => match queue.has_one_answer(id, self.mailbox) {
-                Ok(true) => (409, "reply_conflict"),
-                Ok(false) => RECONCILE,
-                Err(error) => mapped(error),
-            },
+            Error::Conflict => {
+                // The transaction used a part of the request time.
+                let answered = queue
+                    .wait_for_locks_until(self.deadline)
+                    .and_then(|()| queue.has_one_answer(id, self.mailbox));
+                match answered {
+                    Ok(true) => (409, "reply_conflict"),
+                    Ok(false) | Err(Error::NotFound) => RECONCILE,
+                    Err(Error::Database(error)) if is_row_fault(&error) => RECONCILE,
+                    Err(_) => STORAGE,
+                }
+            }
             Error::Invalid(
                 "existing claim requires reconciliation"
                 | "original already acknowledged"
@@ -614,10 +625,12 @@ impl<A: Adapter> Call<'_, A> {
 /// damaged since then keeps its place in the result.
 fn delivery(queue: &Queue, id: &str, recipient: &str) -> Result<Value, Fault> {
     match queue.ordinary_metadata(id, recipient) {
-        Ok(found) if found["state"] != "dead_lettered" => Ok(found),
-        Err(Error::Database(error)) if !is_row_fault(&error) => Err(mapped(Error::Database(error))),
-        _ => Ok(json!({"state":"reconciliation_required"})),
+        Ok(found) if found["state"] != "dead_lettered" => return Ok(found),
+        Ok(_) | Err(Error::NotFound) => {}
+        Err(Error::Database(error)) if is_row_fault(&error) => {}
+        Err(_) => return Err(STORAGE),
     }
+    Ok(json!({"state":"reconciliation_required"}))
 }
 
 /// The message of the contract. All its fields are present, and an absent value is null.
