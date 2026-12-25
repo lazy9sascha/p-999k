@@ -48,12 +48,12 @@ wait {"in_reply_to":"unknown"} -> rpc {"code":-32602,"data":{"reason":"invalid_f
 wait {"timeout_ms":0,"x":1} -> rpc {"code":-32602,"data":{"reason":"invalid_fields"},"message":"invalid_fields"}
 wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"","timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
-wait {"in_reply_to":"unknown","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"unknown","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"in_reply_to":" ","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"in_reply_to":"\u001c","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
-wait {"in_reply_to":"bad id","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"<128 bytes>","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"bad id","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+wait {"in_reply_to":"<128 bytes>","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"in_reply_to":7,"timeout_ms":0} -> rpc {"code":-32602,"data":{"reason":"invalid_string"},"message":"invalid_string"}
 wait {"in_reply_to":null,"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
@@ -215,8 +215,8 @@ wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 inbox {} -> ok {"messages":[{"conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
 inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":null,"id":"one-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"two-question","correlation_id":null,"id":"two-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
 wait {"in_reply_to":"two-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","message_id":"two-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
-wait {"in_reply_to":"two-answer","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"unknown","timeout_ms":1} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"two-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+wait {"in_reply_to":"unknown","timeout_ms":1} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
 confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
 reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32009,"data":{"reason":"reply_is_terminal"},"message":"reply_is_terminal"}
@@ -399,11 +399,11 @@ read {"message_id":"early-answer"} -> ok {"body":"synthetic","conversation_id":"
 confirm_terminal {"message_id":"early-answer"} -> ok {"duplicate":false,"message_id":"early-answer","state":"acknowledged"}
 reply {"body":"done","message_id":"early-answer"} -> rpc {"code":-32009,"data":{"reason":"reply_is_terminal"},"message":"reply_is_terminal"}
 send {"body":"next","continue_from_message_id":"early-answer","idempotency_key":"next early-answer","recipient":"peer"} -> ok {"conversation_id":"early-question","duplicate":false,"message_id":"<id 13>","state":"queued"}
-wait {"in_reply_to":"foreign","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"foreign","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"sent","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"sent-to-revoked","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"revoked-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"stranger-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"sent-to-revoked","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+wait {"in_reply_to":"revoked-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+wait {"in_reply_to":"stranger-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"in_reply_to":"large-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"no-ack-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"early-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
@@ -549,7 +549,7 @@ inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 wait {"cursor":"one-answer","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 == one-question with sender=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 confirm_terminal {"message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 reply {"body":"done","message_id":"one-answer"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
@@ -1072,7 +1072,7 @@ recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","o
 inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":null}
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
 send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
@@ -1084,7 +1084,7 @@ recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","o
 inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
 read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":null}
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 read {"message_id":"request"} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}
 send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> rpc {"code":-32003,"data":{"reason":"recipient_not_authorized"},"message":"recipient_not_authorized"}

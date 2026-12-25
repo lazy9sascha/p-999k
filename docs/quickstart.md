@@ -96,6 +96,10 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
 - A linked message from the generic `/messages/send` or `/mcp` is not an answer, because it
   does not acknowledge the question. `p-999k_wait` with `in_reply_to` does not
   return it. Answer with `p-999k_reply`.
+- For Muse, Grok Bot and Dot, `p-999k_wait` with an `in_reply_to` that is
+  unknown, that another mailbox sent, or that went to a revoked peer gives the
+  error `message_not_available`. Before, it ended with a timeout. Remove such
+  an ID from the list of open questions.
 - Two linked answers to one question give the error `reconciliation_required`.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
 

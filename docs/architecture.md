@@ -317,7 +317,7 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`.
-- On the shared mailbox routes, the error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse, Grok Bot and Dot, the wait for such a question ends with a timeout. For Muse and Grok Bot, `p-999k_confirm_terminal` calls the error `not_found`.
+- The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies. For Muse and Grok Bot, `p-999k_confirm_terminal` calls the error `not_found`.
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives the same error for a request, an answer, a dead letter and a damaged message.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
 - Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.

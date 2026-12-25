@@ -849,7 +849,18 @@ fn a_held_lock_is_storage_busy_for_the_other_dot_tools() {
 fn dot_storage_faults_are_retryable_and_correlated() {
     let (_temp, mut queue, state) = fixture();
     let call = |id: Value, name: &str, args: Value| post(&state, TOKEN, id, name, args);
-    let filtered = |timeout_ms| json!({"timeout_ms":timeout_ms,"in_reply_to":"fixture-parent"});
+    let question = queue
+        .send(Envelope {
+            sender: "dot".into(),
+            recipient: "test-peer".into(),
+            body: "synthetic question".into(),
+            correlation_id: None,
+            in_reply_to: None,
+            idempotency_key: None,
+        })
+        .unwrap()
+        .message;
+    let filtered = |timeout_ms| json!({"timeout_ms":timeout_ms,"in_reply_to":question.id});
     let expected = |id: Value, reason| {
         json!({
             "jsonrpc":"2.0","id":id,

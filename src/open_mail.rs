@@ -44,6 +44,8 @@ impl Select<'_> {
 pub enum Fault {
     /// The request deadline stopped the check. This is never an empty result.
     Incomplete,
+    /// This mailbox did not send the original, or it went to a peer without access.
+    NotAvailable,
     /// The original or the answer that the caller named has a damaged stored value.
     Damaged,
     /// The original has more than one answer. The check does not select one of them.
@@ -56,6 +58,7 @@ impl Fault {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::Incomplete => "check_incomplete",
+            Self::NotAvailable => "message_not_available",
             Self::Damaged | Self::Storage(_) => "storage_unavailable",
             Self::TwoAnswers => "reconciliation_required",
             Self::NotPrepared => "mailbox_not_prepared",
@@ -201,6 +204,9 @@ pub(crate) fn first(
     within(connection, deadline, |c| match select {
         Select::Requests => Ok(oldest(c, Kind::Request)?.0),
         Select::AnswerTo { original, after } => {
+            if !queue_read::sent_request_available(c, original, mailbox, senders)? {
+                return Err(Fault::NotAvailable);
+            }
             // Do not report "no answer yet" when a damaged value hides the result.
             let adapter = adapter_of(mailbox);
             let readable = c

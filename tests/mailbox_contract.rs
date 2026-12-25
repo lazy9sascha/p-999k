@@ -1305,8 +1305,7 @@ fn refuses(profile: &HttpProfile, error: &str, name: &str) -> bool {
 }
 
 /// A request ID that `profile` cannot use gives one error, for each reason that it cannot.
-/// Muse and GrokBot call it `not_found` in a confirmation. The wait of Muse, GrokBot and Dot
-/// ends with a timeout.
+/// Muse and GrokBot call it `not_found` in a confirmation.
 #[test]
 fn a_route_does_not_show_which_original_exists() {
     let hub = Hub::start();
@@ -1324,6 +1323,10 @@ fn a_route_does_not_show_which_original_exists() {
                         .set("created_at_ms", "damaged".to_owned()),
                     Row::new(id("to-revoked"), p.id, "revoked"),
                     Row::new(id("to-stranger"), p.id, "stranger"),
+                    Row::new(id("my-answer"), p.id, "peer")
+                        .set("in_reply_to", id("from-peer"))
+                        .set("correlation_id", id("from-peer")),
+                    Row::new(id("from-peer"), "peer", p.id),
                 ]
             })
             .collect(),
@@ -1342,7 +1345,14 @@ fn a_route_does_not_show_which_original_exists() {
             ("confirm_terminal", received),
             (
                 "wait",
-                &["unknown", "foreign", "to-revoked", "to-stranger"][..],
+                &[
+                    "unknown",
+                    "foreign",
+                    "from-peer",
+                    "my-answer",
+                    "to-revoked",
+                    "to-stranger",
+                ][..],
             ),
         ] {
             for name in names {
@@ -1353,19 +1363,14 @@ fn a_route_does_not_show_which_original_exists() {
                     json!({"message_id":id})
                 };
                 let reply = hub.call(profile, tool, &arguments);
-                let shared = profile.adapter == Adapter::SharedMailbox;
-                let uniform = if tool == "wait" && !shared {
-                    reply.value == Ok(json!({"state":"timeout","message":null}))
-                } else {
-                    let hidden = match profile.adapter {
-                        Adapter::Muse | Adapter::Grok if tool == "confirm_terminal" => "not_found",
-                        _ => "message_not_available",
-                    };
-                    reply
-                        .value
-                        .as_ref()
-                        .is_err_and(|error| refuses(profile, error, hidden))
+                let hidden = match profile.adapter {
+                    Adapter::Muse | Adapter::Grok if tool == "confirm_terminal" => "not_found",
+                    _ => "message_not_available",
                 };
+                let uniform = reply
+                    .value
+                    .as_ref()
+                    .is_err_and(|error| refuses(profile, error, hidden));
                 if !uniform {
                     failures
                         .0

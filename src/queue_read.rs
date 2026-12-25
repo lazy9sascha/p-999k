@@ -100,6 +100,27 @@ pub(crate) fn ordinary(
     ).optional()
 }
 
+/// Whether `mailbox` sent this request to one of `recipients`. It gives one result for an
+/// unknown ID, the request of another mailbox and a request to a revoked peer, so that a
+/// caller cannot learn which one exists. A request with a damaged recipient or link still
+/// counts, because the wait reports that damage.
+pub(crate) fn sent_request_available(
+    connection: &Connection,
+    id: &str,
+    mailbox: &str,
+    recipients: &[String],
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2
+         AND typeof(m.in_reply_to)<>'text'
+         AND (typeof(m.recipient)<>'text'
+             OR m.recipient IN (SELECT value FROM json_each(?3)))
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id))",
+        params![id, mailbox, serde_json::json!(recipients).to_string()],
+        |row| row.get(0),
+    )
+}
+
 impl Queue {
     pub fn check_pending_limit(
         &self,
@@ -134,26 +155,6 @@ impl Queue {
         nonempty(id)?;
         nonempty(recipient)?;
         sender_of(&self.connection, id, recipient)
-    }
-    /// Whether `mailbox` sent this request to one of `recipients`. It gives one result for an
-    /// unknown ID, the request of another mailbox and a request to a revoked peer, so that a
-    /// caller cannot learn which one exists. A request with a damaged recipient or link still
-    /// counts, because the wait reports that damage.
-    pub fn sent_request_available(
-        &self,
-        id: &str,
-        mailbox: &str,
-        recipients: &[String],
-    ) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2
-             AND typeof(m.in_reply_to)<>'text'
-             AND (typeof(m.recipient)<>'text'
-                 OR m.recipient IN (SELECT value FROM json_each(?3)))
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id))",
-            params![id, mailbox, serde_json::to_string(recipients)?],
-            |row| row.get(0),
-        )?)
     }
     pub fn acknowledged_reply_id(&self, id: &str, recipient: &str) -> Result<Option<String>> {
         Ok(self

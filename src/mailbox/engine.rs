@@ -110,9 +110,8 @@ pub struct Compatibility {
     /// they give the flat message of the contract.
     pub envelope: bool,
     /// The registered mailboxes, Muse and GrokBot. They keep the names of their argument
-    /// errors, one name for each refused peer, `not_found`, and the `state` of a wait. A wait
-    /// for the answer to an unknown original ends with a timeout. A queue file that others can
-    /// read stops only `read_thread`.
+    /// errors, one name for each refused peer, `not_found`, and the `state` of a wait. A queue
+    /// file that others can read stops only `read_thread`.
     pub registered: bool,
     /// Dot. A send gives `state` and the IDs of the message, not the message. A wait has a
     /// `state`, and an absent `in_reply_to` is not in the result. An error keeps the detailed
@@ -405,13 +404,6 @@ impl<A: Adapter> Call<'_, A> {
                 }
                 let mut queue =
                     Queue::open_existing_until(self.db, self.deadline).map_err(mapped)?;
-                if let Some(original) = original
-                    && !queue
-                        .sent_request_available(original, self.mailbox, senders)
-                        .map_err(mapped)?
-                {
-                    return Err(NOT_AVAILABLE);
-                }
                 queue
                     .open_mail(self.mailbox, senders, select, self.deadline)
                     .map_err(|fault| deferred_fault(MailboxError::new(fault.reason())))?

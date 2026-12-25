@@ -1660,6 +1660,10 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
             assert_eq!(value["state"], "pending", "{value}");
             assert!(value["message"].is_null(), "{value}");
         };
+        let refused = |reply: Value| {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert_eq!(tool_text(&reply), json!({"error":"message_not_available"}));
+        };
         let send = |key: &str| {
             tool_text(&tool(
                 peer,
@@ -1740,9 +1744,9 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         pending(wait(peer, &decoy, 300));
         pending(wait(other.id, &target, 300));
         pending(wait(peer, &elsewhere, 300));
-        pending(wait(peer, "unknown-original", 0));
+        refused(wait(peer, "unknown-original", 0));
         for foreign in &earlier_targets {
-            pending(wait(peer, foreign, 0));
+            refused(wait(peer, foreign, 0));
         }
         earlier_targets.push(target.clone());
 
@@ -1790,7 +1794,7 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         let mut entries: Value = serde_json::from_slice(&original_registry).unwrap();
         entries[peer]["revoked"] = json!(true);
         private(&registry, &entries);
-        pending(wait(peer, &target, 300));
+        refused(wait(peer, &target, 300));
         fs::write(&registry, &original_registry).unwrap();
         let policy_path = fixture.home.path().join(sender.policy_file);
         let original_policy = fs::read(&policy_path).unwrap();

@@ -2,7 +2,7 @@ use p_999k::{
     AckResult, Envelope, Error, Message, Outcome, Queue, RpcState,
     conversation::{ThreadRead, ThreadScope},
     inbox_page, mailbox_generation,
-    open_mail::Select,
+    open_mail::{Fault, Select},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -181,11 +181,16 @@ fn same_public_mailbox_name_gets_new_history_without_erasing_old_rows() {
         ));
     }
     let original = old_outgoing.id.as_str();
-    for select in [Select::Requests, Select::AnswerTo { original, after: 0 }] {
+    let mut look = |select| {
         let deadline = Instant::now() + LEASE;
-        let found = queue.open_mail("cue", &["peer".into()], select, deadline);
-        assert!(found.unwrap().is_none());
-    }
+        queue.open_mail("cue", &["peer".into()], select, deadline)
+    };
+    assert!(look(Select::Requests).unwrap().is_none());
+    // The question belongs to the earlier mailbox.
+    assert!(matches!(
+        look(Select::AnswerTo { original, after: 0 }),
+        Err(Fault::NotAvailable)
+    ));
     assert!(queue.receive("cue", LEASE).unwrap().is_none());
     assert!(
         queue
