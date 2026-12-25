@@ -467,8 +467,9 @@ and inbox tools leave delivery state unchanged. A reply stores the answer and
 acknowledges the original in one SQLite transaction. The sender can
 acknowledge the answer separately with `p-999k_confirm_terminal`.
 Delivery to an Orca project chat happens after the relay reads the linked
-reply. A permitted send to the caller's own mailbox uses the same delivery
-rules. Recipient discovery can omit the caller or require a grant.
+reply. `p-999k_send` refuses the caller's own mailbox with `forbidden`, and
+`p-999k_recipients` never lists it. The generic routes accept a permitted send
+to the caller's own mailbox with the same delivery rules.
 
 For leased requests, the next claim moves an ordinary request to
 `dead_lettered` after five expired attempts. The queue keeps the stored request and its metadata. [Inspect dead-lettered requests](configuration.md#dead-letter-inspection)

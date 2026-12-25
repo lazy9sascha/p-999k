@@ -703,14 +703,10 @@ fn no_mailbox_is_its_own_recipient() {
     .finish();
 }
 
-/// A mailbox with a reply table is not its own peer, and the private routes accept no request.
 #[test]
-fn a_mailbox_with_a_reply_table_cannot_send_to_itself() {
+fn no_mailbox_can_send_to_itself() {
     let hub = Hub::start();
     on_every_route(|profile, failures| {
-        if !has_reply_table(profile) && !profile.private_only {
-            return;
-        }
         let sent = json!({"recipient":profile.id,"body":"hello","idempotency_key":"self"});
         let reply = hub.call(profile, "send", &sent).value;
         if !reply

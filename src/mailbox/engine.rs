@@ -522,9 +522,10 @@ impl<A: Adapter> Call<'_, A> {
         let permitted = || {
             let authority = self.enter(operations)?;
             let listed = |target: &&str| authority.send_peers.iter().any(|peer| peer == target);
+            // The authority of a route can list its own mailbox. No mailbox sends to itself.
             if targets
                 .iter()
-                .all(|target| accepts_requests(target) && listed(target))
+                .all(|target| *target != self.mailbox && accepts_requests(target) && listed(target))
             {
                 Ok(authority.read_peers)
             } else {
