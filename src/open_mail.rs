@@ -76,7 +76,7 @@ impl From<Error> for Fault {
 
 /// Only a wrong stored value is a fault of one row. A schema, disk or permission fault is
 /// an error of the whole check.
-fn is_row_fault(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_row_fault(error: &rusqlite::Error) -> bool {
     use rusqlite::Error::{
         FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
     };

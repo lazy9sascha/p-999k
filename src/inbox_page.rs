@@ -1,5 +1,8 @@
 //! Read-only metadata traversal. Continuation is not handoff, admission, claim or ACK.
-use crate::{Error, Queue, conversation::VISIBLE, mailbox_tools::ordinary_request_limit};
+use crate::{
+    Error, Queue, conversation::VISIBLE, mailbox_tools::ordinary_request_limit,
+    open_mail::is_row_fault,
+};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -118,6 +121,7 @@ fn read_sent(
     match queue.ordinary_metadata_within(id, recipient, request_bytes) {
         Ok(value) => Ok((value["state"] != "dead_lettered").then(|| metadata_fields(&value))),
         Err(Error::NotFound | Error::Invalid(_)) => Ok(None),
+        Err(Error::Database(error)) if is_row_fault(&error) => Ok(None),
         Err(Error::Database(error)) => Err(storage(error)),
         Err(_) => Err((503, "storage_unavailable")),
     }
@@ -370,11 +374,15 @@ fn list(
                 offset
             ],
             |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
+                let address = r
+                    .get::<_, Option<String>>(0)
+                    .and_then(|id| Ok(id.zip(Some(r.get::<_, String>(1)?))));
+                // A row without a readable address keeps its position on the page.
+                let address = match address {
+                    Err(error) if is_row_fault(&error) => None,
+                    address => address?,
+                };
+                Ok((address, r.get::<_, bool>(2)?))
             },
         )
         .map_err(storage)?
@@ -386,13 +394,13 @@ fn list(
     let mut messages = Vec::new();
     // Search must not let unreadable rows affect pagination based on their
     // bodies. Apply the match only after the row passes current observation.
-    for (id, recipient, matches_query) in candidates {
+    for (address, matches_query) in candidates {
         check_deadline(deadline)?;
         if senders(authorize()?) != allowed {
             return Err((403, "scope_changed"));
         }
         position.after += 1;
-        if let Some(id) = id {
+        if let Some((id, recipient)) = address {
             let message = if recipient == mailbox {
                 read(&id, &allowed)?
             } else {

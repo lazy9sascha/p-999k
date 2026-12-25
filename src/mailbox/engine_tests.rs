@@ -382,14 +382,27 @@ fn a_read_reports_a_damaged_original_only_for_a_permitted_sender() {
     }
 }
 
-/// The IDs that the inbox shows.
-fn inbox(db: &Path) -> Result<Vec<String>, Fault> {
-    let page = run(&Fake::new(), &profile(), db, "p-999k_inbox", json!({}))?;
+/// The IDs on one page of the inbox, and its continuation.
+fn page(db: &Path, arguments: Value) -> Result<(Vec<String>, Value), Fault> {
+    let page = run(&Fake::new(), &profile(), db, "p-999k_inbox", arguments)?;
     let messages = page["messages"].as_array().unwrap();
-    Ok(messages
+    let ids = messages
         .iter()
         .map(|message| message["id"].as_str().unwrap().into())
-        .collect())
+        .collect();
+    Ok((ids, page["next_continuation"].clone()))
+}
+
+fn inbox(db: &Path, scope: &str) -> Result<Vec<String>, Fault> {
+    page(db, json!({"scope":scope})).map(|(ids, _)| ids)
+}
+
+fn damage_id(db: &Path, id: &str) {
+    let changed = Connection::open(db)
+        .unwrap()
+        .execute("UPDATE messages SET id=X'ff00' WHERE id=?1", [id])
+        .unwrap();
+    assert_eq!(changed, 1);
 }
 
 #[test]
@@ -399,7 +412,7 @@ fn an_answer_to_a_damaged_original_does_not_stop_the_inbox() {
     let mine = store(&db, envelope(ME, PEER));
     store(&db, answer_to(&mine));
     damage(&db, &mine);
-    assert_eq!(inbox(&db), Ok(vec![good]));
+    assert_eq!(inbox(&db, "inbox"), Ok(vec![good]));
 }
 
 #[test]
@@ -407,30 +420,97 @@ fn a_damaged_request_does_not_stop_the_inbox() {
     let (_directory, db) = queue();
     let good = store(&db, envelope(PEER, ME));
     damage(&db, &store(&db, envelope(PEER, ME)));
-    assert_eq!(inbox(&db), Ok(vec![good]));
+    assert_eq!(inbox(&db, "inbox"), Ok(vec![good]));
 }
 
 #[test]
-fn only_a_fault_of_one_row_is_a_row_fault() {
-    use rusqlite::{Error as Sql, ErrorCode, ffi, types::Type};
-    let wrong_type = || Sql::InvalidColumnType(7, "created_at_ms".into(), Type::Text);
-    assert!(is_row_fault(&Error::Database(wrong_type())));
-    assert!(is_row_fault(&Error::Database(
-        Sql::IntegralValueOutOfRange(7, 0)
-    )));
-    assert!(is_row_fault(&Error::Invalid(
-        "invalid_terminal_relationship"
-    )));
-    for (code, extended) in [
-        (ErrorCode::Unknown, ffi::SQLITE_ERROR),
-        (ErrorCode::SystemIoFailure, ffi::SQLITE_IOERR),
-        (ErrorCode::PermissionDenied, ffi::SQLITE_PERM),
-        (ErrorCode::DatabaseBusy, ffi::SQLITE_BUSY),
-        (ErrorCode::OperationInterrupted, ffi::SQLITE_INTERRUPT),
-        (ErrorCode::DatabaseCorrupt, ffi::SQLITE_CORRUPT),
-    ] {
-        let fault = Sql::SqliteFailure(ffi::Error::new(extended), None);
-        assert!(!is_row_fault(&Error::Database(fault)), "{code:?}");
+fn a_damaged_sent_request_does_not_stop_the_inbox() {
+    let (_directory, db) = queue();
+    let good = store(&db, envelope(PEER, ME));
+    damage(&db, &store(&db, envelope(ME, PEER)));
+    assert_eq!(inbox(&db, "all"), Ok(vec![good]));
+}
+
+#[test]
+fn a_row_without_a_text_id_does_not_stop_the_inbox() {
+    let (_directory, db) = queue();
+    let good = store(&db, envelope(PEER, ME));
+    damage_id(&db, &store(&db, envelope(PEER, ME)));
+    for scope in ["inbox", "all"] {
+        assert_eq!(inbox(&db, scope), Ok(vec![good.clone()]), "{scope}");
     }
-    assert!(!is_row_fault(&Error::Schema(99)));
+}
+
+/// A skipped row keeps its position, so the next page neither repeats nor loses a row.
+#[test]
+fn two_pages_across_a_damaged_row_give_each_good_row_one_time() {
+    type Damage = fn(&Path, &str);
+    let damages: [(&str, Damage, Envelope); 3] = [
+        ("received ID", damage_id, envelope(PEER, ME)),
+        ("sent ID", damage_id, envelope(ME, PEER)),
+        ("sent time", damage, envelope(ME, PEER)),
+    ];
+    for (name, damage, bad) in damages {
+        for order in ["newest", "oldest"] {
+            let (_directory, db) = queue();
+            let mut wanted = vec![store(&db, envelope(PEER, ME))];
+            damage(&db, &store(&db, bad.clone()));
+            wanted.push(store(&db, envelope(PEER, ME)));
+            if order == "newest" {
+                wanted.reverse();
+            }
+            let mut arguments = json!({"scope":"all","order":order,"limit":1});
+            let (first, next) = page(&db, arguments.clone()).unwrap();
+            assert_eq!(first, wanted[..1], "{name} {order}");
+            // The damaged row and the last row are still in front of the reader.
+            assert!(next.as_str().unwrap().ends_with(":1:3"), "{name} {order}");
+            arguments["continuation"] = next;
+            let (second, next) = page(&db, arguments).unwrap();
+            assert_eq!(second, wanted[1..], "{name} {order}");
+            assert_eq!(next, Value::Null, "{name} {order}");
+        }
+    }
+}
+
+/// Muse, GrokBot and Dot use this page with their own read of a received row.
+#[test]
+fn a_page_of_the_other_routes_skips_the_same_rows() {
+    let (_directory, db) = queue();
+    let good = store(&db, envelope("muse", PEER));
+    damage(&db, &store(&db, envelope("muse", PEER)));
+    damage_id(&db, &store(&db, envelope("muse", PEER)));
+    let page = inbox_page::list_with(
+        &db,
+        "muse",
+        &json!({"scope":"all"}),
+        Instant::now() + Duration::from_secs(5),
+        || Ok(vec![PEER.into()]),
+        || Ok(()),
+        |_, _| Ok(None),
+    )
+    .unwrap();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["messages"][0]["id"], good);
+}
+
+#[test]
+fn only_a_wrong_stored_value_is_a_row_fault() {
+    use rusqlite::{Error as Sql, ffi, types::Type};
+    assert!(is_row_fault(&Sql::InvalidColumnType(
+        7,
+        "created_at_ms".into(),
+        Type::Text
+    )));
+    assert!(is_row_fault(&Sql::IntegralValueOutOfRange(7, 0)));
+    for code in [
+        ffi::SQLITE_ERROR,
+        ffi::SQLITE_IOERR,
+        ffi::SQLITE_PERM,
+        ffi::SQLITE_BUSY,
+        ffi::SQLITE_INTERRUPT,
+        ffi::SQLITE_CORRUPT,
+    ] {
+        let fault = Sql::SqliteFailure(ffi::Error::new(code), None);
+        assert!(!is_row_fault(&fault), "{code}");
+    }
 }

@@ -10,7 +10,7 @@ use crate::{
     deferred_mailbox, inbox_page,
     mailbox_catalog::accepts_requests,
     mailbox_tools::{READ_THREAD, correlation_is_readable},
-    open_mail::{self, Select},
+    open_mail::{self, Select, is_row_fault},
     private_file,
 };
 use rusqlite::{Connection, Transaction, params};
@@ -167,8 +167,8 @@ impl<A: Adapter> Call<'_, A> {
                     Ok(metadata) => Ok((metadata["state"] != "dead_lettered")
                         .then(|| inbox_page::metadata_fields(&metadata))),
                     // One bad row must not hide the others. Doctor counts the open ones.
-                    Err(Error::NotFound) => Ok(None),
-                    Err(error) if is_row_fault(&error) => Ok(None),
+                    Err(Error::NotFound | Error::Invalid(_)) => Ok(None),
+                    Err(Error::Database(error)) if is_row_fault(&error) => Ok(None),
                     Err(error) => Err(mapped(error)),
                 }
             },
@@ -499,24 +499,6 @@ fn fields<T: DeserializeOwned>(arguments: Value) -> Result<T, Fault> {
 
 fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
-}
-
-/// Only a wrong stored value or a broken limit is a fault of one row. A schema, disk,
-/// permission, lock or interrupt fault is an error of the whole page.
-fn is_row_fault(error: &Error) -> bool {
-    use rusqlite::Error::{
-        FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error,
-    };
-    matches!(
-        error,
-        Error::Invalid(_)
-            | Error::Database(
-                FromSqlConversionFailure(..)
-                    | IntegralValueOutOfRange(..)
-                    | InvalidColumnType(..)
-                    | Utf8Error(..)
-            )
-    )
 }
 
 /// The public error for a fault of the queue.
