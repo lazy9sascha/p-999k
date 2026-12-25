@@ -305,12 +305,19 @@ mailboxes in the first of these sources that applies:
    a warning and handles each registered mailbox as enabled.
 3. The last state of a foreground hub and the conventional policy files.
 
+The same source gives the registration: the `registration` of the manifest,
+the registration of the managed home, or `999k-cloud-registration.json` in the
+hub home. When the policy of Muse, Grok Bot or Dot has a `registration` path,
+doctor uses that file for the mailbox. If only a manifest names the
+registration, doctor cannot find it without `--profiles-file`.
+
 Staged local mailboxes (`init <agent>`, `serve-hub --mailbox-home`) are not
 in this check. Test one with a `p-999k_wait` call on its own route.
 
 | Field | Meaning | Action |
 | --- | --- | --- |
-| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. `mailbox_not_prepared` means that the reply table of an enabled mailbox is absent. | Check the queue database. Run doctor again. |
+| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. `mailbox_not_prepared` means that the reply table of an enabled mailbox is absent. `registration_unavailable` means that doctor cannot read the policy or the registration of an enabled mailbox. | Check the queue database. For `registration_unavailable`, check that the policy and the registration exist, are private and are valid. Run doctor again. |
+| `state: unavailable` | No mailbox was checked. This is the state of all storage checks, not of one mailbox. Doctor cannot use the manifest, the registration or the queue. | Read `warnings` and `queue.state`. Correct the file and run doctor again. |
 | `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
 | `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to empty its mailbox and to call `p-999k_confirm_terminal` for each answer. |

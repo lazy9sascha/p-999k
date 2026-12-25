@@ -633,11 +633,82 @@ fn storage_checks_warn_for_each_enabled_mailbox_without_its_reply_table() {
     );
     write(
         ".999k-lifecycle/profiles.json",
-        &json!({"port":54321,"registration":home.join("registry"),"relay_command":null,
-            "profiles":{"muse":{"phase":"active","policy":policy,
+        &json!({"port":54321,"registration":home.join("999k-cloud-registration.json"),
+            "relay_command":null,"profiles":{"muse":{"phase":"active","policy":policy,
                 "source":{"policy":policy,"route":"/muse/mcp"}}}}),
     );
     let (checks, warnings) = check(&[]);
     assert_eq!(checks["by_mailbox"]["muse"], failed);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+/// A manifest and a policy can name a registration of their own. Doctor uses that file,
+/// also when the conventional file is absent or says something else.
+#[test]
+fn storage_checks_use_the_registration_that_each_route_uses() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let write = |name: &str, value: &Value| {
+        let path = home.join(name);
+        private_file::replace_private(&path, value.to_string().as_bytes()).unwrap();
+        path
+    };
+    let db = home.join(QUEUE);
+    Queue::open(&db)
+        .unwrap()
+        .send(Envelope {
+            sender: "peer".into(),
+            recipient: "cue".into(),
+            body: BODY.into(),
+            correlation_id: None,
+            in_reply_to: None,
+            idempotency_key: None,
+        })
+        .unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE messages SET body=CAST(body AS BLOB)", [])
+        .unwrap();
+    let records = |revoked: bool| {
+        json!({"cue":{"mailbox":"cue","revoked":false},"muse":{"mailbox":"muse","revoked":false},
+            "peer":{"mailbox":"peer","revoked":revoked}})
+    };
+    let registry = write("custom-registry.json", &records(false));
+    let muse = write("custom-muse.json", &json!({"registration":registry}));
+    let cue = write("custom-cue.json", &json!({}));
+    let manifest = write(
+        "profiles.json",
+        &json!({"registration":registry,"profiles":[
+            {"adapter":"cue","route":"/cue/mcp","policy":cue},
+            {"adapter":"muse","route":"/muse/mcp","policy":muse}]}),
+    );
+    let check = || {
+        let state = doctor(home, &["--profiles-file", manifest.to_str().unwrap()]).1;
+        let text = state.to_string();
+        assert!(!text.contains("custom-"), "a private file name in stdout");
+        let warned = |peer: &str| {
+            let warnings = state["warnings"].as_array().unwrap();
+            warnings
+                .iter()
+                .any(|w| w["peer"] == peer && w["state"] == "degraded")
+        };
+        assert!(warned("cue") && warned("muse"), "{text}");
+        state["peers"]["storage_checks"].clone()
+    };
+    let expected = json!({"state":"checked","by_mailbox":{
+        "cue":{"state":"complete","damaged":1},
+        "muse":{"state":"failed","error":"mailbox_not_prepared"}}});
+    assert_eq!(check(), expected);
+    write("999k-cloud-registration.json", &records(true));
+    assert_eq!(check(), expected);
+
+    write("custom-registry.json", &json!([BODY]));
+    let failed = json!({"state":"failed","error":"registration_unavailable"});
+    assert_eq!(
+        check(),
+        json!({"state":"checked","by_mailbox":{"cue":failed,"muse":failed}})
+    );
 }

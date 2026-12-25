@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -193,11 +193,14 @@ fn relay_warning(relay: &Value) -> Option<PeerWarning> {
 }
 
 fn load_mailboxes(home: &Path) -> Result<Option<registration::Registrations>, ()> {
-    let path = file(home, crate::mailbox_startup::REGISTRATION);
-    if !present(&path)? {
+    load_registration(&file(home, crate::mailbox_startup::REGISTRATION))
+}
+
+fn load_registration(path: &Path) -> Result<Option<registration::Registrations>, ()> {
+    if !present(path)? {
         return Ok(None);
     }
-    registration::load_registrations(&path)
+    registration::load_registrations(path)
         .map(Some)
         .map_err(|_| ())
 }
@@ -520,7 +523,7 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
 /// Where doctor reads which mailboxes the hub serves, the most exact source first.
 enum Enabled {
     Manifest(Manifest),
-    Managed(BTreeSet<String>),
+    Managed(lifecycle::ActiveMailboxes),
     /// The managed state exists, but doctor cannot read it. Each mailbox can be in use.
     Unknown,
     /// The last state of a foreground hub. The conventional policy files also count.
@@ -540,16 +543,71 @@ impl Enabled {
         })
     }
     fn contains(&self, home: &Path, profile: &mailbox_catalog::HttpProfile) -> bool {
-        match self {
-            Self::Manifest(manifest) => selected_policy(home, Some(manifest), profile).is_some(),
-            Self::Managed(active) => active.contains(profile.id),
+        let served = match self {
+            Self::Manifest(_) | Self::Managed(_) => false,
             Self::Unknown => true,
-            Self::Foreground(state) => {
-                state["delivery_enabled"][profile.enabled_key] == true
-                    || selected_policy(home, None, profile).is_some()
-            }
+            Self::Foreground(state) => state["delivery_enabled"][profile.enabled_key] == true,
+        };
+        served || self.policy(home, profile).is_some()
+    }
+    fn policy(&self, home: &Path, profile: &mailbox_catalog::HttpProfile) -> Option<PathBuf> {
+        match self {
+            Self::Manifest(manifest) => selected_policy(home, Some(manifest), profile),
+            Self::Managed(active) => active.policies.get(profile.id).cloned(),
+            Self::Unknown => None,
+            Self::Foreground(_) => selected_policy(home, None, profile),
         }
     }
+    /// The registration of each route whose policy does not name one.
+    fn registration(&self, home: &Path) -> PathBuf {
+        match self {
+            Self::Manifest(manifest) => manifest.registration().into(),
+            Self::Managed(active) => active.registration.clone(),
+            Self::Unknown | Self::Foreground(_) => file(home, crate::mailbox_startup::REGISTRATION),
+        }
+    }
+    /// The registration that the policy of Muse, GrokBot or Dot names. The routes refuse a
+    /// relative path, so this does too. A policy that cannot be read hides the path.
+    fn own_registration(
+        &self,
+        home: &Path,
+        profile: &mailbox_catalog::HttpProfile,
+    ) -> Result<Option<PathBuf>, ()> {
+        use mailbox_catalog::Adapter::{Dot, Grok, Muse};
+        let Some(policy) = self
+            .policy(home, profile)
+            .filter(|_| matches!(profile.adapter, Muse | Grok | Dot))
+        else {
+            return Ok(None);
+        };
+        match read_private_json_value(&policy)?
+            .ok_or(())?
+            .get("registration")
+        {
+            None | Some(Value::Null) => Ok(None),
+            Some(path) => path
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(Some)
+                .ok_or(()),
+        }
+    }
+}
+
+/// The mailboxes that can be checked with one registration. None means that it is absent.
+fn load_active(path: &Path) -> Result<Option<Vec<String>>, ()> {
+    Ok(load_registration(path)?.as_ref().map(active_ids))
+}
+
+/// The active mailboxes of one registration, which are also its permitted senders.
+fn active_ids(registry: &registration::Registrations) -> Vec<String> {
+    registry
+        .0
+        .iter()
+        .filter(|(id, entry)| !entry.revoked && **id == entry.mailbox)
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Run the check behind `p-999k_wait` for each registered mailbox, read-only. It proves
@@ -568,23 +626,39 @@ fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<Peer
     if matches!(enabled, Enabled::Unknown) {
         warnings.push(file_warning("hub", "the managed profiles.json"));
     }
-    let Ok(registry) = load_mailboxes(home) else {
-        return (json!({"state":"unavailable"}), warnings);
-    };
-    if Queue::check_readable(&db).is_err() {
+    let shared = load_active(&enabled.registration(home));
+    // Without the managed state, only the conventional file tells which mailboxes exist.
+    if matches!(enabled, Enabled::Unknown) && !matches!(shared, Ok(Some(_)))
+        || Queue::check_readable(&db).is_err()
+    {
         return (json!({"state":"unavailable"}), warnings);
     }
-    let active: Vec<String> = registry
-        .into_iter()
-        .flat_map(|registry| registry.0)
-        .filter(|(id, entry)| !entry.revoked && *id == entry.mailbox)
-        .map(|(id, _)| id)
-        .collect();
     let mut by_mailbox = BTreeMap::new();
     for profile in mailbox_catalog::http_profiles() {
-        if profile.adapter == mailbox_catalog::Adapter::Receiver
-            || !active.iter().any(|id| id == profile.id)
-        {
+        if profile.adapter == mailbox_catalog::Adapter::Receiver {
+            continue;
+        }
+        let served = enabled.contains(home, profile);
+        let active = match enabled.own_registration(home, profile) {
+            Ok(None) => shared.clone(),
+            Ok(Some(path)) => load_active(&path),
+            Err(()) => Err(()),
+        };
+        let Ok(Some(active)) = active else {
+            if served {
+                warnings.push(PeerWarning {
+                    peer: profile.id.to_owned(),
+                    state: PeerLiveness::Degraded,
+                    hint: "Cannot read the registration that this mailbox uses, so its storage check did not run. Check that its policy and its registration exist, are private and are valid.".to_owned(),
+                });
+                by_mailbox.insert(
+                    profile.id,
+                    json!({"state":"failed","error":"registration_unavailable"}),
+                );
+            }
+            continue;
+        };
+        if !active.iter().any(|id| id == profile.id) {
             continue;
         }
         let mut warn = |state, hint| {
@@ -601,9 +675,8 @@ fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<Peer
             Duration::from_secs(STALE_UNCLAIMED_SECS as u64),
             Instant::now() + STORAGE_CHECK_BUDGET,
         );
-        let enabled = enabled.contains(home, profile);
         let entry = match checked {
-            Err(open_mail::Fault::NotPrepared) if !enabled => json!({"state":"not_prepared"}),
+            Err(open_mail::Fault::NotPrepared) if !served => json!({"state":"not_prepared"}),
             Ok(found) => {
                 if found.damaged > 0 {
                     warn(
@@ -639,6 +712,14 @@ fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<Peer
         };
         by_mailbox.insert(profile.id, entry);
     }
+    if by_mailbox.is_empty() && shared.is_err() {
+        warnings.push(PeerWarning {
+            peer: "hub".to_owned(),
+            state: PeerLiveness::Degraded,
+            hint: "Cannot read the mailbox registration, so the storage checks did not run. Check that it is private and valid.".to_owned(),
+        });
+        return (json!({"state":"unavailable"}), warnings);
+    }
     (json!({"state":"checked","by_mailbox":by_mailbox}), warnings)
 }
 
@@ -672,12 +753,7 @@ fn mailboxes(home: &Path) -> Result<Value, ()> {
     let Some(registry) = load_mailboxes(home)? else {
         return Ok(json!({"state":"absent"}));
     };
-    let active = registry
-        .0
-        .iter()
-        .filter(|(id, entry)| !entry.revoked && **id == entry.mailbox)
-        .count();
-    Ok(json!({"state":"configured","active_count":active}))
+    Ok(json!({"state":"configured","active_count":active_ids(&registry).len()}))
 }
 
 fn grok_config(home: &Path) -> Result<Value, ()> {
@@ -1524,9 +1600,11 @@ mod tests {
         let dir = peer_home("muse");
         let home = dir.path();
         let state = home.join(".999k-lifecycle/profiles.json");
+        let registration = home.join(crate::mailbox_startup::REGISTRATION);
+        private_file::replace_private(&home.join("custom.json"), b"{}").unwrap();
         let managed = |phase: &str| {
             let policy = home.join("custom.json");
-            let text = json!({"port":54321,"registration":home.join("registry"),
+            let text = json!({"port":54321,"registration":registration,
                 "relay_command":null,"profiles":{"muse":{"phase":phase,"policy":policy,
                 "source":{"policy":policy,"route":"/muse/mcp"}}}})
             .to_string();
@@ -1549,6 +1627,155 @@ mod tests {
         // One warning for the file, and one for the table that can be necessary.
         private_file::replace_private(&state, b"{").unwrap();
         assert_eq!(unprepared(home, None), (failed(), 2));
+    }
+
+    /// Move the registration of `peer_home` to a path that only the hub setup names.
+    fn custom_registration(home: &Path) -> std::path::PathBuf {
+        let custom = home.join("custom-registry.json");
+        std::fs::rename(home.join(crate::mailbox_startup::REGISTRATION), &custom).unwrap();
+        custom
+    }
+
+    fn unavailable() -> Value {
+        json!({"state":"failed","error":"registration_unavailable"})
+    }
+
+    #[test]
+    fn storage_checks_use_the_registration_of_the_selected_manifest() {
+        let dir = peer_home("cue");
+        let home = &dir.path().canonicalize().unwrap();
+        let write = |name: &str, value: Value| {
+            private_file::replace_private(&home.join(name), value.to_string().as_bytes()).unwrap();
+            home.join(name)
+        };
+        send_old(home, "cue");
+        rusqlite::Connection::open(home.join(QUEUE))
+            .unwrap()
+            .execute("UPDATE messages SET body=X'ff00'", [])
+            .unwrap();
+        let entry = |name: &str, revoked: bool| json!({"mailbox":name,"revoked":revoked});
+        let registry = custom_registration(home);
+        // Muse reads the path in its own policy, not the path in the manifest.
+        let muse = write(
+            "muse-registry.json",
+            json!({"muse":entry("muse", false),"orca":entry("orca", false)}),
+        );
+        let muse = write("muse.json", json!({ "registration": muse }));
+        let cue = write("cue.json", json!({}));
+        let manifest = write(
+            "profiles.json",
+            json!({"registration":registry,"profiles":[
+                {"adapter":"cue","route":"/cue/mcp","policy":cue},
+                {"adapter":"muse","route":"/muse/mcp","policy":muse}]}),
+        );
+        let expected = json!({"state":"checked","by_mailbox":{
+            "cue":{"state":"complete","damaged":1},"muse":failed()}});
+        let check = || {
+            let (checks, warnings) = storage_checks(home, Some(&manifest));
+            assert!(!json!(warnings).to_string().contains(home.to_str().unwrap()));
+            let mut peers: Vec<_> = warnings.into_iter().map(|w| w.peer).collect();
+            peers.sort();
+            (checks, peers)
+        };
+        assert_eq!(
+            check(),
+            (expected.clone(), vec!["cue".into(), "muse".into()])
+        );
+        // An old conventional file changes nothing.
+        write(
+            crate::mailbox_startup::REGISTRATION,
+            json!({"cue":entry("cue", false),"muse":entry("muse", true),"orca":entry("orca", true)}),
+        );
+        assert_eq!(check(), (expected, vec!["cue".into(), "muse".into()]));
+
+        // The file of the shared routes is bad. Muse does not use it.
+        write("custom-registry.json", json!(["private-fixture"]));
+        assert_eq!(
+            check(),
+            (
+                json!({"state":"checked","by_mailbox":{"cue":unavailable(),"muse":failed()}}),
+                vec!["cue".into(), "muse".into()]
+            )
+        );
+    }
+
+    #[test]
+    fn storage_checks_use_the_registration_of_a_managed_home() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let registry = custom_registration(home);
+        let policy = home.join("custom.json");
+        let write = |path: &Path, value: Value| {
+            private_file::replace_private(path, value.to_string().as_bytes()).unwrap();
+        };
+        let managed = |registration: &Path| {
+            write(
+                &home.join(".999k-lifecycle/profiles.json"),
+                json!({"port":54321,"registration":registration,"relay_command":null,
+                    "profiles":{"muse":{"phase":"active","policy":policy,
+                    "source":{"policy":policy,"route":"/muse/mcp"}}}}),
+            );
+        };
+        let absent = home.join("absent-registry.json");
+        // The policy has no path of its own, so the managed path applies.
+        write(&policy, json!({}));
+        managed(&registry);
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        managed(&absent);
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+        // The path in the policy applies before the managed path.
+        write(&policy, json!({ "registration": registry }));
+        assert_eq!(unprepared(home, None), (failed(), 1));
+    }
+
+    #[test]
+    fn storage_checks_report_a_registration_that_cannot_be_read() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let conventional = home.join(crate::mailbox_startup::REGISTRATION);
+        let policy = home.join(mailbox_catalog::http_by_id("muse").unwrap().policy_file);
+        let bad = home.join("bad-registry.json");
+        private_file::replace_private(&bad, b"{").unwrap();
+        let set = |value: Value| {
+            private_file::replace_private(&policy, value.to_string().as_bytes()).unwrap();
+        };
+        // The conventional file is good, but the policy selects a different one.
+        for registration in [
+            json!(home.join("absent-registry.json")),
+            json!(bad),
+            json!(crate::mailbox_startup::REGISTRATION),
+            json!(1),
+        ] {
+            set(json!({ "registration": registration }));
+            let (checks, warnings) = storage_checks(home, None);
+            assert_eq!(
+                checks["by_mailbox"]["muse"],
+                unavailable(),
+                "{registration}"
+            );
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].state, PeerLiveness::Degraded);
+            let hint = &warnings[0].hint;
+            assert!(!hint.contains(home.to_str().unwrap()) && !hint.contains(".json"));
+        }
+        // Doctor cannot know which registration a policy selects that it cannot read.
+        private_file::replace_private(&policy, b"{").unwrap();
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+
+        set(json!({}));
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        std::fs::remove_file(&conventional).unwrap();
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+        // Without an enabled mailbox, no registration is necessary.
+        std::fs::remove_file(&policy).unwrap();
+        assert_eq!(
+            storage_checks(home, None),
+            (json!({"state":"checked","by_mailbox":{}}), vec![])
+        );
+        private_file::replace_private(&conventional, b"{").unwrap();
+        let (checks, warnings) = storage_checks(home, None);
+        assert_eq!(checks, json!({"state":"unavailable"}));
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

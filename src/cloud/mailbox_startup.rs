@@ -129,6 +129,7 @@ fn deserialize_wake_files_dir<'de, D: serde::Deserializer<'de>>(
 pub(crate) struct Manifest {
     source: std::path::PathBuf,
     fingerprint: String,
+    registration: PathBuf,
     profiles: Vec<Binding>,
 }
 
@@ -213,6 +214,7 @@ impl Manifest {
         Ok(Self {
             source: path.into(),
             fingerprint,
+            registration,
             profiles,
         })
     }
@@ -222,6 +224,10 @@ impl Manifest {
     }
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+    /// The registration of the shared routes. Muse, GrokBot and Dot name one in their policy.
+    pub(crate) fn registration(&self) -> &Path {
+        &self.registration
     }
 
     pub(crate) fn route(&self, profile: &catalog::HttpProfile) -> Option<&str> {

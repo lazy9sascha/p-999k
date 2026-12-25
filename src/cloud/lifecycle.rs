@@ -22,7 +22,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
     os::{
@@ -535,12 +535,23 @@ fn optional_registry(home: &Path) -> io::Result<Option<Registry>> {
     }
 }
 
+/// What the hub of a managed home serves.
+pub(crate) struct ActiveMailboxes {
+    pub(crate) registration: PathBuf,
+    /// The policy of each active mailbox.
+    pub(crate) policies: BTreeMap<String, PathBuf>,
+}
+
 /// The active mailboxes of a managed home. None means that this home is not managed.
-pub(crate) fn active_mailboxes(home: &Path) -> io::Result<Option<BTreeSet<String>>> {
-    Ok(optional_registry(home)?.map(|state| {
-        let active =
-            |(name, profile): (String, Profile)| (profile.phase == Phase::Active).then_some(name);
-        state.profiles.into_iter().filter_map(active).collect()
+pub(crate) fn active_mailboxes(home: &Path) -> io::Result<Option<ActiveMailboxes>> {
+    Ok(optional_registry(home)?.map(|state| ActiveMailboxes {
+        registration: state.registration,
+        policies: state
+            .profiles
+            .into_iter()
+            .filter(|(_, profile)| profile.phase == Phase::Active)
+            .map(|(name, profile)| (name, profile.policy))
+            .collect(),
     }))
 }
 
