@@ -4,6 +4,7 @@ use p_999k::{
     grok_mailbox,
     mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
+    mailbox_waits::WaitRooms,
     mcp_request::{accepted_cancellation, check_streamable_mailbox_body},
 };
 use rmcp::{
@@ -11,7 +12,6 @@ use rmcp::{
     model::{ErrorCode, RequestId},
 };
 use std::{
-    cell::Cell,
     collections::HashMap,
     io,
     path::PathBuf,
@@ -33,7 +33,7 @@ pub(super) struct GrokState {
     db: PathBuf,
     policy: PathBuf,
     deadline: Option<Instant>,
-    waiting: AtomicBool,
+    waits: Arc<WaitRooms>,
     active: Mutex<HashMap<RequestId, Arc<AtomicBool>>>,
 }
 struct ActiveGrokRequest<'a> {
@@ -46,12 +46,6 @@ impl Drop for ActiveGrokRequest<'_> {
         if let Ok(mut active) = self.state.active.lock() {
             active.remove(&self.key);
         }
-    }
-}
-struct GrokWaitGuard<'a>(&'a AtomicBool);
-impl Drop for GrokWaitGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
     }
 }
 impl GrokState {
@@ -69,12 +63,17 @@ impl GrokState {
             "grok-bot",
         )
     }
-    pub(super) fn new(db: PathBuf, policy: PathBuf, deadline: Option<Instant>) -> Self {
+    pub(super) fn new(
+        db: PathBuf,
+        policy: PathBuf,
+        deadline: Option<Instant>,
+        waits: Arc<WaitRooms>,
+    ) -> Self {
         Self {
             db,
             policy,
             deadline,
-            waiting: AtomicBool::new(false),
+            waits,
             active: Mutex::new(HashMap::new()),
         }
     }
@@ -103,8 +102,6 @@ struct GrokRoute<'a> {
     authorization: &'a [Vec<u8>],
     active: &'a ActiveGrokRequest<'a>,
     deadline: Instant,
-    /// Held to the end of a call that can block.
-    waiting: Cell<Option<GrokWaitGuard<'a>>>,
 }
 impl engine::Adapter for GrokRoute<'_> {
     /// Load the policy and the registration at each check, not one time for each request.
@@ -141,13 +138,8 @@ impl engine::Adapter for GrokRoute<'_> {
         }
         Ok(())
     }
-    /// A check with no wait does not come here, so it never meets a blocking wait.
-    fn start_wait(&self) -> Result<(), Fault> {
-        if self.state.waiting.swap(true, Ordering::AcqRel) {
-            return Err((409, "wait_busy"));
-        }
-        self.waiting.set(Some(GrokWaitGuard(&self.state.waiting)));
-        Ok(())
+    fn waits(&self) -> &WaitRooms {
+        &self.state.waits
     }
 }
 
@@ -186,7 +178,6 @@ pub(super) fn dispatch_grok(
                 authorization,
                 active,
                 deadline,
-                waiting: Cell::default(),
             };
             engine::call(
                 &route,
@@ -303,7 +294,7 @@ mod grok_authority_tests {
             &json!({"principal":"grok-bot","mailbox":"grok-bot","token_sha256":hash,
             "operations":["wait"],"enabled":true,"expires_at_ms":u64::MAX,"registration":registry}),
         );
-        let state = GrokState::new(db, policy, None);
+        let state = GrokState::new(db, policy, None, Arc::default());
         let cancel =
             br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"42"}}"#;
         let wait = br#"{"jsonrpc":"2.0","id":"42","method":"tools/call","params":{"name":"p-999k_wait","arguments":{"timeout_ms":10000}}}"#;
@@ -311,7 +302,7 @@ mod grok_authority_tests {
         thread::scope(|scope| {
             let in_flight = scope.spawn(|| send("public-fixture", ACCEPT, wait));
             let until = Instant::now() + Duration::from_secs(3);
-            while !state.waiting.load(Ordering::Acquire) {
+            while state.waits.active() == 0 {
                 assert!(Instant::now() < until && !in_flight.is_finished());
                 thread::sleep(Duration::from_millis(10));
             }
@@ -341,7 +332,7 @@ mod grok_authority_tests {
                 in_flight.join().unwrap().unwrap_err(),
                 (499, "request_cancelled")
             );
-            assert!(!state.waiting.load(Ordering::Acquire));
+            assert_eq!(state.waits.active(), 0);
         });
     }
 
@@ -362,7 +353,7 @@ mod grok_authority_tests {
             db: db.clone(),
             policy: policy_path.clone(),
             deadline: None,
-            waiting: AtomicBool::new(false),
+            waits: Arc::default(),
             active: Mutex::new(HashMap::new()),
         };
         let active = state.begin(RequestId::String("test".into())).unwrap();
@@ -374,7 +365,6 @@ mod grok_authority_tests {
                 authorization: &auth,
                 active: &active,
                 deadline,
-                waiting: Cell::default(),
             };
             let profile = grok_mailbox::profile();
             engine::call(&route, &profile, &db, deadline, name, args)
@@ -568,7 +558,7 @@ mod grok_authority_tests {
             &json!({"principal":"grok-bot","mailbox":"grok-bot","token_sha256":hash,
             "operations":["reply"],"enabled":true,"expires_at_ms":u64::MAX,"registration":registry}),
         );
-        let state = GrokState::new(db.clone(), policy, None);
+        let state = GrokState::new(db.clone(), policy, None, Arc::default());
         let active = state.begin(RequestId::String("revoked".into())).unwrap();
         let authorization = [b"Bearer public-fixture".to_vec()];
         revoke_during_a_reply(
@@ -589,7 +579,6 @@ mod grok_authority_tests {
                 authorization: &authorization,
                 active: &active,
                 deadline,
-                waiting: Cell::default(),
             },
         );
     }

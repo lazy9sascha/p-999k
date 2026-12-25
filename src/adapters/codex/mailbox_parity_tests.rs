@@ -26,7 +26,7 @@ fn context() -> Context<'static> {
     Context::new(Instant::now() + Duration::from_secs(10), &|| false)
 }
 /// A mailbox with its own reply table and one permitted peer.
-struct Deferred<'a>(&'a str);
+struct Deferred<'a>(&'a str, WaitRooms);
 impl engine::Adapter for Deferred<'_> {
     fn authorize(&self, _: &[Operation]) -> Result<Authority, Fault> {
         Ok(Authority {
@@ -39,6 +39,9 @@ impl engine::Adapter for Deferred<'_> {
     fn check_open(&self) -> Result<(), Fault> {
         Ok(())
     }
+    fn waits(&self) -> &WaitRooms {
+        &self.1
+    }
 }
 fn deferred_reply(
     mailbox: &str,
@@ -50,7 +53,7 @@ fn deferred_reply(
     let deadline = Instant::now() + Duration::from_secs(10);
     let arguments = json!({"message_id":id,"body":body});
     engine::call(
-        &Deferred(mailbox),
+        &Deferred(mailbox, WaitRooms::default()),
         &profile,
         db,
         deadline,

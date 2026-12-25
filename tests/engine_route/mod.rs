@@ -4,6 +4,7 @@
 use p_999k::{
     dot_mailbox, grok_mailbox,
     mailbox_engine::{self as engine, Adapter, Authority, Fault, Operation, Profile},
+    mailbox_waits::WaitRooms,
     muse_mailbox,
 };
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 struct Route<'a, F> {
     mailbox: &'a str,
     authorize: RefCell<F>,
+    waits: WaitRooms,
 }
 impl<F: FnMut() -> Result<Vec<String>>> Adapter for Route<'_, F> {
     fn authorize(&self, operations: &[Operation]) -> std::result::Result<Authority, Fault> {
@@ -36,6 +38,9 @@ impl<F: FnMut() -> Result<Vec<String>>> Adapter for Route<'_, F> {
     }
     fn check_open(&self) -> std::result::Result<(), Fault> {
         Ok(())
+    }
+    fn waits(&self) -> &WaitRooms {
+        &self.waits
     }
 }
 
@@ -59,6 +64,7 @@ pub fn call(
     let route = Route {
         mailbox,
         authorize: RefCell::new(authorize),
+        waits: WaitRooms::default(),
     };
     let tool = format!("p-999k_{tool}");
     engine::call(&route, &profile(mailbox), db, deadline, &tool, arguments)

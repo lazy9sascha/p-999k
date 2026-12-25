@@ -220,7 +220,12 @@ fn dot_inbox_pages_exact_read_metadata_without_claiming_or_acknowledging() {
 fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
     let f = Fixture::new();
     let r = Arc::new(f.prepared());
-    let host = DotBackend::host_with_events(f.db.clone(), f.policy.clone(), Some(r.clone()));
+    let host = DotBackend::host_with_events(
+        f.db.clone(),
+        f.policy.clone(),
+        Some(r.clone()),
+        Arc::default(),
+    );
     assert_eq!(rpc(&host, "wrong", "events/list", json!({})).0, 401);
     let (status, d) = rpc(
         &host,

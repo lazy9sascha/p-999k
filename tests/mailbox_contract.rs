@@ -3,6 +3,7 @@
 use p_999k::{
     Envelope, Queue,
     mailbox_catalog::{Adapter, HttpProfile, http_profiles},
+    mailbox_waits::MAX_BLOCKING_WAITS,
 };
 use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ const TIMEOUTS: [u64; 3] = [0, 1, 1000];
 /// Time for one request on a busy test computer, on top of the wait itself.
 const OVERHEAD: Duration = Duration::from_millis(1500);
 
-fn routes() -> impl Iterator<Item = &'static HttpProfile> {
+fn routes() -> impl Iterator<Item = &'static HttpProfile> + Clone {
     http_profiles()
         .iter()
         .filter(|profile| profile.adapter != Adapter::Receiver)
@@ -41,9 +42,12 @@ fn has_reply_table(profile: &HttpProfile) -> bool {
     )
 }
 
+/// Replace the file in one step, because a running hub can read it at any moment.
 fn private(path: &Path, payload: &Value) {
-    fs::write(path, payload.to_string()).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let new = path.with_extension("new");
+    fs::write(&new, payload.to_string()).unwrap();
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(new, path).unwrap();
 }
 
 struct Row(Vec<(&'static str, Sql)>);
@@ -321,7 +325,8 @@ impl Hub {
         self.post_text(profile, token, &body.to_string())
     }
 
-    fn post_text(&self, profile: &HttpProfile, token: &str, body: &str) -> (String, Value) {
+    /// Send one request. The end of the stream closes the connection.
+    fn open(&self, profile: &HttpProfile, token: &str, body: &str) -> Box<dyn Read> {
         let host = if profile.private_only {
             "127.0.0.1".into()
         } else {
@@ -333,18 +338,24 @@ impl Hub {
             body.len()
         );
         let limit = Some(Duration::from_secs(25));
-        let mut text = String::new();
         if profile.private_only {
             let mut stream = UnixStream::connect(self.home.path().join("mcp.sock")).unwrap();
             stream.set_read_timeout(limit).unwrap();
             stream.write_all(request.as_bytes()).unwrap();
-            stream.read_to_string(&mut text).unwrap();
+            Box::new(stream)
         } else {
             let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
             stream.set_read_timeout(limit).unwrap();
             stream.write_all(request.as_bytes()).unwrap();
-            stream.read_to_string(&mut text).unwrap();
+            Box::new(stream)
         }
+    }
+
+    fn post_text(&self, profile: &HttpProfile, token: &str, body: &str) -> (String, Value) {
+        let mut text = String::new();
+        self.open(profile, token, body)
+            .read_to_string(&mut text)
+            .unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         // A busy hub answers with a status and no body.
         let status = head.split(' ').nth(1).unwrap_or("?");
@@ -385,6 +396,17 @@ impl Failures {
             self.0.push(format!("{cell}: wanted {wanted}, got {got}"));
         }
     }
+    fn expect_busy(&mut self, cell: &str, profile: &HttpProfile, reply: &Reply) {
+        let name = if profile.adapter == Adapter::Dot {
+            "wait_already_active"
+        } else {
+            "wait_busy"
+        };
+        if !matches!(&reply.value, Err(error) if refuses(profile, error, name)) {
+            let got = reply.outcome();
+            self.0.push(format!("{cell}: wanted {name}, got {got}"));
+        }
+    }
     fn finish(self) {
         assert!(
             self.0.is_empty(),
@@ -395,25 +417,38 @@ impl Failures {
     }
 }
 
+/// The shortest wait that can block.
+fn one_ms() -> Value {
+    json!({"timeout_ms":1})
+}
+
+/// A question of this mailbox that has no answer.
+fn open_question(profile: &HttpProfile) -> Row {
+    Row::new(format!("open-{}", profile.id), profile.id, "peer")
+}
+
 /// Run `check` for each route at the same time, on one hub. Each route has one call at a
-/// time, so the 8 routes stay below the 16 HTTP workers of the hub.
+/// time, so a group of routes stays in the limit of the hub for blocking waits.
 fn on_every_route(check: impl Fn(&'static HttpProfile, &mut Failures) + Sync) -> Failures {
     let mut all = Failures::default();
-    thread::scope(|scope| {
-        let check = &check;
-        let running: Vec<_> = routes()
-            .map(|profile| {
-                scope.spawn(move || {
-                    let mut failures = Failures::default();
-                    check(profile, &mut failures);
-                    failures.0
+    let check = &check;
+    for group in routes().collect::<Vec<_>>().chunks(MAX_BLOCKING_WAITS) {
+        thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|profile| {
+                    scope.spawn(move || {
+                        let mut failures = Failures::default();
+                        check(profile, &mut failures);
+                        failures.0
+                    })
                 })
-            })
-            .collect();
-        for route in running {
-            all.0.extend(route.join().unwrap());
-        }
-    });
+                .collect();
+            for route in running {
+                all.0.extend(route.join().unwrap());
+            }
+        });
+    }
     all
 }
 
@@ -1233,66 +1268,148 @@ fn every_route_accepts_a_whole_number_of_milliseconds() {
     .finish();
 }
 
-/// A check with no wait never meets the wait that holds its route.
+/// One mailbox has room for one blocking wait without `in_reply_to`. A check with no wait, a
+/// wait for one answer and the wait of a second mailbox do not meet it. The end of the wait
+/// gives the room back.
 #[test]
-fn a_zero_check_works_during_a_blocking_wait() {
+fn one_mailbox_has_one_blocking_wait_on_every_route() {
     let hub = Hub::start();
-    on_every_route(|profile, failures| {
-        if !has_reply_table(profile) {
-            return;
-        }
+    hub.insert(routes().map(open_question).collect());
+    let check = |profile: &'static HttpProfile, other: &'static HttpProfile| {
+        let mut failures = Failures::default();
+        let answer = json!({"timeout_ms":1,"in_reply_to":format!("open-{}", profile.id)});
         thread::scope(|scope| {
             let blocking = scope.spawn(|| hub.call(profile, "wait", &json!({"timeout_ms":2000})));
             thread::sleep(Duration::from_millis(500));
-            for timeout in [json!(0), json!(0.0)] {
-                failures.expect(
-                    &format!("{} / {timeout} ms during a wait", profile.id),
-                    "empty",
-                    &hub.call(profile, "wait", &json!({"timeout_ms":timeout})),
-                );
+            for (route, arguments) in [
+                (profile, json!({"timeout_ms":0})),
+                (profile, json!({"timeout_ms":0.0})),
+                (profile, answer),
+                (other, json!({"timeout_ms":1})),
+            ] {
+                let cell = format!("{} / during the wait / {arguments}", route.id);
+                failures.expect(&cell, "empty", &hub.call(route, "wait", &arguments));
             }
+            let cell = format!("{} / a second wait", profile.id);
+            failures.expect_busy(&cell, profile, &hub.call(profile, "wait", &one_ms()));
             let cell = format!("{} / blocking wait", profile.id);
             failures.expect(&cell, "empty", &blocking.join().unwrap());
         });
-    })
-    .finish();
+        let cell = format!("{} / after the wait", profile.id);
+        failures.expect(&cell, "empty", &hub.call(profile, "wait", &one_ms()));
+        failures.0
+    };
+    let mut failures = Failures::default();
+    let routes: Vec<_> = routes().collect();
+    // Each pair has two blocking waits at most, so four pairs stay in the limit of the hub.
+    for pairs in routes.chunks(MAX_BLOCKING_WAITS) {
+        thread::scope(|scope| {
+            let running: Vec<_> = pairs
+                .chunks(2)
+                .map(|pair| {
+                    let (first, last) = (pair[0], pair[pair.len() - 1]);
+                    scope.spawn(move || [check(first, last), check(last, first)].concat())
+                })
+                .collect();
+            for pair in running {
+                failures.0.extend(pair.join().unwrap());
+            }
+        });
+    }
+    failures.finish();
 }
 
-/// A check with no wait never meets the wait that holds the route. Eight blocking waits
-/// also leave workers for other calls.
+/// All blocking waits together use half of the HTTP workers. Then each other blocking wait is
+/// refused immediately, and each other call operates.
 #[test]
-fn a_zero_check_and_other_calls_work_during_blocking_waits() {
+fn a_zero_check_and_other_calls_work_during_the_most_blocking_waits() {
     let hub = Hub::start();
+    hub.insert(routes().map(open_question).collect());
+    let mut failures = Failures::default();
     thread::scope(|scope| {
-        scope.spawn(|| {
-            on_every_route(|profile, failures| {
-                failures.expect(
-                    &format!("{} / blocking wait", profile.id),
-                    "empty",
-                    &hub.call(profile, "wait", &json!({"timeout_ms":3000})),
-                );
+        // These waits have an original, so one mailbox can have more than one of them.
+        let blocking: Vec<_> = routes()
+            .cycle()
+            .take(MAX_BLOCKING_WAITS)
+            .map(|profile| {
+                let arguments =
+                    json!({"timeout_ms":4000,"in_reply_to":format!("open-{}", profile.id)});
+                let hub = &hub;
+                scope.spawn(move || (profile, hub.call(profile, "wait", &arguments)))
             })
-            .finish();
-        });
-        thread::sleep(Duration::from_millis(600));
-        let mut failures = Failures::default();
+            .collect();
+        thread::sleep(Duration::from_millis(700));
         for profile in routes() {
-            for timeout in [json!(0), json!(0.0)] {
-                failures.expect(
-                    &format!("{} / zero check", profile.id),
-                    "empty",
-                    &hub.call(profile, "wait", &json!({"timeout_ms":timeout})),
-                );
+            let question = format!("open-{}", profile.id);
+            for arguments in [
+                json!({"timeout_ms":0}),
+                json!({"timeout_ms":0.0}),
+                json!({"timeout_ms":0,"in_reply_to":question}),
+            ] {
+                let cell = format!("{} / {arguments}", profile.id);
+                failures.expect(&cell, "empty", &hub.call(profile, "wait", &arguments));
             }
-            let listed = hub.call(profile, "recipients", &json!({}));
-            if let Err(error) = listed.value {
+            for arguments in [
+                json!({"timeout_ms":3000}),
+                json!({"timeout_ms":3000,"in_reply_to":question}),
+            ] {
+                let cell = format!("{} / {arguments}", profile.id);
+                let reply = hub.call(profile, "wait", &arguments);
+                failures.expect_busy(&cell, profile, &reply);
+                if reply.took > OVERHEAD {
+                    failures.0.push(format!("{cell}: took {:?}", reply.took));
+                }
+            }
+            if let Err(error) = hub.call(profile, "recipients", &json!({})).value {
                 failures
                     .0
                     .push(format!("{} / recipients: {error}", profile.id));
             }
         }
-        failures.finish();
+        for wait in blocking {
+            let (profile, reply) = wait.join().unwrap();
+            let cell = format!("{} / blocking wait", profile.id);
+            failures.expect(&cell, "empty", &reply);
+        }
     });
+    for profile in routes() {
+        let cell = format!("{} / after the waits", profile.id);
+        failures.expect(&cell, "empty", &hub.call(profile, "wait", &one_ms()));
+    }
+    failures.finish();
+}
+
+/// A client can cancel with a notification, and it can close its connection.
+#[test]
+fn a_cancelled_wait_gives_its_room_to_the_next_one_on_every_route() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        let wait = json!({"jsonrpc":"2.0","id":"cancelled","method":"tools/call",
+            "params":{"name":"p-999k_wait","arguments":{"timeout_ms":10000}}});
+        let connection = hub.open(profile, &token(profile), &wait.to_string());
+        thread::sleep(Duration::from_millis(500));
+        let cell = format!("{} / before the cancellation", profile.id);
+        failures.expect_busy(&cell, profile, &hub.call(profile, "wait", &one_ms()));
+        drop(connection);
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":"cancelled"}});
+        hub.post(profile, &token(profile), &cancel);
+        // The wait has more than 9 seconds left.
+        let until = Instant::now() + Duration::from_secs(4);
+        loop {
+            let reply = hub.call(profile, "wait", &one_ms());
+            if reply.outcome() == "empty" {
+                break;
+            }
+            if Instant::now() > until {
+                let cell = format!("{} / after the cancellation", profile.id);
+                failures.expect(&cell, "empty", &reply);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    })
+    .finish();
 }
 
 /// True when `error` is the refusal `name`. Dot gives its errors in the JSON-RPC form.

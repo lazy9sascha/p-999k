@@ -1315,7 +1315,7 @@ reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"mailb
 == calls during a blocking wait
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"timeout_ms":1} -> error {"error":"wait_busy"}
-wait {"in_reply_to":"unknown","timeout_ms":1} -> error {"error":"wait_busy"}
+wait {"in_reply_to":"unknown","timeout_ms":1} -> error {"error":"message_not_available"}
 wait {"in_reply_to":"bad id","timeout_ms":1} -> rpc {"code":-32602,"message":"invalid_fields"}
 wait {"timeout_ms":-1} -> error {"error":"invalid_timeout"}
 recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}

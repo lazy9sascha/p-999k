@@ -91,6 +91,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. |
 | `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too on the Codex, Cue and Instinct routes. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
+| `wait_busy`, or `wait_already_active` for Dot | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
 | `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
 | `reply_conflict`, or `conflict` for Codex, Cue and Instinct | Already answered with a different reply. Don't reply again. |
 

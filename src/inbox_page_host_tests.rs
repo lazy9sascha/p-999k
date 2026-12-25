@@ -4,7 +4,7 @@ use super::*;
 use p_999k::Queue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{os::unix::fs::PermissionsExt, thread, time::Duration};
+use std::{cell::Cell, os::unix::fs::PermissionsExt, thread, time::Duration};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -60,7 +60,7 @@ impl Fixture {
             db: self.db.clone(),
             policy: self.policy.clone(),
             deadline: None,
-            waiting: AtomicBool::new(false),
+            waits: Arc::default(),
             active: Mutex::new(HashMap::new()),
         }
     }
@@ -637,7 +637,7 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
     thread::scope(|scope| {
         let worker = scope.spawn(|| request(state, auth, wait, STANDARD_HEADERS));
         let until = Instant::now() + Duration::from_secs(2);
-        while !state.waiting.load(Ordering::Acquire) {
+        while state.waits.active() == 0 {
             assert!(Instant::now() < until, "wait did not start");
             thread::sleep(Duration::from_millis(5));
         }
@@ -659,7 +659,7 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
             worker.join().unwrap().unwrap_err(),
             (499, "request_cancelled")
         );
-        assert!(!state.waiting.load(Ordering::Acquire));
+        assert_eq!(state.waits.active(), 0);
         assert!(state.active.lock().unwrap().is_empty());
     });
 }
@@ -714,7 +714,6 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
                 authorization: &authorization,
                 active: &active,
                 deadline,
-                waiting: Cell::default(),
             },
             seen: Cell::new(0),
             at: checkpoint,
@@ -775,7 +774,6 @@ fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
             authorization: &authorization,
             active: &active,
             deadline,
-            waiting: Cell::default(),
         },
     );
 }

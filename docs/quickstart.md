@@ -100,6 +100,12 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   unknown, that another mailbox sent, or that went to a revoked peer gives the
   error `message_not_available`. Before, it ended with a timeout. Remove such
   an ID from the list of open questions.
+- On every route, a second blocking `p-999k_wait` without `in_reply_to` for the
+  same mailbox gives `wait_busy` (`wait_already_active` for Dot). The hub also
+  permits a maximum of 8 blocking waits together. Codex, Cue, Instinct and the
+  local mailboxes had no limit before. Call the tool again after a short time,
+  or use `timeout_ms: 0`. A wait with `in_reply_to` no longer meets the other
+  wait of its mailbox.
 - Two linked answers to one question give the error `reconciliation_required`.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself.
 

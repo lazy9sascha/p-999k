@@ -284,14 +284,14 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 
 | Part | Content |
 | --- | --- |
-| Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `start_wait()` can refuse a second blocking wait. |
+| Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `waits()` gives the one count of blocking waits that all the routes of the hub share. |
 | Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the result of `p-999k_read` and `p-999k_wait`. The `registered` flag keeps the result shapes and the error names of Muse and Grok Bot. The `dot` flag keeps those of Dot. |
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 
 For a profile with a reply table, `src/mailbox/deferred.rs` stores the reply, the ACK and the table row in one transaction, and reads the state from that table. If the table is absent, the tools that use it give `mailbox_not_prepared`. Dot calls this error `storage_unavailable`.
 
-The Dot host keeps the work of its transport: the credential, the owner, strict JSON, the argument checks, Events and the JSON-RPC form of an error. Its adapter reads the policy again at each check and changes each engine error to a Dot code and reason. A cancelled request always has the code `-32021`. Dot permits one blocking wait at a time.
+The Dot host keeps the work of its transport: the credential, the owner, strict JSON, the argument checks, Events and the JSON-RPC form of an error. Its adapter reads the policy again at each check and changes each engine error to a Dot code and reason. A cancelled request always has the code `-32021`. Dot gives the error `wait_busy` the name `wait_already_active`.
 
 The generic routes, `/receiver` and `/a2a` stay outside the engine.
 
@@ -324,7 +324,8 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 - An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer, and the wait ends with a timeout.
 - If the recipient linked two messages to a question that has an ACK, the error is `reconciliation_required`. The wait does not select one of them. A confirmed message counts too.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
-- A check with `timeout_ms: 0` does not wait for a blocking wait of the same mailbox.
+- A wait with a `timeout_ms` above 0 is a blocking wait. One mailbox can have one blocking wait without `in_reply_to`. All blocking waits of the hub together can use 8 of its 16 HTTP workers, so the other calls always have a worker. A wait above one of these limits immediately gives `wait_busy`. For Dot, the name is `wait_already_active`. The end of a call gives its place back, also after a cancellation.
+- A check with `timeout_ms: 0` is not a blocking wait. It never gives `wait_busy`, and it operates during the blocking waits.
 - It skips a row with a damaged value. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.
 
 `p-999k_inbox` defaults to received mail (`scope: inbox`) in newest-first queue order. Use `scope: all` for sent and received mail together, or `order: oldest` to reverse the order. Optional `query` matches a literal substring of 1–256 characters in the message body, ignoring ASCII letter case. Results contain metadata. Use `p-999k_read` with a received message ID or `p-999k_read_thread` with its `conversation_id` to read bodies.

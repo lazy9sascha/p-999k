@@ -809,6 +809,9 @@ impl<R: engine::Adapter> engine::Adapter for Changing<'_, R> {
         }
         self.route.check_open()
     }
+    fn waits(&self) -> &p_999k::mailbox_waits::WaitRooms {
+        self.route.waits()
+    }
 }
 
 /// Each value in the messages and in the reply table.

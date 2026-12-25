@@ -11,6 +11,7 @@ use p_999k::{
     MAX_REQUEST_WRITE_BYTES, Queue, mailbox_catalog as catalog,
     mailbox_engine::{self as engine, Authority, Fault, Operation},
     mailbox_tools::inbox_tool,
+    mailbox_waits::WaitRooms,
     registration,
 };
 use serde_json::{Value, json};
@@ -180,7 +181,7 @@ impl Profile {
             name,
             args,
             Instant::now() + Duration::from_secs(15),
-            &|| Ok(()),
+            (&|| Ok(()), &WaitRooms::default()),
         )
     }
 
@@ -190,13 +191,14 @@ impl Profile {
         name: &str,
         args: Value,
         deadline: Instant,
-        check_open: &impl Fn() -> Result<(), Fault>,
+        (check_open, waits): (&impl Fn() -> Result<(), Fault>, &WaitRooms),
     ) -> Result<Value, Fault> {
         let route = Route {
             profile: self,
             headers,
             deadline,
             check_open,
+            waits,
         };
         engine::call(
             &route,
@@ -220,7 +222,7 @@ impl Profile {
         authorization: &[Vec<u8>],
         body: &[u8],
         events: Option<&crate::codex_events::Runtime>,
-        (max_body, context): (usize, &p_999k::mcp_request::Context<'_>),
+        (max_body, context, waits): (usize, &p_999k::mcp_request::Context<'_>, &WaitRooms),
     ) -> Result<http::Response<Vec<u8>>, Fault> {
         self.owner(authorization)?;
         let check_open = || {
@@ -269,7 +271,13 @@ impl Profile {
             authority,
             (max_body, context.deadline),
             |_, name, args| {
-                self.call_while_open(authorization, name, args, context.deadline, &check_open)
+                self.call_while_open(
+                    authorization,
+                    name,
+                    args,
+                    context.deadline,
+                    (&check_open, waits),
+                )
             },
             |method, params| {
                 let runtime = events.ok_or((404, "events_disabled"))?;
@@ -333,7 +341,7 @@ impl Profile {
             authorization,
             body,
             events,
-            (106496, context),
+            (106496, context, &WaitRooms::default()),
         )?;
         if reply.status() == http::StatusCode::ACCEPTED {
             return Ok(None);
@@ -349,6 +357,7 @@ struct Route<'a, F> {
     headers: &'a [Vec<u8>],
     deadline: Instant,
     check_open: &'a F,
+    waits: &'a WaitRooms,
 }
 impl<F: Fn() -> Result<(), Fault>> engine::Adapter for Route<'_, F> {
     fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
@@ -375,6 +384,9 @@ impl<F: Fn() -> Result<(), Fault>> engine::Adapter for Route<'_, F> {
     }
     fn check_open(&self) -> Result<(), Fault> {
         (self.check_open)()
+    }
+    fn waits(&self) -> &WaitRooms {
+        self.waits
     }
 }
 fn tools() -> Value {
@@ -739,6 +751,7 @@ mod tests {
                     "p-999k_reply",
                     args,
                     Instant::now() + Duration::from_secs(5),
+                    (
                     &|| {
                         looks.set(looks.get() + 1);
                         if looks.get() == revoke_at {
@@ -748,7 +761,7 @@ mod tests {
                             );
                         }
                         Ok(())
-                    },
+                    }, &WaitRooms::default()),
                 );
                 if looks.get() < revoke_at {
                     looks_of_one_reply = looks.get();
@@ -959,7 +972,7 @@ mod tests {
                 "p-999k_wait",
                 json!({"timeout_ms":0}),
                 Instant::now() + Duration::from_secs(2),
-                &check_open,
+                (&check_open, &WaitRooms::default()),
             ),
             Err((503, "auth_unavailable"))
         );

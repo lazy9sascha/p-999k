@@ -24,6 +24,8 @@ pub mod logging;
 #[path = "mailbox/engine.rs"]
 pub mod mailbox_engine;
 pub mod mailbox_generation;
+#[path = "mailbox/waits.rs"]
+pub mod mailbox_waits;
 use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply_on, insert_message};
 #[path = "mcp/catalog.rs"]
 pub mod mailbox_catalog;

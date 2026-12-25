@@ -6,13 +6,14 @@ use crate::{
     dot_mcp_host::{Backend, Context, Fault, Host},
     dot_service_preflight::DotPolicy,
     mailbox_engine::{self as engine, Authority, Operation, Profile},
+    mailbox_waits::WaitRooms,
     private_file::open_private_file,
 };
 use serde_json::Value;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
 };
 
 pub type DotHost = Host<DotBackend>;
@@ -20,27 +21,30 @@ pub struct DotBackend {
     db: PathBuf,
     policy: PathBuf,
     profile: Profile,
-    /// Dot has room for one wait that can block.
-    waiting: Mutex<()>,
+    waits: Arc<WaitRooms>,
     events: Option<Arc<events::Runtime>>,
 }
 impl DotBackend {
     pub fn host(db: PathBuf, policy: PathBuf) -> DotHost {
-        Self::host_with_events(db, policy, None)
+        Self::host_with_events(db, policy, None, Arc::default())
     }
     pub fn host_with_events(
         db: PathBuf,
         policy: PathBuf,
         events: Option<Arc<events::Runtime>>,
+        waits: Arc<WaitRooms>,
     ) -> DotHost {
-        Host::new(Self::new(db, policy, events))
+        Host::new(Self {
+            waits,
+            ..Self::new(db, policy, events)
+        })
     }
     pub fn new(db: PathBuf, policy: PathBuf, events: Option<Arc<events::Runtime>>) -> Self {
         Self {
             db,
             policy,
             profile: dot_mailbox::profile(),
-            waiting: Mutex::new(()),
+            waits: Arc::default(),
             events,
         }
     }
@@ -93,7 +97,6 @@ struct DotRoute<'a> {
     context: &'a Context<'a>,
     /// The last refusal of the policy. The engine has no JSON-RPC codes.
     refused: Cell<Option<Fault>>,
-    waiting: Cell<Option<MutexGuard<'a, ()>>>,
 }
 impl DotRoute<'_> {
     fn policy(&self) -> Result<DotPolicy, Fault> {
@@ -118,7 +121,7 @@ impl DotRoute<'_> {
                 "forbidden" | "recipient_not_registered" | "recipient_revoked_or_mailbox_mismatch",
             ) => (-32003, "recipient_not_authorized"),
             (_, "mailbox_not_prepared") => (-32603, "storage_unavailable"),
-            (_, "wait_already_active") => (-32020, reason),
+            (_, "wait_busy") => (-32020, "wait_already_active"),
             (409, _) | (_, "terminal_answer_required" | "reply_is_terminal") => (-32009, reason),
             (404, _) => (-32004, reason),
             (403, _) => (-32003, reason),
@@ -152,11 +155,8 @@ impl engine::Adapter for DotRoute<'_> {
         }
         Ok(())
     }
-    fn start_wait(&self) -> Result<(), engine::Fault> {
-        let room = self.backend.waiting.try_lock();
-        self.waiting
-            .set(Some(room.map_err(|_| (409, "wait_already_active"))?));
-        Ok(())
+    fn waits(&self) -> &WaitRooms {
+        &self.backend.waits
     }
 }
 
@@ -205,7 +205,6 @@ impl Backend for DotBackend {
             bearer,
             context,
             refused: Cell::new(None),
-            waiting: Cell::new(None),
         };
         engine::call(
             &route,

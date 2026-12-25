@@ -507,7 +507,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
     Arc::get_mut(&mut state)
         .unwrap()
         .routes
-        .0
+        .by_path
         .get_mut("/dot/mcp")
         .unwrap()
         .access = Some(access::MailboxAccess {
@@ -665,7 +665,7 @@ fn cloudflare_access_projects_only_the_configured_dot_mailbox() {
     Arc::get_mut(&mut second_state)
         .unwrap()
         .routes
-        .0
+        .by_path
         .get_mut(DOT_MCP_PATH)
         .unwrap()
         .access = Some(access::MailboxAccess {

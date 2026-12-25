@@ -79,7 +79,7 @@ pub(super) fn mount(
         let Some(binding) = binding else { continue };
         let result = (|| -> io::Result<()> {
             let binding: Binding = serde_json::from_value(binding).map_err(|_| invalid())?;
-            let Some(route) = routes.0.get_mut(path).filter(|route| {
+            let Some(route) = routes.by_path.get_mut(path).filter(|route| {
                 matches!(
                     route.handler,
                     RouteHandler::Dot(_) | RouteHandler::Mailbox(_, _)

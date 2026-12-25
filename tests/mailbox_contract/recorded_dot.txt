@@ -1149,8 +1149,8 @@ reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"mailb
 == calls during a blocking wait
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"timeout_ms":1} -> rpc {"code":-32020,"data":{"reason":"wait_already_active"},"message":"wait_already_active"}
-wait {"in_reply_to":"unknown","timeout_ms":1} -> rpc {"code":-32020,"data":{"reason":"wait_already_active"},"message":"wait_already_active"}
-wait {"in_reply_to":"bad id","timeout_ms":1} -> rpc {"code":-32020,"data":{"reason":"wait_already_active"},"message":"wait_already_active"}
+wait {"in_reply_to":"unknown","timeout_ms":1} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
+wait {"in_reply_to":"bad id","timeout_ms":1} -> rpc {"code":-32004,"data":{"reason":"message_not_available"},"message":"message_not_available"}
 wait {"timeout_ms":-1} -> rpc {"code":-32602,"data":{"reason":"invalid_wait_timeout"},"message":"invalid_wait_timeout"}
 recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
 -- the ID of the wait again

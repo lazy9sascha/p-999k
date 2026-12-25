@@ -18,6 +18,7 @@ struct Fake {
     /// The check with this number and all later ones refuse.
     fails: Option<(usize, Check, Fault)>,
     revoked: bool,
+    waits: WaitRooms,
 }
 impl Fake {
     fn new() -> Self {
@@ -29,6 +30,7 @@ impl Fake {
             seen: RefCell::default(),
             fails: None,
             revoked: false,
+            waits: WaitRooms::default(),
         }
     }
     fn failing(number: usize, check: Check, fault: Fault) -> Self {
@@ -77,6 +79,9 @@ impl Adapter for Fake {
     }
     fn check_open(&self) -> Result<(), Fault> {
         self.see(Check::Open, &[])
+    }
+    fn waits(&self) -> &WaitRooms {
+        &self.waits
     }
 }
 
@@ -877,6 +882,9 @@ impl Adapter for Writer {
     fn check_open(&self) -> Result<(), Fault> {
         self.inner.check_open()
     }
+    fn waits(&self) -> &WaitRooms {
+        self.inner.waits()
+    }
 }
 
 /// The write can start before each step of the page, also between two rows.
@@ -991,5 +999,79 @@ fn a_found_message_does_not_wait_for_a_later_write() {
         adapter.finish();
         assert_eq!(found.unwrap()["message"]["id"], request, "{me}");
         assert!(took < Duration::from_millis(400), "{me} {took:?}");
+    }
+}
+
+/// Panics at one of the authorizations.
+struct Panics {
+    inner: Fake,
+    at: usize,
+    /// The rooms in use at that moment.
+    held: Cell<usize>,
+}
+impl Adapter for Panics {
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        let authority = self.inner.authorize(operations);
+        if self.inner.count(Check::Authorize) == self.at {
+            self.held.set(self.waits().active());
+            panic!("a fault in the adapter");
+        }
+        authority
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        self.inner.check_open()
+    }
+    fn waits(&self) -> &WaitRooms {
+        self.inner.waits()
+    }
+}
+
+/// The end of a call gives the room back, for each way that a call can end.
+#[test]
+fn an_ended_wait_leaves_no_room_in_use() {
+    let wait = json!({"timeout_ms":20});
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let quiet = Fake::of(me);
+        run(&quiet, &profile, &db, "p-999k_wait", wait.clone()).unwrap();
+        assert_eq!(quiet.waits.active(), 0, "{me}");
+
+        for (check, fault) in [
+            (Check::Open, (499, "request_cancelled")),
+            (Check::Authorize, (403, "forbidden")),
+        ] {
+            for number in 1..=3 {
+                let mut adapter = Fake::of(me);
+                adapter.fails = Some((number, check, fault));
+                let result = run(&adapter, &profile, &db, "p-999k_wait", wait.clone());
+                assert_eq!(result, Err(fault), "{me}: {check:?} {number}");
+                assert_eq!(adapter.waits.active(), 0, "{me}: {check:?} {number}");
+            }
+        }
+
+        let mut held = 0;
+        for at in 1..=3 {
+            let adapter = Panics {
+                inner: Fake::of(me),
+                at,
+                held: Cell::new(0),
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                call(
+                    &adapter,
+                    &profile,
+                    &db,
+                    deadline,
+                    "p-999k_wait",
+                    wait.clone(),
+                )
+            }));
+            assert!(stopped.is_err(), "{me}: no panic at {at}");
+            held += adapter.held.get();
+            assert_eq!(adapter.waits().active(), 0, "{me}: a panic at {at}");
+            assert!(adapter.waits().enter(Some(me)).is_ok(), "{me}: after {at}");
+        }
+        assert!(held > 0, "{me}: no panic during the wait");
     }
 }

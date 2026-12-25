@@ -9,6 +9,7 @@ use p_999k::Envelope;
 use p_999k::{
     mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
+    mailbox_waits::WaitRooms,
     mcp_request::{accepted_cancellation, check_streamable_mailbox_body},
     muse_mailbox,
 };
@@ -17,7 +18,6 @@ use rmcp::{
     model::{ErrorCode, RequestId},
 };
 use std::{
-    cell::Cell,
     collections::HashMap,
     io,
     path::PathBuf,
@@ -31,7 +31,7 @@ pub(super) struct MuseState {
     db: PathBuf,
     pub(super) policy: PathBuf,
     deadline: Option<Instant>,
-    waiting: AtomicBool,
+    waits: Arc<WaitRooms>,
     active: Mutex<HashMap<RequestId, Arc<AtomicBool>>>,
 }
 struct ActiveMuseRequest<'a> {
@@ -46,19 +46,18 @@ impl Drop for ActiveMuseRequest<'_> {
         }
     }
 }
-struct MuseWaitGuard<'a>(&'a AtomicBool);
-impl Drop for MuseWaitGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
 impl MuseState {
-    pub(super) fn new(db: PathBuf, policy: PathBuf, deadline: Option<Instant>) -> Self {
+    pub(super) fn new(
+        db: PathBuf,
+        policy: PathBuf,
+        deadline: Option<Instant>,
+        waits: Arc<WaitRooms>,
+    ) -> Self {
         Self {
             db,
             policy,
             deadline,
-            waiting: AtomicBool::new(false),
+            waits,
             active: Mutex::new(HashMap::new()),
         }
     }
@@ -86,8 +85,6 @@ struct MuseRoute<'a> {
     authorization: &'a [Vec<u8>],
     active: &'a ActiveMuseRequest<'a>,
     deadline: Instant,
-    /// Held to the end of a call that can block.
-    waiting: Cell<Option<MuseWaitGuard<'a>>>,
 }
 impl engine::Adapter for MuseRoute<'_> {
     /// Load the policy and the registration at each check, not one time for each request.
@@ -124,13 +121,8 @@ impl engine::Adapter for MuseRoute<'_> {
         }
         Ok(())
     }
-    /// A check with no wait does not come here, so it never meets a blocking wait.
-    fn start_wait(&self) -> Result<(), Fault> {
-        if self.state.waiting.swap(true, Ordering::AcqRel) {
-            return Err((409, "wait_busy"));
-        }
-        self.waiting.set(Some(MuseWaitGuard(&self.state.waiting)));
-        Ok(())
+    fn waits(&self) -> &WaitRooms {
+        &self.state.waits
     }
 }
 
@@ -167,7 +159,6 @@ pub(super) fn dispatch_muse(
                 authorization: &input.authorization,
                 active: active.as_ref().ok_or((500, "internal_error"))?,
                 deadline,
-                waiting: Cell::default(),
             };
             engine::call(
                 &route,

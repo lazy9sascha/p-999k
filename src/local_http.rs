@@ -4,6 +4,7 @@ use crate::mcp_sdk;
 use catalog::Adapter;
 
 use crate::auth::{self, Operation, Principal};
+use p_999k::mailbox_waits::{MAX_BLOCKING_WAITS, WaitRooms};
 use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
@@ -48,6 +49,7 @@ use transport::{
     serve_profile_listeners,
 };
 const MAX_HTTP_CONNECTION_WORKERS: usize = 16;
+const _: () = assert!(MAX_BLOCKING_WAITS * 2 == MAX_HTTP_CONNECTION_WORKERS);
 const MAX_BODY: usize = 16384;
 // The managed hub ticks the Orca relay drain on its own thread.
 const RELAY_DRAIN_INTERVAL: Duration = Duration::from_secs(5);
@@ -579,7 +581,11 @@ fn same_user(socket: &impl AsRawFd) -> bool {
 }
 
 #[derive(Default)]
-struct HubRoutes(HashMap<String, HubRoute>);
+struct HubRoutes {
+    by_path: HashMap<String, HubRoute>,
+    /// The one count of the blocking waits, for all the routes.
+    waits: Arc<WaitRooms>,
+}
 
 impl HubRoutes {
     fn mount(&mut self, path: &str, body_limit: usize, handler: RouteHandler) -> io::Result<()> {
@@ -594,7 +600,7 @@ impl HubRoutes {
         generation: Option<BoundGeneration>,
     ) -> io::Result<()> {
         use std::collections::hash_map::Entry;
-        let Entry::Vacant(route) = self.0.entry(path.into()) else {
+        let Entry::Vacant(route) = self.by_path.entry(path.into()) else {
             return Err(io::Error::other("duplicate hub route"));
         };
         route.insert(HubRoute {
@@ -609,13 +615,13 @@ impl HubRoutes {
     }
 
     fn restrict_to_private_socket(&mut self, path: &str) {
-        if let Some(route) = self.0.get_mut(path) {
+        if let Some(route) = self.by_path.get_mut(path) {
             route.private_only = true;
         }
     }
 
     fn disable(&mut self, path: &str) {
-        if let Some(route) = self.0.get_mut(path) {
+        if let Some(route) = self.by_path.get_mut(path) {
             tracing::warn!(
                 route = path,
                 "mailbox configuration unavailable; disabling route"
@@ -634,12 +640,12 @@ impl HubRoutes {
     }
 
     fn get(&self, path: &str) -> Result<&HubRoute, Fault> {
-        self.0.get(path).ok_or((404, "route_not_found"))
+        self.by_path.get(path).ok_or((404, "route_not_found"))
     }
 
     fn failure_summary(&self) -> FailureSummary {
         let mut summary = FailureSummary::new();
-        for route in self.0.values() {
+        for route in self.by_path.values() {
             let counts = route
                 .tool_failures
                 .lock()
@@ -964,7 +970,7 @@ fn dispatch_hub_request(
                 authorization,
                 body,
                 events,
-                (route.body_limit, &context),
+                (route.body_limit, &context, &state.routes.waits),
             )
         }
     };
@@ -1244,6 +1250,7 @@ pub(crate) fn serve_managed_hosted_hub(
 
 #[derive(Default)]
 struct ProfileWorkers {
+    waits: Arc<WaitRooms>,
     dot: Option<(String, Arc<p_999k::dot_profile::events::Runtime>)>,
     codex: Option<(String, Arc<crate::codex_events::Runtime>)>,
     grok: Option<(PathBuf, Option<PathBuf>, Option<BoundGeneration>)>,
@@ -1272,6 +1279,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     deadline,
+                    self.waits.clone(),
                 )))
             }
             Adapter::Dot => {
@@ -1287,6 +1295,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     events,
+                    self.waits.clone(),
                 ))
             }
             Adapter::Grok => {
@@ -1302,6 +1311,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     deadline,
+                    self.waits.clone(),
                 ))
             }
             Adapter::SharedMailbox => {
@@ -1357,7 +1367,10 @@ fn start_profile_events<R, W>(
     let Some((path, runtime)) = pending else {
         return Ok(None);
     };
-    let route = routes.0.get(&path).expect("prepared route is mounted");
+    let route = routes
+        .by_path
+        .get(&path)
+        .expect("prepared route is mounted");
     if matches!(route.handler, RouteHandler::Disabled) {
         return Ok(None);
     }
@@ -1450,7 +1463,10 @@ fn serve_hub_on(
             )?;
         }
     }
-    let mut workers = ProfileWorkers::default();
+    let mut workers = ProfileWorkers {
+        waits: routes.waits.clone(),
+        ..ProfileWorkers::default()
+    };
     for binding in &bindings {
         let (handler, generation) = match workers.prepare(binding, &db, deadline) {
             Ok(route) => route,
@@ -1549,7 +1565,7 @@ fn serve_hub_on(
             .map_err(|e| io::Error::other(e.reason))
     })?;
     let stdio_routes: Vec<String> = routes
-        .0
+        .by_path
         .iter()
         .filter(|(path, route)| {
             crate::stdio_mcp::named_route(path) && !matches!(route.handler, RouteHandler::Disabled)
@@ -1872,10 +1888,10 @@ mod tool_failure_tests {
 
     #[test]
     fn the_summary_leaves_out_a_route_without_a_fixed_mailbox() {
-        let routes = HubRoutes(HashMap::from([(
-            "/mcp".to_owned(),
-            route(&[("p-999k_read", 1, 1)]),
-        )]));
+        let routes = HubRoutes {
+            by_path: HashMap::from([("/mcp".to_owned(), route(&[("p-999k_read", 1, 1)]))]),
+            ..HubRoutes::default()
+        };
         assert!(routes.failure_summary().is_empty());
     }
 

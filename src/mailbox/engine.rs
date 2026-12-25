@@ -11,6 +11,7 @@ use crate::{
     inbox_page,
     mailbox_catalog::accepts_requests,
     mailbox_tools::{READ_THREAD, correlation_is_readable},
+    mailbox_waits::WaitRooms,
     mcp_request::{registered_send, registered_wait},
     open_mail::{self, Select, is_busy, is_row_fault, lock_budget},
     private_file,
@@ -77,11 +78,8 @@ pub trait Adapter {
     fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault>;
     /// Fails when the caller cancelled the request or when the request ended.
     fn check_open(&self) -> Result<(), Fault>;
-    /// The engine calls it one time before a wait that can block. A route with room for only
-    /// one such wait refuses the second one, and keeps the room until the adapter ends.
-    fn start_wait(&self) -> Result<(), Fault> {
-        Ok(())
-    }
+    /// The room for blocking waits that this route shares with all the routes of its hub.
+    fn waits(&self) -> &WaitRooms;
 }
 
 /// The differences between routes that are data.
@@ -384,10 +382,14 @@ impl<A: Adapter> Call<'_, A> {
             Some(original) => Select::AnswerTo { original, after: 0 },
             None => Select::Requests,
         };
-        if wait.timeout_ms > 0 {
+        // A check with no wait takes no room, so it never meets a blocking wait.
+        let _room = if wait.timeout_ms > 0 {
             self.enter(&[Operation::Wait])?;
-            self.adapter.start_wait()?;
-        }
+            let any_request = original.is_none().then_some(self.mailbox);
+            Some(self.adapter.waits().enter(any_request)?)
+        } else {
+            None
+        };
         let message = open_mail::poll(
             Instant::now() + Duration::from_millis(wait.timeout_ms),
             self.deadline,
