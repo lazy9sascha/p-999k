@@ -139,6 +139,10 @@ pub fn poll<S: PartialEq, T, E>(
                 return Err(incomplete());
             }
             live()?;
+            // That look can take time too.
+            if Instant::now() >= deadline {
+                return Err(incomplete());
+            }
             return Ok(found);
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -151,8 +155,12 @@ pub fn poll<S: PartialEq, T, E>(
 
 /// The lock wait that still fits in the request, at most `limit`. It is rounded up to the
 /// whole milliseconds of SQLite, so that a lock that ran out of time ends after `deadline`.
+/// A request that already ended waits for no lock.
 pub(crate) fn lock_budget(deadline: Instant, limit: Duration) -> Duration {
     let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Duration::ZERO;
+    }
     Duration::from_millis(remaining.as_millis() as u64 + 1).min(limit)
 }
 
@@ -208,17 +216,26 @@ pub(crate) fn first(
 
 /// Run `read` in one snapshot and stop its SQL at `deadline`. The snapshot is the fixed
 /// upper sequence of the check. Mail that arrives later belongs to the next check.
+///
+/// A lock wait or a short statement can pass the deadline without a stop. The clock then
+/// makes each result and each error `Incomplete`.
 fn within<T>(
     connection: &mut Connection,
     deadline: Instant,
     read: impl FnOnce(&Connection) -> Result<T, Fault>,
 ) -> Result<T, Fault> {
+    if Instant::now() >= deadline {
+        return Err(Fault::Incomplete);
+    }
     connection.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
     let result = connection
         .transaction()
         .map_err(Fault::from)
         .and_then(|snapshot| read(&snapshot));
     connection.progress_handler(0, None::<fn() -> bool>)?;
+    if Instant::now() >= deadline {
+        return Err(Fault::Incomplete);
+    }
     result
 }
 
@@ -618,6 +635,65 @@ mod tests {
         let until = soon(0);
         let result = poll(until, soon(1000), || "incomplete", live, authorize, found);
         assert_eq!(result, Err("cancelled"));
+    }
+
+    /// The last look at the caller takes longer than the request.
+    #[test]
+    fn a_late_last_cancellation_check_gives_no_result() {
+        for found in [Some("mail"), None] {
+            let live = || {
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(())
+            };
+            let check = |_: &()| Ok::<_, &str>(found);
+            let result = poll(soon(0), soon(40), || "incomplete", live, || Ok(()), check);
+            assert_eq!(result, Err("incomplete"), "{found:?}");
+            // A cancellation that this look finds stays the reason.
+            let cancelled = || {
+                std::thread::sleep(Duration::from_millis(60));
+                Err("cancelled")
+            };
+            let result = poll(
+                soon(0),
+                soon(40),
+                || "incomplete",
+                cancelled,
+                || Ok(()),
+                check,
+            );
+            assert_eq!(result, Err("cancelled"), "{found:?}");
+        }
+    }
+
+    /// The SQL handler does not stop a short statement, so the clock decides.
+    #[test]
+    fn a_snapshot_that_ends_after_the_deadline_is_incomplete() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let mut run = |deadline, ms, result: Result<(), Fault>| {
+            within(&mut connection, deadline, |_| {
+                std::thread::sleep(Duration::from_millis(ms));
+                result
+            })
+        };
+        assert!(matches!(run(soon(1000), 0, Ok(())), Ok(())));
+        assert!(matches!(run(soon(20), 40, Ok(())), Err(Fault::Incomplete)));
+        let busy = || Err(Fault::Storage(rusqlite::Error::InvalidQuery));
+        assert!(matches!(run(soon(1000), 0, busy()), Err(Fault::Storage(_))));
+        assert!(matches!(run(soon(20), 40, busy()), Err(Fault::Incomplete)));
+        let started = Cell::new(false);
+        let expired = within(&mut connection, Instant::now(), |_| {
+            started.set(true);
+            Ok(())
+        });
+        assert!(matches!(expired, Err(Fault::Incomplete)) && !started.get());
+    }
+
+    #[test]
+    fn an_expired_request_has_no_lock_budget() {
+        let limit = Duration::from_secs(2);
+        assert_eq!(lock_budget(Instant::now(), limit), Duration::ZERO);
+        assert!(lock_budget(soon(50), limit) > Duration::from_millis(40));
+        assert_eq!(lock_budget(soon(5000), limit), limit);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! The time limits of one mailbox check.
 use p_999k::{
-    Queue,
+    Envelope, Queue,
     dot_mcp_host::{Backend, Context, Fault, Host},
     dot_profile,
     grok_mailbox::{self, GrokScope},
     muse_mailbox::{self, MuseScope},
+    open_mail::{self, Select},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -12,7 +13,8 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -25,8 +27,18 @@ fn private(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// One `p-999k_wait` with no wait time, as the hub passes it to the Dot host.
 fn dot_wait<B: Backend>(host: &Host<B>, bearer: &str, deadline: Instant) -> Option<(u16, Value)> {
+    dot_wait_while(host, bearer, deadline, &|| false)
+}
+
+/// One `p-999k_wait` with no wait time, as the hub passes it to the Dot host. `closed` is
+/// the look at the connection of the caller.
+fn dot_wait_while<B: Backend>(
+    host: &Host<B>,
+    bearer: &str,
+    deadline: Instant,
+    closed: &(dyn Fn() -> bool + Sync),
+) -> Option<(u16, Value)> {
     let authority = "127.0.0.1:1234";
     let headers = [
         ("Host", authority),
@@ -37,8 +49,7 @@ fn dot_wait<B: Backend>(host: &Host<B>, bearer: &str, deadline: Instant) -> Opti
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":"p-999k_wait","arguments":{"timeout_ms":0}}})
     .to_string();
-    let open = || false;
-    let context = Context::new(deadline, &open);
+    let context = Context::new(deadline, closed);
     let response = host
         .dispatch_streamable_http(
             (authority, "/dot/mcp"),
@@ -52,9 +63,8 @@ fn dot_wait<B: Backend>(host: &Host<B>, bearer: &str, deadline: Instant) -> Opti
     Some((response.status().as_u16(), reply))
 }
 
-/// Another writer holds the queue for longer than the request.
-#[test]
-fn a_lock_wait_ends_with_the_request() {
+/// A queue that each mailbox can use, and a Dot host on it.
+fn dot_host() -> (tempfile::TempDir, PathBuf, dot_profile::DotHost) {
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.path().join("999k-cloud-queue.sqlite3");
@@ -82,6 +92,87 @@ fn a_lock_wait_ends_with_the_request() {
     dot_profile::check(&db, &policy, true).unwrap();
     let dot = dot_profile::DotBackend::host(db.clone(), policy);
     assert_eq!(dot_wait(&dot, "token", soon(5000)).unwrap().0, 200);
+    (dir, db, dot)
+}
+
+fn request(db: &Path, recipient: &str) {
+    Queue::open_existing(db)
+        .unwrap()
+        .send(Envelope {
+            sender: "peer".into(),
+            recipient: recipient.into(),
+            body: "synthetic".into(),
+            correlation_id: None,
+            in_reply_to: None,
+            idempotency_key: None,
+        })
+        .unwrap();
+}
+
+/// The last look at the connection takes longer than the request.
+#[test]
+fn a_late_last_look_at_the_caller_gives_no_dot_result() {
+    let (_dir, db, dot) = dot_host();
+    for mail in [false, true] {
+        if mail {
+            request(&db, "dot");
+        }
+        let looks = AtomicUsize::new(0);
+        let count = || {
+            looks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let (status, reply) = dot_wait_while(&dot, "token", soon(5000), &count).unwrap();
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply.to_string().contains("synthetic"), mail, "{reply}");
+        let last = looks.swap(0, Ordering::Relaxed);
+        let deadline = soon(1000);
+        let late = || {
+            if looks.fetch_add(1, Ordering::Relaxed) + 1 == last {
+                let left = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(left + Duration::from_millis(20));
+            }
+            false
+        };
+        let (status, reply) = dot_wait_while(&dot, "token", deadline, &late).unwrap();
+        assert_eq!(looks.load(Ordering::Relaxed), last);
+        assert_eq!(
+            (status, &reply["error"]["data"]),
+            (503, &json!({"reason":"check_incomplete","retryable":true})),
+            "mail: {mail}, {reply}"
+        );
+    }
+}
+
+/// The queue was open before another writer took the lock.
+#[test]
+fn a_lock_on_an_open_queue_that_ends_too_late_gives_no_mail() {
+    let (_dir, db, _dot) = dot_host();
+    request(&db, "muse");
+    let senders = ["peer".to_owned()];
+    let mut queue = Queue::open_existing(&db).unwrap();
+    let mut check = |deadline| queue.open_mail("muse", &senders, Select::Requests, deadline);
+    assert!(matches!(check(soon(5000)), Ok(Some(_))));
+    let writer = Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            writer.execute_batch("ROLLBACK").unwrap();
+        });
+        let result = check(soon(45));
+        assert!(
+            matches!(result, Err(open_mail::Fault::Incomplete)),
+            "{result:?}"
+        );
+    });
+    assert!(matches!(check(soon(5000)), Ok(Some(_))));
+}
+
+/// Another writer holds the queue for longer than the request.
+#[test]
+fn a_lock_wait_ends_with_the_request() {
+    let (_dir, db, dot) = dot_host();
     let writer = Connection::open(&db).unwrap();
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let senders = vec!["peer".to_owned()];
