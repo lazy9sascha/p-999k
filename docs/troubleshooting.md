@@ -292,6 +292,9 @@ acceptance and the mailbox for a linked reply.
 Dot's pending and stopped callback counts cover the current Watch.
 Refreshing an active Watch keeps its counts. Reconnecting after expiry or
 unsubscribe starts a new interval. Older callback records stay in the queue.
+So a request from before the reconnection can still be open while the pending
+count is 0. Doctor warns when such a request is older than 5 minutes. Ask Dot
+to drain its inbox once. The new Watch does not wake Dot for that request.
 If `invalid_active_cutoffs` is positive, the hub cannot verify the start of
 one or more active Watches. It blocks those callbacks and excludes them
 from the counts. Reconnect the Watch and check Dot's mailbox for missed requests.

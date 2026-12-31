@@ -130,6 +130,11 @@ Send this request in your Dot chat:
 You cannot move an existing Watch to a different chat. Then send one test
 question and check that the answer also appears in the Dot chat.
 
+A new Watch starts with the next message. It does not wake Dot for a request
+that came before it. After each change or reconnection of a Watch, ask Dot to
+drain its inbox once. While two Watches are active, one message can wake Dot
+two times. Dot must answer each `message_id` once.
+
 ### Handle overlapping Dot events
 
 Use your existing Dot Watch in ChatGPT. Keep the sender and approval

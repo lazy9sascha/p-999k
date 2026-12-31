@@ -301,7 +301,7 @@ fn evaluate_peer(
                     ),
                 )
             } else if events.active_subscriptions > 0 && stale_unclaimed {
-                (PeerLiveness::Attention, Some("Dot has unclaimed messages waiting longer than 5 minutes. Check ChatGPT Watch status and Dot delivery.".into()))
+                (PeerLiveness::Attention, Some("Dot has unclaimed messages waiting longer than 5 minutes. Ask Dot to drain its inbox once, then check ChatGPT Watch status and Dot delivery.".into()))
             } else if events.active_subscriptions > 0 {
                 (PeerLiveness::Ready, None)
             } else if events.inactive_subscriptions > 0 {
