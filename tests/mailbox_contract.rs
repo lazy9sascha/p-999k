@@ -823,6 +823,54 @@ fn a_queue_file_that_others_can_read_stops_every_route() {
     .finish();
 }
 
+/// The file opens to others while a wait runs. The wait then fails as a new call does. It
+/// gives no message that arrives after that, and no `timeout`.
+#[test]
+fn a_queue_file_that_others_can_read_stops_a_running_wait_on_every_route() {
+    let hub = Hub::start();
+    let mode = |mode| fs::set_permissions(&hub.db, fs::Permissions::from_mode(mode)).unwrap();
+    let refused = |reply: &Reply| {
+        matches!(&reply.value, Err(error)
+            if error.starts_with("HTTP 503 ") && error.contains("auth_unavailable"))
+    };
+    let mut failures = Failures::default();
+    for arrives in [false, true] {
+        for group in routes().collect::<Vec<_>>().chunks(MAX_BLOCKING_WAITS) {
+            thread::scope(|scope| {
+                let hub = &hub;
+                let waits: Vec<_> = group
+                    .iter()
+                    .map(|&profile| {
+                        let arguments = json!({"timeout_ms":2000});
+                        scope.spawn(move || (profile, hub.call(profile, "wait", &arguments)))
+                    })
+                    .collect();
+                thread::sleep(Duration::from_millis(500));
+                mode(0o640);
+                if arrives {
+                    hub.insert(group.iter().map(|profile| good(profile)).collect());
+                }
+                for wait in waits {
+                    let (profile, running) = wait.join().unwrap();
+                    let new = hub.call(profile, "wait", &json!({"timeout_ms":0}));
+                    for (call, reply) in [("running", running), ("new", new)] {
+                        if !refused(&reply) {
+                            let got = reply.outcome();
+                            failures.0.push(format!(
+                                "{} / {call} wait, mail {arrives}: {got}",
+                                profile.id
+                            ));
+                        }
+                    }
+                }
+            });
+            mode(0o600);
+        }
+        hub.clear();
+    }
+    failures.finish();
+}
+
 /// One stored value that is wrong, as the SQL that writes it. `open` is false when the
 /// value itself says that the row is handled or dead.
 struct Damage {
