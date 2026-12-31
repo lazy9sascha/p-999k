@@ -272,6 +272,36 @@ fn wake_again(home: &Path, question_id: &str, entry: &Entry) -> io::Result<()> {
     mutate_phase(home, question_id, entry.before_wake())
 }
 
+enum PolledAnswer {
+    Pending,
+    Failed(io::Error),
+    Absent,
+    Ready(Answer),
+}
+
+/// A busy check rearms the wake and stays quiet. Any other poll fault rearms it,
+/// records the hub cause, and still returns that fault. A wake does not start here.
+fn polled_unclaimed(
+    home: &Path,
+    question_id: &str,
+    entry: &Entry,
+    found: io::Result<Option<Answer>>,
+) -> io::Result<PolledAnswer> {
+    match found {
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            wake_again(home, question_id, entry)?;
+            Ok(PolledAnswer::Pending)
+        }
+        Err(error) => {
+            record_error(home, question_id, entry, &error, true)?;
+            wake_again(home, question_id, entry)?;
+            Ok(PolledAnswer::Failed(error))
+        }
+        Ok(None) => Ok(PolledAnswer::Absent),
+        Ok(Some(answer)) => Ok(PolledAnswer::Ready(answer)),
+    }
+}
+
 fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()> {
     mutate_journal(home, |journal| {
         let entry = journal
@@ -355,23 +385,27 @@ fn ask_with(
         let state = match entry.phase {
             Phase::WakeAccepted => {
                 let found = poll(Pair { sender, peer }, original);
-                if no_answer_now(&found) {
-                    wake_again(home, question_id, entry)?;
-                    return Ok(json!({
-                        "state":"pending","original_id":entry.original_id,"sender":sender
-                    }));
+                match polled_unclaimed(home, question_id, entry, found)? {
+                    PolledAnswer::Pending => {
+                        return Ok(json!({
+                            "state":"pending","original_id":entry.original_id,"sender":sender
+                        }));
+                    }
+                    PolledAnswer::Failed(error) => return Err(error),
+                    PolledAnswer::Absent => return Err(fail("linked_answer_unavailable")),
+                    // The answer stays in the queue. A native command completes
+                    // it from this chat, so the raw text never crosses a model
+                    // or a shell, and the claim is not taken here.
+                    PolledAnswer::Ready(answer) => {
+                        return Ok(json!({
+                            "state":"ready",
+                            "original_id": entry.original_id,
+                            "sender": sender,
+                            "responder": answer.responder,
+                            "complete": completion(home, question_id),
+                        }));
+                    }
                 }
-                let answer = found?.ok_or_else(|| fail("linked_answer_unavailable"))?;
-                // The answer stays in the queue. A native command completes
-                // it from this chat, so the raw text never crosses a model
-                // or a shell, and the claim is not taken here.
-                return Ok(json!({
-                    "state":"ready",
-                    "original_id": entry.original_id,
-                    "sender": sender,
-                    "responder": answer.responder,
-                    "complete": completion(home, question_id),
-                }));
             }
             Phase::Answered => "answered",
             Phase::Waking | Phase::Claimed | Phase::AnswerUncertain | Phase::AnswerPosting => {
@@ -971,11 +1005,12 @@ fn complete_with(
     };
     // Read-only: safe to repeat while nothing has been claimed.
     let found = poll(pair, &original);
-    if no_answer_now(&found) {
-        wake_again(&home, question_id, &entry)?;
-        return Ok(json!({"state":"pending","sender":sender}));
-    }
-    let answer = found?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+    let answer = match polled_unclaimed(&home, question_id, &entry, found)? {
+        PolledAnswer::Pending => return Ok(json!({"state":"pending","sender":sender})),
+        PolledAnswer::Failed(error) => return Err(error),
+        PolledAnswer::Absent => return Err(fail("linked_answer_unavailable")),
+        PolledAnswer::Ready(answer) => answer,
+    };
     // One write-ahead claim under the lock, before the post attempt. A
     // crash from here on can never silently post a second answer.
     mutate_phase(&home, question_id, Phase::Claimed)?;
@@ -1762,6 +1797,70 @@ mod tests {
                 .unwrap();
                 assert_eq!((woken.into_inner(), &swept["pending"]), (1, &json!(1)));
                 assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+            }
+        }
+    }
+
+    /// A hub fault is not a missing answer. The caller still receives it.
+    #[test]
+    fn a_hub_fault_after_a_wake_rearms_the_chat_and_keeps_the_cause() {
+        let forbidden =
+            |_: Pair<'_>, _: &str| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden"));
+        for (answer_only, wanted) in [(true, Phase::Queued), (false, Phase::ReceiptUncertain)] {
+            for completes in [false, true] {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::WakeAccepted, "original-1");
+                waiting.answer_only = answer_only;
+                seed(&path, ID, waiting);
+                let error = if completes {
+                    complete(&path, Some("fakechat"), forbidden, |_, _| {
+                        panic!("a hub fault must not post")
+                    })
+                } else {
+                    ask_with(
+                        &path,
+                        "grok-bot",
+                        ID,
+                        fetch_ok,
+                        |_, _| panic!("a hub fault must not send"),
+                        forbidden,
+                    )
+                }
+                .unwrap_err();
+                assert_eq!(error.to_string(), "forbidden");
+                assert_eq!(phase_of(&path, ID), wanted);
+                assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+
+                let mut aged = load(&journal_path(&path))
+                    .unwrap()
+                    .requests
+                    .remove(ID)
+                    .unwrap();
+                aged.updated_at = 0;
+                seed(&path, ID, aged);
+                let polls = AtomicUsize::new(0);
+                let wakes = AtomicUsize::new(0);
+                for _ in 0..2 {
+                    let swept = sweep_with_ready(
+                        &path,
+                        |_, _| {
+                            polls.fetch_add(1, Ordering::SeqCst);
+                            answer("the linked answer")
+                        },
+                        |_, _| {
+                            wakes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_, _| Ok(true),
+                        |_, _, _, _, _| panic!("an unclaimed answer must not be posted"),
+                    )
+                    .unwrap();
+                    assert_eq!(swept["uncertain"], 0);
+                }
+                assert_eq!(polls.load(Ordering::SeqCst), 1);
+                assert_eq!(wakes.load(Ordering::SeqCst), 1);
+                assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+                assert_eq!(stored_error(&path, ID), None);
             }
         }
     }
