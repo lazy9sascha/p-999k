@@ -1126,8 +1126,8 @@ fn a_filtered_wait_limits_the_original_as_read_does() {
     let cases = [
         // Name, SQL for one column of the original, and what a shared route gives.
         ("large", "body", "printf('%.*c',9000,'x')", "answer"),
-        ("too large", "body", "printf('%.*c',17000,'x')", "empty"),
-        ("empty body", "body", "''", "empty"),
+        ("too large", "body", "printf('%.*c',17000,'x')", "storage"),
+        ("empty body", "body", "''", "storage"),
         (
             "long key",
             "idempotency_key",
@@ -2920,4 +2920,59 @@ fn a_damaged_row_does_not_hide_its_conversation() {
         }
     })
     .finish();
+}
+
+/// The original of a filtered wait obeys the body rule of each route: not blank, and not over
+/// the largest body. A wait gives neither an answer nor a timeout for a different one.
+#[test]
+fn a_filtered_wait_refuses_an_original_with_a_wrong_body() {
+    let hub = Hub::start();
+    let cases = [
+        ("no bytes", "''", false),
+        ("spaces", "'  '", false),
+        ("separators", "char(9,10,28,31)", false),
+        ("one byte over the limit", "printf('%.*c',16385,'x')", false),
+        ("one byte", "'x'", true),
+        ("the largest body", "printf('%.*c',16384,'x')", true),
+    ];
+    let mut failures = Failures::default();
+    for (name, value, good) in cases {
+        for answered in [true, false] {
+            hub.insert(
+                routes()
+                    .flat_map(|p| {
+                        let [question, answer] = question_and_answer(p, "one");
+                        std::iter::once(question).chain(answered.then_some(answer))
+                    })
+                    .collect(),
+            );
+            for profile in routes() {
+                hub.damage(&format!("one-question-{}", profile.id), "body", value);
+            }
+            let before = hub.delivery_state();
+            let broken = on_every_route(|profile, failures| {
+                let arguments =
+                    json!({"timeout_ms":0,"in_reply_to":format!("one-question-{}", profile.id)});
+                let reply = hub.call(profile, "wait", &arguments);
+                let found = reply.outcome();
+                let kept = match (good, answered) {
+                    (true, true) => found == format!("one-answer-{}", profile.id),
+                    (true, false) => found == "empty",
+                    (false, _) => reply
+                        .value
+                        .is_err_and(|error| refuses(&error, "storage_unavailable")),
+                };
+                if !kept {
+                    failures.0.push(format!(
+                        "{} / {name} / answered {answered}: {found}",
+                        profile.id
+                    ));
+                }
+            });
+            failures.0.extend(broken.0);
+            assert_eq!(hub.delivery_state(), before);
+            hub.clear();
+        }
+    }
+    failures.finish();
 }

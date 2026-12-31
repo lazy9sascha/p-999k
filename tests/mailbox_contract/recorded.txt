@@ -627,7 +627,7 @@ wait {"in_reply_to":"sent","timeout_ms":0} -> ok {"message":null,"state":"timeou
 wait {"in_reply_to":"sent-to-revoked","timeout_ms":0} -> error {"error":"message_not_available"}
 wait {"in_reply_to":"revoked-question","timeout_ms":0} -> error {"error":"message_not_available"}
 wait {"in_reply_to":"stranger-question","timeout_ms":0} -> error {"error":"message_not_available"}
-wait {"in_reply_to":"large-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"large-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
 wait {"in_reply_to":"no-ack-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"early-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
    row from-revoked revoked {me} NULL NULL 0 no receipt no lease open not bound
@@ -713,7 +713,7 @@ confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_avai
 reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
 == one-question with body=''
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
 read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
 confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
 reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
@@ -730,7 +730,7 @@ confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_avai
 reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
 == one-question with body=printf('%.*c',16385,'x')
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
-wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
 read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
 confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
 reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}

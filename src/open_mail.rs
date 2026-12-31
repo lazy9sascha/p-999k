@@ -5,7 +5,7 @@
 //! the credential checks; this module changes no delivery state.
 use crate::{
     COLUMNS, Envelope, Error, MAX_BODY_READ_BYTES, Message, Queue, conversation,
-    deferred_mailbox::Mailbox,
+    deferred_mailbox::{self, Mailbox},
     mailbox_catalog::{self, Adapter},
     mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
     now_ms, py_strip_empty, queue_read, read_message,
@@ -201,12 +201,13 @@ pub(crate) fn first(
             }
             // Do not report "no answer yet" when a damaged value hides the result.
             let adapter = adapter_of(mailbox);
+            // Its body obeys one rule on each route.
             let readable = c
                 .query_row(
                     &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND sender=?2"),
                     [original, mailbox],
                     |row| match stored_message(row, adapter) {
-                        Ok(_) => Ok(true),
+                        Ok((message, _)) => Ok(has_readable_body(&message)),
                         Err(error) if is_row_fault(&error) => Ok(false),
                         Err(error) => Err(error),
                     },
@@ -479,6 +480,11 @@ fn classify(c: &Connection, adapter: Adapter, row: &Row<'_>) -> Result<Stored, F
     } else {
         Stored::Unreadable
     })
+}
+
+/// Not blank, and not over the largest body.
+fn has_readable_body(message: &Message) -> bool {
+    deferred_mailbox::body(&message.envelope.body, MAX_BODY_READ_BYTES).is_ok()
 }
 
 /// The bounds of [`Queue::observe_ordinary`], which serves `read` on the shared routes.
