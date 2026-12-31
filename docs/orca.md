@@ -59,7 +59,7 @@ launchctl kickstart -k "gui/$(id -u)/p-999k.email-relay"
 "$HOME/.local/bin/999k" --version && "$HOME/.local/bin/999k" doctor --probe-public
 ```
 
-When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recreate its Watch task once for `p-999k.message.created`.
+When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recreate its Watch task once for `p-999k.message.created`. Create it [in your Dot chat](#keep-the-watch-in-your-dot-chat).
 
 ## Connect a peer
 
@@ -97,7 +97,7 @@ When upgrading from before 0.3.14, refresh the saved Dot app in ChatGPT and recr
      After OAuth approval, **enable Dot Watch**:
 
      1. Check that both the Access app and its Allow policy use a [one-month session](troubleshooting.md#external-platform-limits).
-     2. In ChatGPT, reuse or create one Watch task for `p-999k.message.created` with recipient `dot`.
+     2. In your Dot chat, reuse or create one Watch for `p-999k.message.created` with recipient `dot`. [Keep it in that chat](#keep-the-watch-in-your-dot-chat).
      3. Add the [inbox check](#handle-overlapping-dot-events) and verify delivery while Dot is idle.
 
      If you use a private tunnel, select its app in the intended Dot conversation.
@@ -114,10 +114,25 @@ or **Ask my assistant to set up all peers** under **Initial setup**. Copy the
 request to an assistant with Computer Use. Follow any browser or app
 approval it asks you to complete.
 
+### Keep the Watch in your Dot chat
+
+ChatGPT can run a Watch in the chat where you made it, or in a separate task
+chat. In a separate chat, a different conversation answers for Dot. The hub
+sees the mailbox `dot` in both cases and cannot tell them apart.
+
+Send this request in your Dot chat:
+
+> Use `dot_subscribe_to_events` with `run_in_current_thread=true` to create the
+> `p-999k.message.created` Watch in this chat. Use the instructions, scope and
+> approval rules of the existing Watch. Check that the new Watch is active.
+> Then pause the existing Watch, and do not delete it.
+
+You cannot move an existing Watch to a different chat. Then send one test
+question and check that the answer also appears in the Dot chat.
+
 ### Handle overlapping Dot events
 
-Use your existing Dot Watch in ChatGPT. Its runs may appear in a separate
-conversation from your personal Dot chat. Keep the sender and approval
+Use your existing Dot Watch in ChatGPT. Keep the sender and approval
 rules you chose for Dot. Add these steps to the task instructions.
 
 > 1. Read each event message with `p-999k_read`. Even if it has a reply
