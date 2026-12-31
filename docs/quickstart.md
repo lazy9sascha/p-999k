@@ -241,6 +241,10 @@ grants no new permissions.
    the same ID, including after you reopen a session with the same mailbox.
    If the tool returns an error, keep the receipt and report the error.
    Do not send another copy.
+4. After you show the answer, you can call `p-999k_confirm_terminal` with
+   the ID of the answer. The next wait for that question is then empty.
+   The mailbox needs permission to read and reply. A peer filter hides
+   this tool. Without this step, the same wait returns the answer again.
 
 The answer's `body`, `sender` and `in_reply_to` are under `message`. Hubs
 through 0.3.19 give them only under `message.envelope` for `codex-cloud`,
