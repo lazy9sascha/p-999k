@@ -1,7 +1,10 @@
 //! Protected per-copy context, not a second queue or a membership authority.
 //! Only an authenticated host may call these APIs. Raw bodies/correlation cannot
 //! create a role. Host policy is rechecked for every participant and operation.
-use crate::{Envelope, Error, Queue, Result, SendResult};
+use crate::{
+    Envelope, Error, Queue, Result, SendResult, deferred_mailbox::blank, open_mail::is_row_fault,
+    queue_read::has_key,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -168,18 +171,33 @@ impl Continuation<'_> {
         }
         identifier(self.id)?;
         let peers = serde_json::to_string(self.scope.peers)?;
-        c.query_row(
-            &format!("SELECT m.conversation_id FROM messages m WHERE m.id=?1 AND {VISIBLE}"),
-            params![
-                self.id,
-                self.scope.mailbox,
-                peers,
-                crate::MAX_BODY_READ_BYTES as i64
-            ],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(Error::NotFound)
+        let (thread, body) = c
+            .query_row(
+                &format!(
+                    "SELECT m.conversation_id,m.body FROM messages m WHERE m.id=?1 AND {VISIBLE}"
+                ),
+                params![
+                    self.id,
+                    self.scope.mailbox,
+                    peers,
+                    crate::MAX_BODY_READ_BYTES as i64
+                ],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1))),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        let readable = match body {
+            Ok(body) => !blank(&body),
+            Err(error) if is_row_fault(&error) => false,
+            Err(error) => return Err(error.into()),
+        };
+        // No new message continues one that `read` refuses for its body. A send that the queue
+        // accepted can still be repeated.
+        if readable || has_key(c, envelope)? {
+            Ok(thread)
+        } else {
+            Err(Error::NotFound)
+        }
     }
 }
 

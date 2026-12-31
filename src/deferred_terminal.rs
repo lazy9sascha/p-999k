@@ -1,7 +1,7 @@
 //! Shared deferred terminal confirmation. Callback delivery/read alone never calls this.
 use crate::{
     Envelope, Error, Message, Queue, Result,
-    deferred_mailbox::Mailbox,
+    deferred_mailbox::{Mailbox, blank},
     mailbox_engine::ReplyTable,
     now_ms,
     open_mail::reply_table_of,
@@ -11,14 +11,25 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 type TerminalState = (Option<String>, i64, Option<i64>, Option<i64>);
 
-/// Called only inside the authenticated host's completion transaction.
-pub(crate) fn confirm(tx: &Transaction<'_>, recipient: &str, id: &str, now: i64) -> Result<bool> {
+/// Called only inside the authenticated host's completion transaction. An answer with
+/// `blank_body` gets no new ACK.
+fn confirm(
+    tx: &Transaction<'_>,
+    recipient: &str,
+    id: &str,
+    blank_body: bool,
+    now: i64,
+) -> Result<bool> {
     let state: Option<TerminalState> = tx.query_row(
         "SELECT in_reply_to,attempts,lease_until_ms,acknowledged_at_ms FROM messages WHERE id=?1 AND recipient=?2 AND dead_lettered_at_ms IS NULL",
         params![id,recipient], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     let (parent, attempts, lease, ack) = state.ok_or(Error::NotFound)?;
     if parent.is_none() {
         return Err(Error::Invalid("terminal_answer_required"));
+    }
+    // An answer that has its ACK keeps its result.
+    if blank_body && ack.is_none() {
+        return Err(Error::NotFound);
     }
     crate::runtime_admission::validate_terminal(tx, id, recipient)?;
     if attempts != 0 || lease.unwrap_or(0) > now {
@@ -93,13 +104,18 @@ impl Queue {
         authorize(&sender)?;
         // The shared reader uses more columns than the readers of Muse, GrokBot and Dot, so it
         // must not refuse an answer that their wait returns.
-        match reply_table_of(recipient) {
-            Some(table) => observe_deferred(&tx, id, recipient, table)?,
-            None => {
-                ordinary(&tx, id, recipient)?.ok_or(Error::NotFound)?;
+        // `observe_deferred` also refuses a blank body. The shared reader does not.
+        let blank_body = match reply_table_of(recipient) {
+            Some(table) => {
+                observe_deferred(&tx, id, recipient, table)?;
+                false
             }
-        }
-        let duplicate = confirm(&tx, recipient, id, now_ms()?)?;
+            None => {
+                let answer = ordinary(&tx, id, recipient)?.ok_or(Error::NotFound)?;
+                blank(&answer.envelope.body)
+            }
+        };
+        let duplicate = confirm(&tx, recipient, id, blank_body, now_ms()?)?;
         authorize(&sender)?;
         tx.commit()?;
         crate::trace_terminal_commit(id, duplicate);
@@ -112,6 +128,13 @@ mod tests {
     use super::*;
 
     const DEFERRED: [&str; 3] = ["muse", "grok-bot", "dot"];
+    const SHARED: [&str; 5] = [
+        "codex-cloud",
+        "cue",
+        "instinct",
+        "project-cli",
+        "orca-relay",
+    ];
 
     /// An open answer to `mailbox`, with one stored value replaced.
     fn answer(mailbox: &str, damage: &str) -> (tempfile::TempDir, Queue, Connection) {
@@ -166,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_direct_confirmation_refuses_an_answer_that_read_refuses() {
-        for mailbox in DEFERRED {
+        for mailbox in DEFERRED.into_iter().chain(SHARED) {
             for (column, value) in [
                 ("body", "X'ff00'"),
                 ("body", "' '"),
@@ -175,8 +198,8 @@ mod tests {
                 ("receipt", "CAST(X'ff' AS TEXT)"),
                 ("lease_until_ms", "0.5"),
             ] {
-                if mailbox == "dot" && value.starts_with("CAST") {
-                    // Dot reads such a row, so it can also confirm it.
+                if !["muse", "grok-bot"].contains(&mailbox) && value.starts_with("CAST") {
+                    // Dot and the shared routes read such a row, so they can also confirm it.
                     continue;
                 }
                 let damage = set(column, value);

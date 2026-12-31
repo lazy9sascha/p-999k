@@ -5,7 +5,9 @@ use crate::conversation::{
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Envelope, Error,
     LinkedReplyTrace, MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue,
-    Result, nonempty, now_ms,
+    Result,
+    deferred_mailbox::blank,
+    nonempty, now_ms,
     open_mail::is_row_fault,
     private_file::{self, HeaderFault},
     py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
@@ -79,6 +81,20 @@ pub(crate) fn sender_of(connection: &Connection, id: &str, recipient: &str) -> R
         })
 }
 
+/// Whether the queue has a message with the sender, the recipient and the key of this one.
+pub(crate) fn has_key(connection: &Connection, envelope: &Envelope) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages
+         WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)",
+        params![
+            envelope.sender,
+            envelope.recipient,
+            envelope.idempotency_key
+        ],
+        |row| row.get(0),
+    )
+}
+
 /// The message that an exact read of `recipient` accepts. A row with a damaged delivery state is not available, because no wait
 /// returns it. No read accepts a blank name, so a message with one is not available.
 pub(crate) fn ordinary(
@@ -126,16 +142,7 @@ pub(crate) fn sent_request_available(
 impl Queue {
     /// Whether the queue has a message with the sender, the recipient and the key of this one.
     pub fn has_key_of(&self, envelope: &Envelope) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages
-             WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)",
-            params![
-                envelope.sender,
-                envelope.recipient,
-                envelope.idempotency_key
-            ],
-            |row| row.get(0),
-        )?)
+        Ok(has_key(&self.connection, envelope)?)
     }
     pub fn check_pending_limit(
         &self,
@@ -300,11 +307,15 @@ impl Queue {
                 })
             },
         )?;
-        // A damaged row takes no place on the page. So the page is full, and its cursor names
-        // a message that the client has. The read stops after one row more than a page.
+        // A row takes no place on the page if it is damaged, if its body is blank or if the
+        // cursor check refuses its ID. So the page is full, and its cursor names a message that
+        // the client has and that the next call accepts. The read stops after one row more than
+        // a page.
         let mut messages = Vec::new();
         for row in rows {
             match row {
+                Ok(message) if blank(&message.body) || identifier(&message.message_id).is_err() => {
+                }
                 Ok(message) => messages.push(message),
                 Err(error) if is_row_fault(&error) => {}
                 Err(error) => return Err(error.into()),

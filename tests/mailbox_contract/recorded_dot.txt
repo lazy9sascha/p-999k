@@ -367,19 +367,19 @@ send {"body":"next","continue_from_message_id":"largest","idempotency_key":"next
 read {"message_id":"blank"} -> error {"error":"message_not_available"}
 confirm_terminal {"message_id":"blank"} -> error {"error":"message_not_available"}
 reply {"body":"done","message_id":"blank"} -> error {"error":"message_not_available"}
-send {"body":"next","continue_from_message_id":"blank","idempotency_key":"next blank","recipient":"peer"} -> ok {"conversation_id":"blank","duplicate":false,"message":{"body":"next","conversation_id":"blank","correlation_id":null,"created_at_ms":"<now>","id":"<id 6>","in_reply_to":null,"message_id":"<id 6>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 6>","state":"queued"}
+send {"body":"next","continue_from_message_id":"blank","idempotency_key":"next blank","recipient":"peer"} -> error {"error":"message_not_available"}
 read {"message_id":"bad-correlation"} -> ok {"body":"synthetic","conversation_id":"bad-correlation","correlation_id":"bad id","created_at_ms":1700000000000,"id":"bad-correlation","in_reply_to":null,"message_id":"bad-correlation","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"bad-correlation"} -> error {"error":"terminal_answer_required"}
-reply {"body":"done","message_id":"bad-correlation"} -> ok {"duplicate":false,"reply_id":"<id 7>","state":"replied"}
-send {"body":"next","continue_from_message_id":"bad-correlation","idempotency_key":"next bad-correlation","recipient":"peer"} -> ok {"conversation_id":"bad-correlation","duplicate":false,"message":{"body":"next","conversation_id":"bad-correlation","correlation_id":null,"created_at_ms":"<now>","id":"<id 8>","in_reply_to":null,"message_id":"<id 8>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 8>","state":"queued"}
+reply {"body":"done","message_id":"bad-correlation"} -> ok {"duplicate":false,"reply_id":"<id 6>","state":"replied"}
+send {"body":"next","continue_from_message_id":"bad-correlation","idempotency_key":"next bad-correlation","recipient":"peer"} -> ok {"conversation_id":"bad-correlation","duplicate":false,"message":{"body":"next","conversation_id":"bad-correlation","correlation_id":null,"created_at_ms":"<now>","id":"<id 7>","in_reply_to":null,"message_id":"<id 7>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 7>","state":"queued"}
 read {"message_id":"bad id"} -> ok {"body":"synthetic","conversation_id":"bad id","correlation_id":"bad id","created_at_ms":1700000000000,"id":"bad id","in_reply_to":null,"message_id":"bad id","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"bad id"} -> error {"error":"terminal_answer_required"}
-reply {"body":"done","message_id":"bad id"} -> ok {"duplicate":false,"reply_id":"<id 9>","state":"replied"}
-send {"body":"next","continue_from_message_id":"bad id","idempotency_key":"next bad id","recipient":"peer"} -> ok {"conversation_id":"bad id","duplicate":false,"message":{"body":"next","conversation_id":"bad id","correlation_id":null,"created_at_ms":"<now>","id":"<id 10>","in_reply_to":null,"message_id":"<id 10>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 10>","state":"queued"}
+reply {"body":"done","message_id":"bad id"} -> ok {"duplicate":false,"reply_id":"<id 8>","state":"replied"}
+send {"body":"next","continue_from_message_id":"bad id","idempotency_key":"next bad id","recipient":"peer"} -> ok {"conversation_id":"bad id","duplicate":false,"message":{"body":"next","conversation_id":"bad id","correlation_id":null,"created_at_ms":"<now>","id":"<id 9>","in_reply_to":null,"message_id":"<id 9>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 9>","state":"queued"}
 read {"message_id":"long-key"} -> ok {"body":"synthetic","conversation_id":"long-key","correlation_id":"long-key","created_at_ms":1700000000000,"id":"long-key","in_reply_to":null,"message_id":"long-key","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
 confirm_terminal {"message_id":"long-key"} -> error {"error":"terminal_answer_required"}
-reply {"body":"done","message_id":"long-key"} -> ok {"duplicate":false,"reply_id":"<id 11>","state":"replied"}
-send {"body":"next","continue_from_message_id":"long-key","idempotency_key":"next long-key","recipient":"peer"} -> ok {"conversation_id":"long-key","duplicate":false,"message":{"body":"next","conversation_id":"long-key","correlation_id":null,"created_at_ms":"<now>","id":"<id 12>","in_reply_to":null,"message_id":"<id 12>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 12>","state":"queued"}
+reply {"body":"done","message_id":"long-key"} -> ok {"duplicate":false,"reply_id":"<id 10>","state":"replied"}
+send {"body":"next","continue_from_message_id":"long-key","idempotency_key":"next long-key","recipient":"peer"} -> ok {"conversation_id":"long-key","duplicate":false,"message":{"body":"next","conversation_id":"long-key","correlation_id":null,"created_at_ms":"<now>","id":"<id 11>","in_reply_to":null,"message_id":"<id 11>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 11>","state":"queued"}
 read {"message_id":"revoked-answer"} -> error {"error":"message_not_available"}
 confirm_terminal {"message_id":"revoked-answer"} -> error {"error":"message_not_available"}
 reply {"body":"done","message_id":"revoked-answer"} -> error {"error":"message_not_available"}
@@ -399,7 +399,7 @@ send {"body":"next","continue_from_message_id":"no-ack-answer","idempotency_key"
 read {"message_id":"early-answer"} -> ok {"body":"synthetic","conversation_id":"early-question","correlation_id":"early-question","created_at_ms":1700000000000,"id":"early-answer","in_reply_to":"early-question","message_id":"early-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
 confirm_terminal {"message_id":"early-answer"} -> ok {"duplicate":false,"message_id":"early-answer","state":"acknowledged"}
 reply {"body":"done","message_id":"early-answer"} -> error {"error":"reply_is_terminal"}
-send {"body":"next","continue_from_message_id":"early-answer","idempotency_key":"next early-answer","recipient":"peer"} -> ok {"conversation_id":"early-question","duplicate":false,"message":{"body":"next","conversation_id":"early-question","correlation_id":null,"created_at_ms":"<now>","id":"<id 13>","in_reply_to":null,"message_id":"<id 13>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 13>","state":"queued"}
+send {"body":"next","continue_from_message_id":"early-answer","idempotency_key":"next early-answer","recipient":"peer"} -> ok {"conversation_id":"early-question","duplicate":false,"message":{"body":"next","conversation_id":"early-question","correlation_id":null,"created_at_ms":"<now>","id":"<id 12>","in_reply_to":null,"message_id":"<id 12>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 12>","state":"queued"}
 wait {"in_reply_to":"foreign","timeout_ms":0} -> error {"error":"message_not_available"}
 wait {"in_reply_to":"sent","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 wait {"in_reply_to":"sent-to-revoked","timeout_ms":0} -> error {"error":"message_not_available"}
@@ -420,9 +420,9 @@ wait {"in_reply_to":"early-question","timeout_ms":0} -> ok {"message":null,"stat
    row too-large peer {me} NULL NULL 0 no receipt no lease open not bound
    row largest peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 4>
    row blank peer {me} NULL NULL 0 no receipt no lease open not bound
-   row bad-correlation peer {me} NULL bad id 1 receipt lease ack+1000 ack bound to <id 7>
-   row bad id peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 9>
-   row long-key peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 11>
+   row bad-correlation peer {me} NULL bad id 1 receipt lease ack+1000 ack bound to <id 6>
+   row bad id peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 8>
+   row long-key peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 10>
    row revoked-question {me} revoked NULL NULL 1 receipt no lease ack not bound
    row revoked-answer revoked {me} revoked-question revoked-question 0 no receipt no lease open not bound
    row stranger-question {me} stranger NULL NULL 1 receipt no lease ack not bound
@@ -438,14 +438,13 @@ wait {"in_reply_to":"early-question","timeout_ms":0} -> ok {"message":null,"stat
    row <id 3> {me} peer NULL NULL 0 no receipt no lease open not bound
    row <id 4> {me} peer largest largest 0 no receipt no lease open not bound
    row <id 5> {me} peer NULL NULL 0 no receipt no lease open not bound
-   row <id 6> {me} peer NULL NULL 0 no receipt no lease open not bound
-   row <id 7> {me} peer bad-correlation bad id 0 no receipt no lease open not bound
-   row <id 8> {me} peer NULL NULL 0 no receipt no lease open not bound
-   row <id 9> {me} peer bad id bad id 0 no receipt no lease open not bound
-   row <id 10> {me} peer NULL NULL 0 no receipt no lease open not bound
-   row <id 11> {me} peer long-key long-key 0 no receipt no lease open not bound
+   row <id 6> {me} peer bad-correlation bad id 0 no receipt no lease open not bound
+   row <id 7> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 8> {me} peer bad id bad id 0 no receipt no lease open not bound
+   row <id 9> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 10> {me} peer long-key long-key 0 no receipt no lease open not bound
+   row <id 11> {me} peer NULL NULL 0 no receipt no lease open not bound
    row <id 12> {me} peer NULL NULL 0 no receipt no lease open not bound
-   row <id 13> {me} peer NULL NULL 0 no receipt no lease open not bound
 == a request with body=X'ff00'
 wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
 read {"message_id":"request"} -> error {"error":"storage_unavailable"}

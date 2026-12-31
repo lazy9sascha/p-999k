@@ -2860,6 +2860,27 @@ fn a_damaged_context_does_not_hide_the_other_messages() {
     failures.finish();
 }
 
+/// The IDs on each page of a conversation, from the newest page. A failure ends the list.
+fn thread_pages(hub: &Hub, profile: &HttpProfile, thread: &str) -> Vec<Vec<String>> {
+    let mut arguments = json!({"conversation_id":thread});
+    let mut pages = Vec::new();
+    loop {
+        let reply = hub.call(profile, "read_thread", &arguments);
+        match page_ids(&reply, "message_id") {
+            Ok(ids) => pages.push(ids),
+            Err(error) => {
+                pages.push(vec![error]);
+                return pages;
+            }
+        }
+        let next = &reply.value.as_ref().unwrap()["next_cursor"];
+        if next.is_null() {
+            return pages;
+        }
+        arguments["cursor"] = next.clone();
+    }
+}
+
 /// A row with a wrong stored value takes no place on a page of a conversation, so each page
 /// is full and its cursor names a message that the client has.
 #[test]
@@ -2898,23 +2919,7 @@ fn a_damaged_row_does_not_hide_its_conversation() {
             .into_iter()
             .map(|range| good[range].to_vec())
             .collect();
-        let mut arguments = json!({"conversation_id":thread(profile)});
-        let mut pages = Vec::new();
-        loop {
-            let reply = hub.call(profile, "read_thread", &arguments);
-            match page_ids(&reply, "message_id") {
-                Ok(ids) => pages.push(ids),
-                Err(error) => {
-                    pages.push(vec![error]);
-                    break;
-                }
-            }
-            let next = &reply.value.as_ref().unwrap()["next_cursor"];
-            if next.is_null() {
-                break;
-            }
-            arguments["cursor"] = next.clone();
-        }
+        let pages = thread_pages(&hub, profile, &thread(profile));
         if pages != wanted {
             failures.0.push(format!("{}: {pages:?}", profile.id));
         }
@@ -3080,6 +3085,177 @@ fn a_stored_reply_to_a_blank_request_can_be_repeated() {
             failures
                 .0
                 .push(format!("{}: same {same:?}, other {other:?}", profile.id));
+        }
+    })
+    .finish();
+    assert_eq!(hub.delivery_state(), before);
+}
+
+/// An ID that the cursor check refuses takes no place on a page, so each cursor is one that the
+/// next call accepts, and a client reaches each older message.
+#[test]
+fn an_unusable_id_does_not_stop_the_pages_of_a_conversation_on_any_route() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for (name, value) in [
+        ("one space", "' '"),
+        ("a control character", "'a'||char(1)"),
+        ("one byte over the limit", "printf('%.*c',129,'x')"),
+    ] {
+        for profile in routes() {
+            let id = |row: usize| format!("row-{row}-{}", profile.id);
+            hub.insert(
+                (1..=25)
+                    .map(|row| {
+                        Row::new(id(row), "peer", profile.id)
+                            .set("conversation_id", "thread".to_owned())
+                    })
+                    .collect(),
+            );
+            // The sixth oldest row is where the first cursor is.
+            hub.damage(&id(6), "id", value);
+            let good: Vec<_> = (1..=25).filter(|row| *row != 6).map(id).collect();
+            let wanted: Vec<_> = good.rchunks(20).map(<[String]>::to_vec).collect();
+            let pages = thread_pages(&hub, profile, "thread");
+            if pages != wanted {
+                failures
+                    .0
+                    .push(format!("{} / {name}: {pages:?}", profile.id));
+            }
+            hub.clear();
+        }
+    }
+    failures.finish();
+}
+
+/// `read` refuses a blank body, so no route confirms an answer with one. An answer that has its
+/// ACK keeps the result of its route: a shared route repeats it, but not for a body of no bytes.
+#[test]
+fn no_route_confirms_an_answer_with_a_blank_body() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for body in ["''", "'   '", "char(9,10)", "char(28,31)"] {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    ["open", "done"]
+                        .into_iter()
+                        .flat_map(|name| question_and_answer(p, name))
+                })
+                .collect(),
+        );
+        for profile in routes() {
+            for name in ["open", "done"] {
+                hub.damage(&format!("{name}-answer-{}", profile.id), "body", body);
+            }
+            hub.damage(
+                &format!("done-answer-{}", profile.id),
+                "acknowledged_at_ms",
+                "1700000000002",
+            );
+        }
+        let before = hub.delivery_state();
+        let broken = on_every_route(|profile, failures| {
+            for name in ["open", "done"] {
+                let id = format!("{name}-answer-{}", profile.id);
+                let result = hub
+                    .call(profile, "confirm_terminal", &json!({"message_id":id}))
+                    .value;
+                let kept = if name == "done" && !has_reply_table(profile) && body != "''" {
+                    let wanted = json!({"state":"acknowledged","message_id":id,"duplicate":true});
+                    result.as_ref() == Ok(&wanted)
+                } else {
+                    result
+                        .as_ref()
+                        .is_err_and(|error| refuses(error, "message_not_available"))
+                };
+                if !kept {
+                    failures
+                        .0
+                        .push(format!("{} / {body} / {name}: {result:?}", profile.id));
+                }
+            }
+        });
+        failures.0.extend(broken.0);
+        if hub.delivery_state() != before {
+            failures.0.push(format!("{body}: delivery state changed"));
+        }
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// `read` refuses a blank body, so such a message takes no place on a page of a conversation
+/// and no new message continues it. An accepted send can still be repeated.
+#[test]
+fn a_blank_body_takes_no_part_in_a_conversation_on_any_route() {
+    // Newest first, blank rows are just past the limit of each page and at both ends.
+    const BLANK: [(usize, &str); 6] = [
+        (55, "'   '"),
+        (35, "char(9,10)"),
+        (33, "char(28,31)"),
+        (13, "'  '"),
+        (11, "char(160,12288)"),
+        (1, "' '"),
+    ];
+    let hub = Hub::start();
+    let id = |profile: &HttpProfile, row: usize| format!("row-{row}-{}", profile.id);
+    let thread = |profile: &HttpProfile| format!("thread-{}", profile.id);
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                (1..=55).map(move |row| {
+                    Row::new(id(p, row), "peer", p.id).set("conversation_id", thread(p))
+                })
+            })
+            .collect(),
+    );
+    let next = |profile: &HttpProfile, row: usize, key: &str| {
+        let arguments = json!({"recipient":"peer","body":"next","idempotency_key":key,
+            "continue_from_message_id":id(profile, row)});
+        hub.call(profile, "send", &arguments).value
+    };
+    // Each route continues one message while its body is good.
+    for profile in routes() {
+        next(profile, 2, "accepted").unwrap();
+    }
+    for profile in routes() {
+        for (row, value) in BLANK {
+            hub.damage(&id(profile, row), "body", value);
+        }
+        hub.damage(&id(profile, 2), "body", "'  '");
+        hub.damage(&id(profile, 3), "body", "CAST(X'ff' AS TEXT)");
+    }
+    let before = hub.delivery_state();
+    on_every_route(|profile, failures| {
+        let hidden = |row: &usize| [2, 3].contains(row) || BLANK.iter().any(|b| b.0 == *row);
+        // The accepted send is the newest message of the conversation.
+        let pages = thread_pages(&hub, profile, &thread(profile));
+        let mut good: Vec<_> = (1..=55)
+            .filter(|row| !hidden(row))
+            .map(|row| id(profile, row))
+            .collect();
+        good.extend(pages.first().and_then(|page| page.last()).cloned());
+        let wanted: Vec<_> = good.rchunks(20).map(<[String]>::to_vec).collect();
+        if pages != wanted {
+            failures.0.push(format!("{}: {pages:?}", profile.id));
+        }
+        for row in BLANK.map(|blank| blank.0).into_iter().chain([3]) {
+            let result = next(profile, row, &format!("refused-{row}"));
+            if !result
+                .as_ref()
+                .is_err_and(|error| refuses(error, "message_not_available"))
+            {
+                failures
+                    .0
+                    .push(format!("{} / continue {row}: {result:?}", profile.id));
+            }
+        }
+        let again = next(profile, 2, "accepted");
+        if !again.as_ref().is_ok_and(|value| value["duplicate"] == true) {
+            failures
+                .0
+                .push(format!("{} / repeat: {again:?}", profile.id));
         }
     })
     .finish();
