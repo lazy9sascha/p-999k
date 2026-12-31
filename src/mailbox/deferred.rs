@@ -399,10 +399,13 @@ impl Mailbox {
         let mut conversation = None;
         if self.conversation {
             let invalid = || MailboxError::new("invalid_conversation_context");
-            conversation = conversation::load(c, &r.id).map_err(|error| match error {
-                crate::Error::Database(error) => error.into(),
-                _ => invalid(),
-            })?;
+            conversation = match conversation::load(c, &r.id) {
+                Ok(context) => context,
+                // A damaged context of one message. A page skips it and a read refuses it.
+                Err(crate::Error::Database(error)) if is_row_fault(&error) => return Ok(None),
+                Err(crate::Error::Database(error)) => return Err(error.into()),
+                Err(_) => return Err(invalid()),
+            };
             if let Some(context) = &conversation {
                 let Some(idempotency_key) = r.key.clone() else {
                     return Ok(None);

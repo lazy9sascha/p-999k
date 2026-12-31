@@ -2789,3 +2789,73 @@ fn a_damaged_row_of_a_sender_without_access_does_not_show() {
     }
     failures.finish();
 }
+
+/// Dot reads the context of a conversation copy. A context with a wrong type, or one that is
+/// not UTF-8, is damage of one message. A fault of its table is not.
+#[test]
+fn a_damaged_context_does_not_hide_the_other_messages() {
+    let hub = Hub::start();
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                ["blob", "text", "good"]
+                    .map(|name| Row::new(format!("{name}-{}", p.id), "peer", p.id))
+            })
+            .collect(),
+    );
+    let db = Connection::open(&hub.db).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE message_participation(message_id TEXT PRIMARY KEY,context_json TEXT NOT NULL)",
+    )
+    .unwrap();
+    for (name, value) in [("blob", "X'ff'"), ("text", "CAST(X'ff' AS TEXT)")] {
+        db.execute(
+            &format!("INSERT INTO message_participation VALUES(?1,{value})"),
+            [format!("{name}-dot")],
+        )
+        .unwrap();
+    }
+    let page = |profile: &HttpProfile| hub.call(profile, "inbox", &json!({"order":"oldest"}));
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let names: &[&str] = if profile.adapter == Adapter::Dot {
+            &["good"]
+        } else {
+            &["blob", "text", "good"]
+        };
+        let wanted: Vec<_> = names
+            .iter()
+            .map(|name| format!("{name}-{}", profile.id))
+            .collect();
+        let listed = page_ids(&page(profile), "id");
+        if listed.as_ref() != Ok(&wanted) {
+            failures.0.push(format!("{}: {listed:?}", profile.id));
+        }
+    }
+    let dot = routes().find(|p| p.adapter == Adapter::Dot).unwrap();
+    for name in ["blob", "text"] {
+        let arguments = json!({"message_id":format!("{name}-dot")});
+        let read = hub.call(dot, "read", &arguments).value;
+        if !read
+            .as_ref()
+            .is_err_and(|error| refuses(error, "storage_unavailable"))
+        {
+            failures
+                .0
+                .push(format!("read of the {name} context: {read:?}"));
+        }
+    }
+    db.execute_batch(
+        "DROP TABLE message_participation; CREATE TABLE message_participation(message_id TEXT)",
+    )
+    .unwrap();
+    let listed = page(dot).value;
+    if !listed
+        .as_ref()
+        .is_err_and(|error| refuses(error, "storage_unavailable"))
+    {
+        failures.0.push(format!("a damaged table: {listed:?}"));
+    }
+    failures.finish();
+}
