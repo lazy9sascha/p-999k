@@ -2976,3 +2976,112 @@ fn a_filtered_wait_refuses_an_original_with_a_wrong_body() {
     }
     failures.finish();
 }
+
+/// No route reads a message with a blank body, as a request or as an answer, and no route
+/// accepts a reply to it.
+#[test]
+fn a_blank_body_is_not_readable_on_any_route() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for body in ["''", "'   '", "char(9,10)", "char(28,31)"] {
+        hub.insert(
+            routes()
+                .flat_map(|p| {
+                    let blank = Row::new(format!("blank-{}", p.id), "peer", p.id);
+                    let [question, answer] = question_and_answer(p, "one");
+                    [blank, question, answer, good(p)]
+                })
+                .collect(),
+        );
+        for profile in routes() {
+            for name in ["blank", "one-answer"] {
+                hub.damage(&format!("{name}-{}", profile.id), "body", body);
+            }
+        }
+        let before = hub.delivery_state();
+        let broken = on_every_route(|profile, failures| {
+            let cell = |step: &str| format!("{} / {body} / {step}", profile.id);
+            let good = format!("good-{}", profile.id);
+            let wait = |arguments: Value| hub.call(profile, "wait", &arguments);
+            failures.expect(&cell("wait"), &good, &wait(json!({"timeout_ms":0})));
+            let original = format!("one-question-{}", profile.id);
+            let filtered = json!({"timeout_ms":0,"in_reply_to":original});
+            failures.expect(&cell("wait for the answer"), "empty", &wait(filtered));
+            for name in ["blank", "one-answer"] {
+                let arguments = json!({"message_id":format!("{name}-{}", profile.id)});
+                let read = hub.call(profile, "read", &arguments).value;
+                if !read
+                    .as_ref()
+                    .is_err_and(|error| refuses(error, "message_not_available"))
+                {
+                    failures
+                        .0
+                        .push(format!("{}: {read:?}", cell(&format!("read {name}"))));
+                }
+            }
+            let listed = page_ids(&hub.call(profile, "inbox", &json!({})), "id");
+            if listed.as_ref() != Ok(&vec![good]) {
+                failures.0.push(format!("{}: {listed:?}", cell("inbox")));
+            }
+            for name in ["blank", "one-answer"] {
+                let arguments =
+                    json!({"message_id":format!("{name}-{}", profile.id),"body":"done"});
+                let replied = hub.call(profile, "reply", &arguments).value;
+                if !replied
+                    .as_ref()
+                    .is_err_and(|error| refuses(error, "message_not_available"))
+                {
+                    failures.0.push(format!(
+                        "{}: {replied:?}",
+                        cell(&format!("reply to {name}"))
+                    ));
+                }
+            }
+        });
+        failures.0.extend(broken.0);
+        if hub.delivery_state() != before {
+            failures.0.push(format!("{body}: delivery state changed"));
+        }
+        hub.clear();
+    }
+    failures.finish();
+}
+
+/// A shared route stored replies to a blank request before it refused one. A client that lost
+/// the result can still repeat its reply. No route with a reply table stored such a reply.
+#[test]
+fn a_stored_reply_to_a_blank_request_can_be_repeated() {
+    let hub = Hub::start();
+    hub.insert(routes().map(good).collect());
+    let reply = |profile: &HttpProfile, body: &str| {
+        let arguments = json!({"message_id":format!("good-{}", profile.id),"body":body});
+        hub.call(profile, "reply", &arguments).value
+    };
+    for profile in routes() {
+        reply(profile, "done").unwrap();
+    }
+    for profile in routes() {
+        hub.damage(&format!("good-{}", profile.id), "body", "'  '");
+    }
+    let before = hub.delivery_state();
+    on_every_route(|profile, failures| {
+        let same = reply(profile, "done");
+        let other = reply(profile, "other");
+        let refused = |result: &Result<Value, String>, name: &str| {
+            result.as_ref().is_err_and(|error| refuses(error, name))
+        };
+        let kept = if has_reply_table(profile) {
+            refused(&same, "message_not_available") && refused(&other, "message_not_available")
+        } else {
+            same.as_ref().is_ok_and(|value| value["duplicate"] == true)
+                && refused(&other, "reply_conflict")
+        };
+        if !kept {
+            failures
+                .0
+                .push(format!("{}: same {same:?}, other {other:?}", profile.id));
+        }
+    })
+    .finish();
+    assert_eq!(hub.delivery_state(), before);
+}

@@ -436,6 +436,15 @@ impl<A: Adapter> Call<'_, A> {
             .observe_ordinary(&id, self.mailbox)
             .map_err(mapped)?
             .envelope;
+        // A message with a blank body gets no new reply. A stored reply can still be repeated.
+        if deferred_mailbox::blank(&original.body)
+            && queue
+                .acknowledged_reply_id(&id, self.mailbox)
+                .map_err(mapped)?
+                .is_none()
+        {
+            return Err(NOT_AVAILABLE);
+        }
         if original.in_reply_to.is_some() {
             return Err((409, "reply_is_terminal"));
         }
@@ -606,13 +615,14 @@ impl<A: Adapter> Call<'_, A> {
         self.profile.compatibility.envelope
     }
 
-    /// The sender is one of `peers`, and an answer belongs to a request of this mailbox.
+    /// The sender is one of `peers`, the body is not blank, and an answer belongs to a request
+    /// of this mailbox.
     /// A message that is not visible gives [`Error::NotFound`]. Each sender comes before its
     /// row, so that damage to the original of a revoked sender or of another mailbox does not
     /// show.
     fn visible(&self, queue: &Queue, message: &Message, peers: &[String]) -> crate::Result<()> {
         let e = &message.envelope;
-        if !peers.contains(&e.sender) {
+        if !peers.contains(&e.sender) || deferred_mailbox::blank(&e.body) {
             return Err(Error::NotFound);
         }
         if let Some(original) = &e.in_reply_to {

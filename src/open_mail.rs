@@ -494,7 +494,7 @@ fn has_readable_body(message: &Message) -> bool {
 fn shared_readable(message: &Message) -> bool {
     let e = &message.envelope;
     !py_strip_empty(&message.id)
-        && !e.body.is_empty()
+        && has_readable_body(message)
         && [Some(&message.id), Some(&e.sender), Some(&e.recipient)]
             .into_iter()
             .chain([&e.correlation_id, &e.in_reply_to, &e.idempotency_key].map(Option::as_ref))
