@@ -606,9 +606,9 @@ fn proof(peer: &str, found: io::Result<bool>) -> Result<String> {
             ));
         }
         Ok(false) => "pending for the selected original request",
-        // The hub was busy or did not complete the check, so nobody knows the answer yet.
+        // The hub was busy or did not complete the check. That is not the same as no answer.
         Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            "pending for the selected original request"
+            "not verified because the hub is busy or did not finish the check"
         }
         Err(_) => "could not verify the selected original request",
     };
@@ -845,16 +845,20 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_hub_leaves_the_linked_reply_pending() {
+    fn a_busy_hub_is_not_the_same_as_a_missing_answer() {
         assert!(proof("dot", Ok(true)).unwrap().contains("verified"));
-        for (found, wanted) in [
-            (Ok(false), "pending"),
-            (Err(io::ErrorKind::ResourceBusy.into()), "pending"),
-            (Err(io::Error::other("refused")), "could not verify"),
-        ] {
-            let text = proof("dot", found).unwrap_err().to_string();
-            assert!(text.contains(wanted), "{text}");
-        }
+        let missing = proof("dot", Ok(false)).unwrap_err().to_string();
+        let busy = proof("dot", Err(io::ErrorKind::ResourceBusy.into()))
+            .unwrap_err()
+            .to_string();
+        let refused = proof("dot", Err(io::Error::other("refused")))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("pending"), "{missing}");
+        assert!(busy.contains("busy"), "{busy}");
+        assert!(!busy.contains("pending"), "{busy}");
+        assert_ne!(missing, busy);
+        assert!(refused.contains("could not verify"), "{refused}");
     }
 
     #[test]
