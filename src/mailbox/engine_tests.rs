@@ -830,6 +830,24 @@ fn a_damaged_row_of_a_permitted_sender_stays_a_storage_fault() {
     }
 }
 
+/// A dead letter is not available, so no tool reports what is wrong with its row.
+#[test]
+fn a_damaged_dead_letter_is_not_available() {
+    for (me, profile) in routes() {
+        for change in ["body=X'ff00'", "created_at_ms='damaged'"] {
+            let (_directory, db) = queue();
+            let id = store(&db, envelope(PEER, me));
+            let sql = format!("UPDATE messages SET dead_lettered_at_ms=1,{change} WHERE id=?1");
+            Connection::open(&db).unwrap().execute(&sql, [&id]).unwrap();
+            for tool in ["p-999k_reply", "p-999k_read"] {
+                let result = by_id(&Fake::of(me), &profile, &db, tool, &id);
+                assert_eq!(result, Err("message_not_available"), "{me} {tool} {change}");
+            }
+            assert_eq!(rows(&db), 1, "{me} {change}");
+        }
+    }
+}
+
 /// Nobody sent such a row, so no tool shows that it exists.
 #[test]
 fn a_sender_that_is_not_text_makes_the_row_unavailable() {

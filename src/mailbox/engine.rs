@@ -340,11 +340,12 @@ impl<A: Adapter> Call<'_, A> {
         if !peers.contains(&sender) {
             return Err(NOT_AVAILABLE);
         }
-        let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
-        self.visible(&queue, &message, &peers).map_err(mapped)?;
+        // A dead letter is not visible, so its damage does not show.
         if queue.is_dead_lettered(id, self.mailbox).map_err(mapped)? {
             return Err(NOT_AVAILABLE);
         }
+        let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
+        self.visible(&queue, &message, &peers).map_err(mapped)?;
         let state = delivery(&queue, id, self.mailbox)?;
         // The last check comes after the last query, because each query can wait for a lock.
         let peers = self.enter(&[Operation::Read])?.read_peers;
@@ -422,14 +423,14 @@ impl<A: Adapter> Call<'_, A> {
         };
         // The sender comes before the row, so that its kind and its damage do not show.
         permitted()?;
+        // A dead letter is not visible, so its kind and its damage do not show.
+        if queue.is_dead_lettered(&id, self.mailbox).map_err(mapped)? {
+            return Err(NOT_AVAILABLE);
+        }
         let original = queue
             .observe_ordinary(&id, self.mailbox)
             .map_err(mapped)?
             .envelope;
-        // A dead letter is not visible, so its kind does not show.
-        if queue.is_dead_lettered(&id, self.mailbox).map_err(mapped)? {
-            return Err(NOT_AVAILABLE);
-        }
         if original.in_reply_to.is_some() {
             return Err((409, "reply_is_terminal"));
         }
