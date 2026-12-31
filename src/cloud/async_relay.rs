@@ -501,6 +501,12 @@ pub(crate) fn diagnostics(home: &Path) -> Value {
     json!({"errors":codes,"unconfirmed":review})
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOOKUP_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The text that `record_error` prints. A hub fault names the hub. An Orca fault names Orca.
 fn lookup_failure_line(code: &str, hub: bool) -> String {
     if hub {
@@ -533,7 +539,10 @@ fn record_error(
     if entry.error.as_ref() == Some(&code) {
         return Ok(());
     }
-    eprintln!("{}", lookup_failure_line(&code, hub));
+    let line = lookup_failure_line(&code, hub);
+    eprintln!("{line}");
+    #[cfg(test)]
+    LOOKUP_LINES.with(|lines| lines.borrow_mut().push(line));
     mutate_journal(home, |journal| {
         journal
             .requests
@@ -556,6 +565,12 @@ fn clear_error(home: &Path, id: &str, entry: &Entry) -> io::Result<()> {
             .error = None;
         Ok(())
     })
+}
+
+fn clear_recorded(home: &Path, id: &str, entry: &mut Entry) -> io::Result<()> {
+    clear_error(home, id, entry)?;
+    entry.error = None;
+    Ok(())
 }
 
 fn sweep_with_ready(
@@ -705,15 +720,15 @@ fn sweep_with_ready(
             .ok_or_else(|| fail("relay original not found"))?;
         // A busy or incomplete check can succeed later. Record nothing for it.
         // Any other fault stays pending in the same phase, so a later sweep can deliver.
+        // Clear a recovered fault only. A destination fault must still see the
+        // recorded code, so the same Orca error prints once.
         match poll(pair, original) {
-            Ok(answer) => {
-                clear_error(home, &id, &entry)?;
-                entry.error = None;
-                if answer.is_none() {
-                    pending += 1;
-                    continue;
-                }
+            Ok(None) => {
+                clear_recorded(home, &id, &mut entry)?;
+                pending += 1;
+                continue;
             }
+            Ok(Some(_)) => {}
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
                 pending += 1;
                 continue;
@@ -725,10 +740,12 @@ fn sweep_with_ready(
             }
         }
         match destination_ready(&entry.peer, &entry.handle) {
-            Ok(true) => {}
-            Ok(false) => {
-                pending += 1;
-                continue;
+            Ok(ready) => {
+                clear_recorded(home, &id, &mut entry)?;
+                if !ready {
+                    pending += 1;
+                    continue;
+                }
             }
             Err(error) => {
                 record_error(home, &id, &entry, &error, false)?;
@@ -1151,6 +1168,10 @@ mod tests {
             .get(question_id)
             .map(|entry| entry.phase)
             .expect("journal entry")
+    }
+
+    fn take_lookup_lines() -> Vec<String> {
+        LOOKUP_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()))
     }
 
     fn stored_error(path: &Path, question_id: &str) -> Option<String> {
@@ -1727,6 +1748,37 @@ mod tests {
         assert_eq!(result["pending"], 1);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
         assert_eq!(stored_error(&path, ID), None);
+    }
+
+    #[test]
+    fn the_same_orca_error_prints_once_across_two_sweeps() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::ReceiptPosted, "original-1"));
+        let _ = take_lookup_lines();
+        let sweep = || {
+            sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("a destination fault must not wake"),
+                |_, _| Err(io::Error::other("orca_cli_unavailable")),
+                |_, _, _, _, _| panic!("a destination fault must not deliver"),
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let swept = sweep();
+            assert_eq!(swept["pending"], 1);
+            assert_eq!(phase_of(&path, ID), Phase::ReceiptPosted);
+            assert_eq!(
+                stored_error(&path, ID).as_deref(),
+                Some("orca_cli_unavailable")
+            );
+        }
+        let lines = take_lookup_lines();
+        assert_eq!(
+            lines,
+            vec![lookup_failure_line("orca_cli_unavailable", false)]
+        );
     }
 
     #[test]
