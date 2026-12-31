@@ -469,23 +469,29 @@ fn lookup_failure_line(code: &str, hub: bool) -> String {
     }
 }
 
-fn recorded_code(error: &io::Error) -> String {
+fn recorded_code(error: &io::Error, hub: bool) -> String {
     let text = error.to_string();
-    if error.kind() == io::ErrorKind::InvalidData
-        && let Some(code) = stdio_mcp::hub_error_code(&text)
-    {
-        return code.to_owned();
+    if hub {
+        return stdio_mcp::hub_error_code(&text)
+            .unwrap_or("hub_lookup_failed")
+            .to_owned();
     }
     orca_mail::safe_code(&text).to_owned()
 }
 
 // Keep read-only failures visible without rewriting the journal every tick.
-fn record_error(home: &Path, id: &str, entry: &Entry, error: &io::Error) -> io::Result<()> {
-    let code = recorded_code(error);
+// `hub` is true for every fault of a poll. The error kind does not decide it.
+fn record_error(
+    home: &Path,
+    id: &str,
+    entry: &Entry,
+    error: &io::Error,
+    hub: bool,
+) -> io::Result<()> {
+    let code = recorded_code(error, hub);
     if entry.error.as_ref() == Some(&code) {
         return Ok(());
     }
-    let hub = error.kind() == io::ErrorKind::InvalidData;
     eprintln!("{}", lookup_failure_line(&code, hub));
     mutate_journal(home, |journal| {
         journal
@@ -616,7 +622,7 @@ fn sweep_with_ready(
                         uncertain += 1;
                     }
                     Some(Err(error)) => {
-                        record_error(home, &id, &entry, &error)?;
+                        record_error(home, &id, &entry, &error, false)?;
                         if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
                             mutate_phase(home, &id, Phase::AnswerUncertain)?;
                         }
@@ -665,7 +671,7 @@ fn sweep_with_ready(
                 continue;
             }
             Err(error) => {
-                record_error(home, &id, &entry, &error)?;
+                record_error(home, &id, &entry, &error, true)?;
                 pending += 1;
                 continue;
             }
@@ -677,7 +683,7 @@ fn sweep_with_ready(
                 continue;
             }
             Err(error) => {
-                record_error(home, &id, &entry, &error)?;
+                record_error(home, &id, &entry, &error, false)?;
                 pending += 1;
                 continue;
             }
@@ -1530,7 +1536,27 @@ mod tests {
         assert_eq!(phase_of(&path, ID), Phase::Queued);
         assert_eq!(
             stored_error(&path, ID).as_deref(),
-            Some("orca_unknown_outcome")
+            Some("hub_lookup_failed")
+        );
+    }
+
+    #[test]
+    fn a_refused_connection_on_a_poll_is_a_hub_fault() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Err(io::ErrorKind::ConnectionRefused.into()),
+            |_, _| panic!("a refused poll must not wake"),
+            |_, _| panic!("a refused poll must not wake"),
+            |_, _, _, _, _| panic!("a refused poll must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(result["pending"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(
+            stored_error(&path, ID).as_deref(),
+            Some("hub_lookup_failed")
         );
     }
 
@@ -1609,7 +1635,7 @@ mod tests {
         )
         .unwrap();
         let code = stored_error(&path, ID).unwrap();
-        assert_eq!(code, "orca_unknown_outcome");
+        assert_eq!(code, "hub_lookup_failed");
         assert!(!code.contains("body"));
         assert!(!code.contains("msg_"));
         assert!(!code.contains("token"));
