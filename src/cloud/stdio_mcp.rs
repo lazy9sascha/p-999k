@@ -586,45 +586,19 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
     }
 }
 
-/// Names a hub tool can return. A busy wait is not in this list: the caller retries it.
-const HUB_TOOL_ERRORS: &[&str] = &[
-    "conflict",
-    "existing_claim_requires_reconciliation",
-    "forbidden",
-    "internal_error",
-    "invalid_body",
-    "invalid_conversation_context",
-    "invalid_conversation_identifier",
-    "invalid_continuation",
-    "invalid_fields",
-    "invalid_identifier",
-    "invalid_idempotency_key",
-    "invalid_string",
-    "invalid_timeout",
-    "invalid_wait_timeout",
-    "mailbox_not_prepared",
-    "message_not_available",
-    "not_found",
-    "recipient_not_authorized",
-    "recipient_not_registered",
-    "recipient_revoked_or_mailbox_mismatch",
-    "reconciliation_required",
-    "reply_conflict",
-    "reply_is_terminal",
-    "request_cancelled",
-    "send_conflict",
-    "sender_not_registered",
-    "sender_revoked_or_mailbox_mismatch",
-    "storage_busy",
-    "storage_unavailable",
-    "terminal_answer_required",
-    "thread_scope_changed",
-    "tool_not_found",
-];
-
-/// The hub error name when `name` is one of [`HUB_TOOL_ERRORS`].
-pub(crate) fn hub_error_code(name: &str) -> Option<&'static str> {
-    HUB_TOOL_ERRORS.iter().copied().find(|known| *known == name)
+/// A hub error name is at most 64 bytes of lowercase ASCII letters and underscores.
+pub(crate) fn hub_error_code(name: &str) -> Option<&str> {
+    let bytes = name.as_bytes();
+    if !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+    {
+        Some(name)
+    } else {
+        None
+    }
 }
 
 /// `AlreadyExists` for a changed send with a used key. `ResourceBusy` for a wait that the hub
@@ -826,6 +800,14 @@ mod tests {
         assert!(!hidden.to_string().contains("msg_"));
         assert!(!hidden.to_string().contains("token"));
         assert!(!hidden.to_string().contains("body"));
+        let fresh =
+            tool_call_error("p-999k_wait", &failed(json!({"error":"future_fault"}))).unwrap();
+        assert_eq!(fresh.to_string(), "future_fault");
+        let long = "a".repeat(65);
+        let too_long = tool_call_error("p-999k_wait", &failed(json!({"error":long}))).unwrap();
+        assert_eq!(too_long.to_string(), "hub_tool_failed");
+        let upper = tool_call_error("p-999k_wait", &failed(json!({"error":"Forbidden"}))).unwrap();
+        assert_eq!(upper.to_string(), "hub_tool_failed");
         for name in ["wait_busy", "check_incomplete", "wait_already_active"] {
             assert_eq!(
                 tool_call_error("p-999k_wait", &failed(json!({"error":name})))

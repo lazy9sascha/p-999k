@@ -1534,10 +1534,7 @@ mod tests {
         .unwrap();
         assert_eq!(result["pending"], 1);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
-        assert_eq!(
-            stored_error(&path, ID).as_deref(),
-            Some("hub_lookup_failed")
-        );
+        assert_eq!(stored_error(&path, ID).as_deref(), Some("offline"));
     }
 
     #[test]
