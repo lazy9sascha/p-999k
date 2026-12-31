@@ -691,6 +691,8 @@ fn sweep_with_ready(
                         uncertain += 1;
                     }
                     Some(Ok(orca_mail::Delivery::Pending)) => {
+                        // The hub poll succeeded. The cause from the failed poll is stale.
+                        clear_recorded(home, &id, &mut entry)?;
                         if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
                             mutate_phase(home, &id, Phase::AnswerUncertain)?;
                         }
@@ -2176,6 +2178,64 @@ mod tests {
         assert_eq!(verifies.load(Ordering::SeqCst), 1);
         assert_eq!(phase_of(&path, ID), Phase::Answered);
         assert_eq!(stored_error(&path, ID), None);
+    }
+
+    /// A good poll retires the hub cause. A failed delivery check still prints once.
+    #[test]
+    fn a_good_poll_clears_a_claimed_hub_error_and_an_orca_fault_prints_once() {
+        let (_guard, path) = home();
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.error = Some("forbidden".to_owned());
+        claimed.updated_at = 0;
+        seed(&path, ID, claimed);
+        let swept = sweep_with_ready(
+            &path,
+            |_, _| answer("the linked answer"),
+            |_, _| panic!("verification must not wake"),
+            |_, _| panic!("verification must not check a destination"),
+            |_, _, _, _, body| {
+                assert_eq!(body, "the linked answer");
+                Ok(orca_mail::Delivery::Pending)
+            },
+        )
+        .unwrap();
+        assert_eq!(swept["uncertain"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        assert_eq!(stored_error(&path, ID), None);
+        assert!(diagnostics(&path)["errors"].get("forbidden").is_none());
+
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.error = Some("forbidden".to_owned());
+        claimed.updated_at = now();
+        seed(&path, ID, claimed);
+        let _ = take_lookup_lines();
+        let checks = AtomicUsize::new(0);
+        for _ in 0..2 {
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("verification must not wake"),
+                |_, _| panic!("verification must not check a destination"),
+                |_, _, _, _, _| {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Err(io::Error::other("orca_cli_unavailable"))
+                },
+            )
+            .unwrap();
+            assert_eq!(swept["uncertain"], 1);
+            assert_eq!(phase_of(&path, ID), Phase::Claimed);
+            assert_eq!(
+                stored_error(&path, ID).as_deref(),
+                Some("orca_cli_unavailable")
+            );
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            take_lookup_lines(),
+            vec![lookup_failure_line("orca_cli_unavailable", false)]
+        );
+        assert!(diagnostics(&path)["errors"].get("forbidden").is_none());
+        assert_eq!(diagnostics(&path)["errors"]["orca_cli_unavailable"], 1);
     }
 
     fn complete(
