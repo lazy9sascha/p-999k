@@ -956,3 +956,62 @@ fn storage_checks_refuse_a_policy_that_is_not_an_object() {
         );
     }
 }
+
+/// A wait refuses an answer whose original has no ACK, so no client can confirm it as the
+/// hint tells. It stays in the count of unacknowledged links.
+#[test]
+fn doctor_does_not_call_an_answer_unconfirmed_before_its_original_has_an_ack() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = json!({"muse":{"mailbox":"muse","revoked":false},
+        "peer":{"mailbox":"peer","revoked":false}});
+    private_file::replace_private(
+        &home.join("999k-cloud-registration.json"),
+        registry.to_string().as_bytes(),
+    )
+    .unwrap();
+    let db = home.join(QUEUE);
+    let mut queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p_999k::muse_mailbox::prepare(&db).unwrap();
+    let mut send = |from: &str, to: &str, original: Option<&str>| {
+        let envelope = Envelope {
+            sender: from.into(),
+            recipient: to.into(),
+            body: BODY.into(),
+            correlation_id: original.map(str::to_owned),
+            in_reply_to: original.map(str::to_owned),
+            idempotency_key: None,
+        };
+        queue.send(envelope).unwrap().message.id
+    };
+    let original = send("muse", "peer", None);
+    send("peer", "muse", Some(&original));
+    let db = rusqlite::Connection::open(&db).unwrap();
+    // Each answer is older than the limit of the warning.
+    db.execute("UPDATE messages SET created_at_ms=1", [])
+        .unwrap();
+    let check = || {
+        let state = doctor(home, &[]).1;
+        let checks = state["peers"]["storage_checks"]["by_mailbox"]["muse"].clone();
+        let links = state["peers"]["unacknowledged_links"]["count"].clone();
+        let hinted = state["warnings"].as_array().unwrap().iter().any(|warning| {
+            warning["hint"]
+                .as_str()
+                .unwrap()
+                .contains("p-999k_confirm_terminal")
+        });
+        (checks, links, hinted)
+    };
+    let counted =
+        |unconfirmed| json!({"state":"complete","damaged":0,"unconfirmed_answers":unconfirmed});
+    assert_eq!(check(), (counted(0), json!(1), false));
+    db.execute(
+        "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
+        [&original],
+    )
+    .unwrap();
+    assert_eq!(check(), (counted(1), json!(0), true));
+}

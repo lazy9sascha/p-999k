@@ -1566,6 +1566,11 @@ mod tests {
         };
         // Each new body is binary. The answers become text below.
         insert("fixture-id-1", "muse", "orca", None, 1, "q");
+        db.execute(
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id='fixture-id-1'",
+            [],
+        )
+        .unwrap();
         insert("fixture-id-2", "orca", "muse", Some("fixture-id-1"), 1, "a");
         insert(
             "fixture-id-3",

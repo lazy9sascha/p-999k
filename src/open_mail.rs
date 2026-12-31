@@ -183,7 +183,7 @@ pub(crate) fn first(
 ) -> Result<Option<Message>, Fault> {
     let oldest = |c: &Connection, kind| {
         let (mut found, mut damaged) = (None, false);
-        visit(c, mailbox, senders, kind, |_, row| {
+        visit(c, mailbox, senders, kind, |_, _, row| {
             match row {
                 Stored::Readable(message) => found = Some(message),
                 Stored::Damaged => damaged = true,
@@ -312,13 +312,14 @@ fn table_exists(c: &Connection, table: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// Give each open row to `keep_going`, oldest first, until it returns false.
+/// Give each open row to `keep_going`, oldest first, until it returns false. Each row has its
+/// queue position and whether it links to a message with an ACK.
 fn visit(
     c: &Connection,
     mailbox: &str,
     senders: &[String],
     kind: Kind<'_>,
-    mut keep_going: impl FnMut(i64, Stored) -> bool,
+    mut keep_going: impl FnMut(i64, bool, Stored) -> bool,
 ) -> Result<(), Fault> {
     let adapter = adapter_of(mailbox);
     let mut unanswered = "";
@@ -346,7 +347,9 @@ fn visit(
              CASE WHEN length(CAST(m.body AS BLOB))<={MAX_BODY_READ_BYTES}
                  THEN m.body ELSE '' END,
              m.correlation_id,m.in_reply_to,m.idempotency_key,m.created_at_ms,m.conversation_id,
-             m.seq
+             m.seq,
+             EXISTS(SELECT 1 FROM messages o WHERE o.id=m.in_reply_to
+                 AND o.acknowledged_at_ms IS NOT NULL)
          FROM messages m
          WHERE m.recipient=:mailbox AND m.acknowledged_at_ms IS NULL
          AND m.dead_lettered_at_ms IS NULL AND m.attempts=0 AND m.receipt IS NULL
@@ -367,7 +370,7 @@ fn visit(
         ":answers": answers, ":senders": json!(senders).to_string(),
     })?;
     while let Some(row) = rows.next()? {
-        if !keep_going(row.get(9)?, classify(c, adapter, row)?) {
+        if !keep_going(row.get(9)?, row.get(10)?, classify(c, adapter, row)?) {
             break;
         }
     }
@@ -512,7 +515,8 @@ impl Queue {
 }
 
 /// Run the same check on a read-only connection, over all open mail, for `999k doctor`.
-/// An answer counts as unconfirmed when it is older than `answer_age`.
+/// An answer counts as unconfirmed when its original has an ACK and it is older than
+/// `answer_age`.
 pub fn inspect(
     path: &Path,
     mailbox: &str,
@@ -532,13 +536,12 @@ pub fn inspect(
         }
         let (mut damaged, mut unconfirmed) = (BTreeSet::new(), 0);
         for kind in [Kind::Request, Kind::Answer { to: None, after: 0 }] {
-            visit(c, mailbox, senders, kind, |seq, row| {
+            visit(c, mailbox, senders, kind, |seq, acknowledged, row| {
                 match row {
+                    // No client can confirm an answer before its original has an ACK.
                     Stored::Readable(message) => {
-                        unconfirmed += usize::from(
-                            message.envelope.in_reply_to.is_some()
-                                && message.created_at_ms <= oldest_new,
-                        );
+                        unconfirmed +=
+                            usize::from(acknowledged && message.created_at_ms <= oldest_new);
                     }
                     Stored::Unreadable | Stored::Damaged => {
                         damaged.insert(seq);
