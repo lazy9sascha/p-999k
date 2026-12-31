@@ -291,7 +291,7 @@ For sandbox use, named local profiles are registered from a dedicated private ho
 | Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `waits()` gives the one count of blocking waits that all the routes of the hub share. |
 | Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the message of `p-999k_read` and `p-999k_wait`, and `sent_envelope` keeps it in the message of `p-999k_send`. |
 
-The hub does not start with a queue file that other users can read. The engine also checks the file at each call, and gives HTTP 503 `auth_unavailable`.
+The hub does not start with a queue file that other users can read. The engine also checks the file at each call and during a wait, and gives HTTP 503 `auth_unavailable`. This check does not open the file. A process that closes a descriptor of a SQLite file loses its locks on that file. So the hub reads the queue file only through SQLite.
 
 The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
 
@@ -371,7 +371,9 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 
 - With `in_reply_to`, it returns only the answer to that question. The question
   has the same limits as for `p-999k_read`. `in_reply_to: null` is the same as
-  no `in_reply_to`.
+  no `in_reply_to`. If the question has a blank body, a body above the
+  read limit or a damaged value that the route uses, the error is
+  `storage_unavailable`.
 - The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies.
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives `message_not_available` for a request, an answer, a dead letter and a damaged message. `continue_from_message_id` gives the same error for a message that this mailbox cannot read.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
@@ -394,7 +396,7 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 
 `limit` defaults to 20 and accepts 1–50. Pass `next_continuation` as `continuation` with the same scope, query, and order until it is null. A page can be short or empty while older or newer matches remain. Start from the first page after changing a filter or upgrading from an older release. Listing and search leave delivery state untouched.
 
-On the engine routes, a page skips a received message with a damaged value. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
+On the engine routes, a page skips a received message with a damaged value or a blank body. `p-999k_read_thread` skips a message with a damaged value, and the page stays full. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
 
 A page waits for a short write of another mailbox. The wait for a lock ends after 5 seconds or with the request. If the lock stays, the page gives a storage error, never an empty list.
 
@@ -405,7 +407,7 @@ HTTP authentication and framing failures remain separate.
 
 Muse, Grok, Dot, Codex, and shared local mailbox routes use the rmcp Streamable HTTP transport.
 Muse and Grok clients must send `Accept: application/json, text/event-stream` and use string or signed 64-bit integer request IDs.
-Muse and Grok apply an authenticated cancellation only after rmcp accepts the notification.
+Muse and Grok apply an authenticated cancellation only after rmcp accepts the notification. A closed connection also ends the call.
 Dot serves its mailbox tools and configured Events on the same route.
 The opt-in generic MCP routes use rmcp core dispatch behind a separate HTTP adapter.
 

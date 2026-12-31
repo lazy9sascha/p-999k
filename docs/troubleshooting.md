@@ -89,7 +89,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For `p-999k_send`, also check that the recipient is registered and active. |
-| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
+| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter and a message with a blank body give this error too. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
 | `wait_busy` | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
 | `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
@@ -326,7 +326,7 @@ in this check. Test one with a `p-999k_wait` call on its own route.
 | `state: unavailable` | No mailbox was checked. This is the state of all storage checks, not of one mailbox. Doctor cannot use the manifest, the registration or the queue. | Read `warnings` and `queue.state`. Correct the file and run doctor again. |
 | `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
-| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Other mailboxes do not have this field. | Ask the peer to find each answer with `p-999k_inbox`, to read it and to call `p-999k_confirm_terminal` for it. A wait returns an answer only for the ID of its question. |
+| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Doctor counts an answer only when its question has an ACK. Other mailboxes do not have this field. | Ask the peer to find each answer with `p-999k_inbox`, to read it and to call `p-999k_confirm_terminal` for it. A wait returns an answer only for the ID of its question. |
 
 ## Read the failure counts
 
