@@ -396,7 +396,9 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 
 `limit` defaults to 20 and accepts 1–50. Pass `next_continuation` as `continuation` with the same scope, query, and order until it is null. A page can be short or empty while older or newer matches remain. Start from the first page after changing a filter or upgrading from an older release. Listing and search leave delivery state untouched.
 
-On the engine routes, a page skips a received message with a damaged value or a blank body. `p-999k_read_thread` skips a message with a damaged value, and the page stays full. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
+On the engine routes, an inbox page skips a received message with a damaged value or a blank body. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
+
+`p-999k_read_thread` does not read the reply table. It skips a message with a damaged value, a blank body or an ID that it cannot use as a cursor. The page stays full. `continue_from_message_id` refuses a message with a blank body, but a repeat of an accepted send still succeeds.
 
 A page waits for a short write of another mailbox. The wait for a lock ends after 5 seconds or with the request. If the lock stays, the page gives a storage error, never an empty list.
 

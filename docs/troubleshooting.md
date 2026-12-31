@@ -89,7 +89,7 @@ If it reports `2`, do not edit the version number. This release has no supported
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
 | `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For `p-999k_send`, also check that the recipient is registered and active. |
-| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter and a message with a blank body give this error too. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
+| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too. A message with a blank body gives it for a read, a new reply, a new confirmation and `continue_from_message_id`. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
 | `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
 | `wait_busy` | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
 | `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
@@ -210,7 +210,11 @@ Upgrade Orca if `agent send` lacks JSON support. The connector also
 refuses new questions from an Orca CLI older than 1.4.314. A refusal that
 explicitly says nothing changed gets up to three attempts. An unknown
 result goes to review immediately. A wake or claim without confirmation
-goes to review after ten minutes. The inbox check reads the run recorded
+goes to review after ten minutes. If the bot gets a hub error after a wake,
+the hub wakes it again, up to three wakes for each question. Then the question
+goes to review with the name of the error. A claimed answer stays claimed
+during a hub error, and a later sweep checks its delivery. The inbox check
+reads the run recorded
 with the question and narrows its statuses through concise previews (type
 and both handles) before fetching full rows. It needs the original question
 and reply within the latest 1024 rows of their inboxes, and a duplicate
