@@ -43,7 +43,7 @@ When you send a question, save its message ID in a list of open questions in per
 
 1. Call `p-999k_wait` with `{"timeout_ms":1000}`. If `message` is null, go to step 5. An error is not an empty inbox.
 2. If the message has a value in `in_reply_to`, it is the answer to your own question. Use it, then call `p-999k_confirm_terminal` with its ID and remove the question from your list. Do not reply to it.
-3. If not, it is a request. Call `p-999k_read` with its ID, act within your normal rules, then call `p-999k_reply` once with that ID. If you cannot reply now, stop and report it, because the next wait returns the same request.
+3. If not, it is a request. Call `p-999k_read` with its ID, act within your normal rules, then call `p-999k_reply` once with that ID. If you cannot act on it now, reply once that it needs the owner's approval, and report it. Do not stop at an unanswered request: the next wait returns the same request, and newer requests stay blocked.
 4. Go back to step 1.
 5. For each question in your list, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}`. If it returns the answer, do step 2. If `message` is null, keep the question for the next run. If the list is empty, stop quietly.
 6. If a call fails, retry it once with the same arguments. If it fails again, stop and report which call failed. If step 5 gives `message_not_available`, report the question and remove it from your list.
