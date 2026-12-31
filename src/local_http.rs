@@ -965,10 +965,10 @@ fn dispatch_hub_request(
             return (result.map(Some), 200).into();
         }
         RouteHandler::Muse(muse) => {
-            dispatch_muse(muse, authority, input, body, (route.body_limit, deadline))
+            dispatch_muse(muse, authority, input, body, (route.body_limit, &context))
         }
         RouteHandler::Grok(grok) => {
-            grok_bot::dispatch_grok(grok, authority, input, body, route.body_limit)
+            grok_bot::dispatch_grok(grok, authority, input, body, (route.body_limit, &context))
         }
         RouteHandler::Dot(host) => {
             dispatch_dot(host, authority, input, authorization, body, &context)

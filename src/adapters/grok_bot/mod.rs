@@ -5,7 +5,7 @@ use p_999k::{
     mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
     mailbox_waits::WaitRooms,
-    mcp_request::{accepted_cancellation, check_streamable_mailbox_body},
+    mcp_request::{Context, accepted_cancellation, check_streamable_mailbox_body},
 };
 use rmcp::{
     ErrorData,
@@ -102,6 +102,8 @@ struct GrokRoute<'a> {
     authorization: &'a [Vec<u8>],
     active: &'a ActiveGrokRequest<'a>,
     deadline: Instant,
+    /// The connection of the request. A client can close it and send no notification.
+    context: &'a Context<'a>,
 }
 impl engine::Adapter for GrokRoute<'_> {
     /// Load the policy and the registration at each check, not one time for each request.
@@ -130,6 +132,7 @@ impl engine::Adapter for GrokRoute<'_> {
     fn check_open(&self) -> Result<(), Fault> {
         let now = Instant::now();
         if self.active.cancelled.load(Ordering::Acquire)
+            || self.context.cancelled()
             || now >= self.deadline
             || self.state.deadline.is_some_and(|end| now >= end)
         {
@@ -147,7 +150,7 @@ pub(super) fn dispatch_grok(
     authority: &str,
     input: &Input,
     body: &[u8],
-    max_body: usize,
+    (max_body, context): (usize, &Context<'_>),
 ) -> Result<http::Response<Vec<u8>>, Fault> {
     let authorization = &input.authorization;
     policy::authenticate_grok(&state.policy, authorization)?;
@@ -177,6 +180,7 @@ pub(super) fn dispatch_grok(
                 authorization,
                 active,
                 deadline,
+                context,
             };
             engine::call(
                 &route,
@@ -258,13 +262,17 @@ mod grok_authority_tests {
             body.len()
         );
         let input = super::super::parse_head(head.as_bytes(), authority)?;
+        let context = Context::new(Instant::now() + GROK_PROCESSING_BUDGET, &|| false);
         dispatch_grok(
             state,
             authority,
             &input,
             body,
-            p_999k::mailbox_catalog::by_adapter(p_999k::mailbox_catalog::Adapter::Grok)
-                .body_limit(super::super::MAX_HEADERS),
+            (
+                p_999k::mailbox_catalog::by_adapter(p_999k::mailbox_catalog::Adapter::Grok)
+                    .body_limit(super::super::MAX_HEADERS),
+                &context,
+            ),
         )
     }
 
@@ -358,6 +366,7 @@ mod grok_authority_tests {
             active: Mutex::new(HashMap::new()),
         };
         let active = state.begin(RequestId::String("test".into())).unwrap();
+        let context = Context::new(Instant::now() + Duration::from_secs(120), &|| false);
         let auth = vec![b"Bearer public-fixture".to_vec()];
         let call = |name: &str, args: Value| {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -366,6 +375,7 @@ mod grok_authority_tests {
                 authorization: &auth,
                 active: &active,
                 deadline,
+                context: &context,
             };
             let profile = grok_mailbox::profile();
             engine::call(&route, &profile, &db, deadline, name, args)
@@ -562,6 +572,7 @@ mod grok_authority_tests {
         );
         let state = GrokState::new(db.clone(), policy, None, Arc::default());
         let active = state.begin(RequestId::String("revoked".into())).unwrap();
+        let context = Context::new(Instant::now() + Duration::from_secs(120), &|| false);
         let authorization = [b"Bearer public-fixture".to_vec()];
         revoke_during_a_reply(
             &db,
@@ -581,6 +592,7 @@ mod grok_authority_tests {
                 authorization: &authorization,
                 active: &active,
                 deadline,
+                context: &context,
             },
         );
     }

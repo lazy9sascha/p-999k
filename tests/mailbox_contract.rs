@@ -1528,6 +1528,118 @@ fn a_cancelled_wait_gives_its_room_to_the_next_one_on_every_route() {
     .finish();
 }
 
+/// A closed connection is the only signal of this client. It sends no notification.
+#[test]
+fn a_closed_connection_ends_its_wait_on_every_route() {
+    let hub = Hub::start();
+    on_every_route(|profile, failures| {
+        let wait = json!({"jsonrpc":"2.0","id":format!("closed-{}", profile.id),
+            "method":"tools/call",
+            "params":{"name":"p-999k_wait","arguments":{"timeout_ms":10000}}});
+        let connection = hub.open(profile, &token(profile), &wait.to_string());
+        thread::sleep(Duration::from_millis(500));
+        let cell = format!("{} / before the close", profile.id);
+        failures.expect_busy(&cell, &hub.call(profile, "wait", &one_ms()));
+        drop(connection);
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            let reply = hub.call(profile, "wait", &one_ms());
+            if reply.outcome() == "empty" {
+                break;
+            }
+            if Instant::now() > until {
+                let cell = format!("{} / after the close", profile.id);
+                failures.expect(&cell, "empty", &reply);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    })
+    .finish();
+}
+
+/// The closed waits of two mailboxes leave all the shared rooms to the others.
+#[test]
+fn closed_connections_leave_the_wait_rooms_to_other_mailboxes() {
+    let hub = Hub::start();
+    hub.insert(routes().map(open_question).collect());
+    let route = |id: &str| routes().find(|profile| profile.id == id).unwrap();
+    let connections: Vec<_> = ["muse", "grok-bot"]
+        .into_iter()
+        .cycle()
+        .take(MAX_BLOCKING_WAITS)
+        .enumerate()
+        .map(|(number, id)| {
+            let profile = route(id);
+            let wait = json!({"jsonrpc":"2.0","id":format!("closed-{number}"),
+                "method":"tools/call","params":{"name":"p-999k_wait","arguments":
+                    {"timeout_ms":10000,"in_reply_to":format!("open-{id}")}}});
+            hub.open(profile, &token(profile), &wait.to_string())
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(700));
+    let mut failures = Failures::default();
+    let others = ["dot", "codex-cloud", "cue"].map(route);
+    for profile in others {
+        let cell = format!("{} / before the close", profile.id);
+        failures.expect_busy(&cell, &hub.call(profile, "wait", &one_ms()));
+    }
+    drop(connections);
+    thread::sleep(Duration::from_secs(1));
+    for profile in others {
+        let cell = format!("{} / after the close", profile.id);
+        failures.expect(&cell, "empty", &hub.call(profile, "wait", &one_ms()));
+    }
+    failures.finish();
+}
+
+/// The reply waits for the write lock of another process. Its client closes the connection in
+/// that time, so the reply must not commit.
+#[test]
+fn a_reply_of_a_closed_connection_does_not_commit_on_any_route() {
+    let hub = Hub::start();
+    hub.insert(routes().map(good).collect());
+    let before = hub.delivery_state();
+    let writer = Connection::open(&hub.db).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let connections: Vec<_> = routes()
+        .map(|profile| {
+            let reply = json!({"jsonrpc":"2.0","id":format!("closed-{}", profile.id),
+                "method":"tools/call","params":{"name":"p-999k_reply","arguments":
+                    {"message_id":format!("good-{}", profile.id),"body":"done"}}});
+            hub.open(profile, &token(profile), &reply.to_string())
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(400));
+    drop(connections);
+    thread::sleep(Duration::from_millis(200));
+    writer.execute_batch("ROLLBACK").unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(hub.delivery_state(), before, "a reply or an ACK was stored");
+
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let arguments = json!({"message_id":format!("good-{}", profile.id),"body":"done"});
+        match hub.call(profile, "reply", &arguments).value {
+            Ok(value) if value["duplicate"] == false => {}
+            other => failures.0.push(format!("{}: {other:?}", profile.id)),
+        }
+        let replies: i64 = writer
+            .query_row(
+                "SELECT count(*) FROM messages WHERE in_reply_to=?1",
+                [format!("good-{}", profile.id)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if replies != 1 {
+            failures
+                .0
+                .push(format!("{}: {replies} replies", profile.id));
+        }
+    }
+    failures.finish();
+}
+
 /// The type of each field in a message of the contract.
 fn message_fault(message: &Value) -> Option<String> {
     let text = |name: &str| message[name].is_string();

@@ -1,7 +1,7 @@
 //! Synthetic Muse MCP requests through the production SDK handler.
 use super::super::tests::{Changing, revoke_during_a_reply};
 use super::*;
-use p_999k::Queue;
+use p_999k::{Queue, mcp_request::Context};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, os::unix::fs::PermissionsExt, thread, time::Duration};
@@ -133,14 +133,19 @@ fn request(
     );
     let mut input = transport::parse_head(head.as_bytes(), authority, None, route_body_limit)?;
     input.authorization = authorization.to_vec();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let context = open_connection(15);
     dispatch_muse(
         state,
         authority,
         &input,
         body,
-        (MAX_MUSE_ENVELOPE, deadline),
+        (MAX_MUSE_ENVELOPE, &context),
     )
+}
+
+/// The context of a request whose client keeps its connection.
+fn open_connection(seconds: u64) -> Context<'static> {
+    Context::new(Instant::now() + Duration::from_secs(seconds), &|| false)
 }
 
 fn tool_text(response: &Value) -> Value {
@@ -667,6 +672,7 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
 
 #[test]
 fn muse_continuation_rechecks_current_authority_inside_the_write() {
+    let context = open_connection(120);
     let f = Fixture::new("muse");
     let state = f.state();
     let authorization = Fixture::auth();
@@ -714,7 +720,7 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
                 state: &state,
                 authorization: &authorization,
                 active: &active,
-                deadline,
+                context: &context,
             },
             seen: Cell::new(0),
             at: checkpoint,
@@ -751,6 +757,7 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
 
 #[test]
 fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
+    let context = open_connection(120);
     let f = Fixture::new("muse");
     let state = f.state();
     let authorization = Fixture::auth();
@@ -770,11 +777,11 @@ fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
                 }),
             );
         },
-        |deadline| MuseRoute {
+        |_| MuseRoute {
             state: &state,
             authorization: &authorization,
             active: &active,
-            deadline,
+            context: &context,
         },
     );
 }

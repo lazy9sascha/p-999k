@@ -10,7 +10,7 @@ use p_999k::{
     mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
     mailbox_waits::WaitRooms,
-    mcp_request::{accepted_cancellation, check_streamable_mailbox_body},
+    mcp_request::{Context, accepted_cancellation, check_streamable_mailbox_body},
     muse_mailbox,
 };
 use rmcp::{
@@ -84,7 +84,8 @@ struct MuseRoute<'a> {
     state: &'a MuseState,
     authorization: &'a [Vec<u8>],
     active: &'a ActiveMuseRequest<'a>,
-    deadline: Instant,
+    /// The connection of the request. A client can close it and send no notification.
+    context: &'a Context<'a>,
 }
 impl engine::Adapter for MuseRoute<'_> {
     /// Load the policy and the registration at each check, not one time for each request.
@@ -113,7 +114,7 @@ impl engine::Adapter for MuseRoute<'_> {
     fn check_open(&self) -> Result<(), Fault> {
         let now = Instant::now();
         if self.active.cancelled.load(Ordering::Acquire)
-            || now >= self.deadline
+            || self.context.cancelled()
             || self.state.deadline.is_some_and(|end| now >= end)
         {
             return Err((499, "request_cancelled"));
@@ -134,8 +135,9 @@ pub(super) fn dispatch_muse(
     authority: &str,
     input: &Input,
     body: &[u8],
-    (max_body, deadline): (usize, Instant),
+    (max_body, context): (usize, &Context<'_>),
 ) -> Result<http::Response<Vec<u8>>, Fault> {
+    let deadline = context.deadline;
     auth::authenticate_muse(&state.policy, &input.authorization)?;
     if Instant::now() >= deadline {
         return Err((499, "request_cancelled"));
@@ -157,7 +159,7 @@ pub(super) fn dispatch_muse(
                 state,
                 authorization: &input.authorization,
                 active: active.as_ref().ok_or((500, "internal_error"))?,
-                deadline,
+                context,
             };
             engine::call(
                 &route,
