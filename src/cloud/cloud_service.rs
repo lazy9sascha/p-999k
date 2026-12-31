@@ -236,7 +236,9 @@ fn host_exited(host: &mut Child, stage: &'static str) -> bool {
 
 async fn preflight(a: &Args) -> Result<(), &'static str> {
     let queue = file(&a.home, QUEUE);
-    private(&queue)?;
+    // Not `private`: the operator health scan of this process can hold a lock on the queue.
+    p_999k::private_file::check_private_file_without_open(&queue)
+        .map_err(|_| "unsafe_private_path")?;
     let bindings = mailbox_startup::bindings(&a.home, a.manifest.as_ref());
     if bindings.is_empty() {
         return Err("cloud_adapter_policy_required");

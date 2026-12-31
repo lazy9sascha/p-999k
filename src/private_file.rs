@@ -108,13 +108,24 @@ pub fn check_private_file_without_open(path: &Path) -> Result<CheckedFile, Fault
     }
     // SAFETY: a successful fstatat initialized the whole value.
     let found = unsafe { found.assume_init() };
-    // The owner read bit stands for the read access that an open would need.
     if found.st_mode & libc::S_IFMT != libc::S_IFREG
         || found.st_uid != entry.uid
         || found.st_nlink != 1
         || found.st_mode & 0o077 != 0
-        || found.st_mode & 0o400 == 0
     {
+        return Err(FAULT);
+    }
+    // The mode does not show each refusal. An ACL can also refuse the read that an open needs.
+    // SAFETY: the directory descriptor is live and name is a valid NUL-terminated component.
+    let readable = unsafe {
+        libc::faccessat(
+            entry.directory.as_raw_fd(),
+            entry.name.as_ptr(),
+            libc::R_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    if readable != 0 {
         return Err(FAULT);
     }
     // The integer types differ by platform. The casts are those of `MetadataExt`.
@@ -153,19 +164,19 @@ pub(crate) fn open_sqlite_header<const N: usize>(
     path: &Path,
 ) -> Result<(rusqlite::Connection, [u8; N]), HeaderFault> {
     use rusqlite::{Connection, OpenFlags, ffi};
-    check_private_file_without_open(path).map_err(|_| HeaderFault::NotPrivate)?;
+    let checked = check_private_file_without_open(path).map_err(|_| HeaderFault::NotPrivate)?;
     // macOS can report /var rather than /private/var in absolute paths. Normalize only the
     // ancestors, so SQLite still refuses a final symlink.
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let path = parent
+    let resolved = parent
         .canonicalize()
         .map_err(|_| HeaderFault::NotPrivate)?
         .join(path.file_name().ok_or(HeaderFault::NotPrivate)?);
     let connection = Connection::open_with_flags(
-        path,
+        resolved,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -197,6 +208,11 @@ pub(crate) fn open_sqlite_header<const N: usize>(
     // A file that is shorter than N gives SQLITE_IOERR_SHORT_READ.
     if result != ffi::SQLITE_OK {
         return Err(HeaderFault::Read);
+    }
+    // SQLite opened the name after the check. Refuse a header of a file that replaced it.
+    let current = check_private_file_without_open(path).map_err(|_| HeaderFault::NotPrivate)?;
+    if (current.dev, current.ino) != (checked.dev, checked.ino) {
+        return Err(HeaderFault::NotPrivate);
     }
     Ok((connection, header))
 }

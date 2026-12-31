@@ -91,13 +91,19 @@ fn second_writer(path: &Path) -> String {
     result.lines().next().unwrap().to_owned()
 }
 
-/// A private queue with a connection of this process that holds the write lock.
-fn queue_with_a_writer() -> (tempfile::TempDir, PathBuf, Connection) {
+/// An owner-private queue in an owner-private directory.
+fn private_queue() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
     let path = dir.path().join("queue.db");
     drop(Queue::open(&path).unwrap());
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    (dir, path)
+}
+
+/// A private queue with a connection of this process that holds the write lock.
+fn queue_with_a_writer() -> (tempfile::TempDir, PathBuf, Connection) {
+    let (dir, path) = private_queue();
     let writer = Connection::open(&path).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(second_writer(&path), "busy");
@@ -145,4 +151,106 @@ fn a_guard_is_only_a_private_sqlite_file_with_the_guard_header() {
     }
     std::fs::set_permissions(&guard, Permissions::from_mode(0o644)).unwrap();
     assert!(!old_names::is_guard(&guard));
+}
+
+/// A test VFS. It passes each call to the default VFS. A thread can arm one rename, which then
+/// occurs when SQLite next opens a database on that thread: after the caller checked the file.
+mod replace_at_open {
+    use rusqlite::ffi;
+    use std::{
+        cell::RefCell,
+        ffi::{c_char, c_int},
+        path::PathBuf,
+        sync::{Once, OnceLock},
+    };
+
+    thread_local! {
+        static ARMED: RefCell<Option<(PathBuf, PathBuf)>> = const { RefCell::new(None) };
+    }
+    static BASE: OnceLock<usize> = OnceLock::new();
+
+    unsafe extern "C" fn open(
+        _: *mut ffi::sqlite3_vfs,
+        name: *const c_char,
+        file: *mut ffi::sqlite3_file,
+        flags: c_int,
+        out_flags: *mut c_int,
+    ) -> c_int {
+        if flags & ffi::SQLITE_OPEN_MAIN_DB != 0
+            && let Some((from, to)) = ARMED.take()
+        {
+            std::fs::rename(from, to).unwrap();
+        }
+        let base = *BASE.get().unwrap() as *mut ffi::sqlite3_vfs;
+        // SAFETY: base is the registered default VFS, and it gets the arguments of SQLite.
+        unsafe { (*base).xOpen.unwrap()(base, name, file, flags, out_flags) }
+    }
+
+    pub fn arm(from: PathBuf, to: PathBuf) {
+        static REGISTER: Once = Once::new();
+        REGISTER.call_once(|| {
+            // SAFETY: a null name asks for the default VFS, which lives as long as the process.
+            let base = unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) };
+            BASE.set(base as usize).unwrap();
+            // SAFETY: base is valid. The copy is leaked, so it also lives as long as the process.
+            let vfs = Box::leak(Box::new(unsafe { *base }));
+            vfs.zName = c"replace_at_open".as_ptr();
+            vfs.pNext = std::ptr::null_mut();
+            vfs.xOpen = Some(open);
+            // SAFETY: each field of the VFS is valid for the life of the process.
+            assert_eq!(unsafe { ffi::sqlite3_vfs_register(vfs, 1) }, ffi::SQLITE_OK);
+        });
+        ARMED.set(Some((from, to)));
+    }
+}
+
+// In these two tests the replacement is readable by others, so it cannot pass the check itself.
+#[test]
+fn a_header_of_a_file_that_replaced_the_checked_one_is_refused() {
+    let (_dir, path) = private_queue();
+    let (_other, replacement) = private_queue();
+    std::fs::set_permissions(&replacement, Permissions::from_mode(0o644)).unwrap();
+    replace_at_open::arm(replacement, path.clone());
+    assert!(matches!(
+        Queue::check_readable(&path),
+        Err(Error::Invalid("owner_private_queue_required"))
+    ));
+}
+
+#[test]
+fn a_guard_that_replaced_the_checked_file_is_not_a_guard() {
+    let (dir, _) = private_queue();
+    let (plain, guard) = (dir.path().join("plain"), dir.path().join("guard"));
+    std::fs::write(&plain, b"").unwrap();
+    std::fs::set_permissions(&plain, Permissions::from_mode(0o600)).unwrap();
+    old_names::write_guard(&guard).unwrap();
+    std::fs::set_permissions(&guard, Permissions::from_mode(0o644)).unwrap();
+    replace_at_open::arm(guard, plain.clone());
+    assert!(!old_names::is_guard(&plain));
+}
+
+// The mode bits show read access, and an ACL still refuses it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_queue_that_an_acl_closes_to_reads_is_not_private() {
+    let (_dir, path) = private_queue();
+    let acl = |change| {
+        let status = Command::new("/bin/chmod")
+            .args([change, "everyone deny read"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    acl("+a");
+    let checked = private_file::check_private_file_without_open(&path);
+    let bridge = InstanceLock::acquire(&path);
+    let inspected = Queue::check_readable(&path);
+    acl("-a");
+    assert_eq!(checked.err(), Some((503, "auth_unavailable")));
+    assert!(bridge.is_err());
+    assert!(matches!(
+        inspected,
+        Err(Error::Invalid("owner_private_queue_required"))
+    ));
 }
