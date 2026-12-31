@@ -608,6 +608,31 @@ fn a_damaged_original_of_another_mailbox_is_not_available() {
     }
 }
 
+/// Muse and GrokBot give this fault when their registration file cannot be read. A check
+/// inside the reply transaction keeps its status.
+#[test]
+fn a_registration_fault_keeps_its_status_at_each_check_of_a_reply() {
+    let fault = (503, "registration_unavailable");
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let request = store(&db, envelope(PEER, me));
+        let arguments = json!({"message_id":request,"body":"done"});
+        let copy = db.with_file_name("copy.db");
+        std::fs::copy(&db, &copy).unwrap();
+        let open = Fake::of(me);
+        run(&open, &profile, &copy, "p-999k_reply", arguments.clone()).unwrap();
+        for number in 1..=open.count(Check::Authorize) {
+            let adapter = Fake {
+                me,
+                ..Fake::failing(number, Check::Authorize, fault)
+            };
+            let result = run(&adapter, &profile, &db, "p-999k_reply", arguments.clone());
+            assert_eq!(result, Err(fault), "{me} authorization {number}");
+            assert_eq!(rows(&db), 1, "{me} authorization {number}");
+        }
+    }
+}
+
 /// The IDs on one page of the inbox, and its continuation.
 fn page(db: &Path, arguments: Value) -> Result<(Vec<String>, Value), Fault> {
     let page = run(&Fake::new(), &profile(), db, "p-999k_inbox", arguments)?;

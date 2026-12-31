@@ -773,7 +773,10 @@ fn deferred_fault(error: MailboxError) -> Fault {
         "request_cancelled" => 499,
         "message_not_available" => 404,
         "reply_conflict" | "reply_is_terminal" | "reconciliation_required" => 409,
-        "check_incomplete" | "storage_unavailable" | "auth_unavailable" => 503,
+        "check_incomplete"
+        | "storage_unavailable"
+        | "auth_unavailable"
+        | "registration_unavailable" => 503,
         _ => 400,
     };
     (status, error.reason)

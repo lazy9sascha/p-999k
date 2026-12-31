@@ -1146,7 +1146,7 @@ reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_
 [grok-bot] confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
 [muse] confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
 [grok-bot] reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
-[muse] reply {"body":"done","message_id":"request"} -> HTTP 400 {"error":{"code":"registration_unavailable"}}
+[muse] reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
 == a relative registration path
 recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
 inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
