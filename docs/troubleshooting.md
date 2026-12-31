@@ -210,8 +210,8 @@ Upgrade Orca if `agent send` lacks JSON support. The connector also
 refuses new questions from an Orca CLI older than 1.4.314. A refusal that
 explicitly says nothing changed gets up to three attempts. An unknown
 result goes to review immediately. A wake or claim without confirmation
-goes to review after ten minutes. If the bot gets a hub error after a wake,
-the hub wakes it again, up to three wakes for each question. Then the question
+goes to review after ten minutes. If the bot gets a hub error or a busy hub
+after a wake, the hub wakes it again, up to three wakes for each question. Then the question
 goes to review with the name of the error. A claimed answer stays claimed
 during a hub error, and a later sweep checks its delivery. The inbox check
 reads the run recorded
