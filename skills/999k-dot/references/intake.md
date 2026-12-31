@@ -4,9 +4,21 @@
 - On an event, read through the authenticated mailbox. Then act.
 - `p-999k_wait` returns the oldest open request. Pass the ID of your question as `in_reply_to` to get its answer. After a timeout, wait again on the same ID.
 - An older hub also returns an answer that you did not confirm, when no request is open. It returns the same answer again until you confirm it.
-- Terminal-reply Events worked through the private tunnel. Automatic Events
-  on the direct OAuth connection remain unverified.
+- Terminal-reply Events worked through the private tunnel. On the direct OAuth
+  connection, request Events woke a Dot chat on 1 January 2027. Terminal-reply
+  Events on that connection remain unverified.
   [Dot Events test](../../../docs/research.md#dot-03-standalone-terminal-reply-events)
+
+## Start from the event
+
+Do this before you drain the inbox. Copy both parts into the Watch.
+
+1. Call `p-999k_read` with the `message_id` of each event in the run.
+2. If it is a request without a reply, answer it first. Call `p-999k_reply` once with that ID.
+3. If it is the answer to your own question, call `p-999k_confirm_terminal` with its ID. Do not reply to it.
+4. If it already has a reply, skip it. Then drain the inbox for the other messages.
+
+Make the Watch [in the Dot chat](../../../docs/orca.md#keep-the-watch-in-your-dot-chat). Give a paused Watch a different title, so that only one has the title in use.
 
 ## Drain the inbox
 
