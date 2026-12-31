@@ -279,8 +279,9 @@ enum PolledAnswer {
     Ready(Answer),
 }
 
-/// A busy check rearms the wake and stays quiet. Any other poll fault rearms it,
-/// records the hub cause, and still returns that fault. A wake does not start here.
+/// A busy check rearms the wake and stays quiet. Any other poll fault records the
+/// hub cause and still returns that fault. A wake does not start here. After the
+/// sweep has used every attempt, the entry stays in review instead of rearming.
 fn polled_unclaimed(
     home: &Path,
     question_id: &str,
@@ -294,7 +295,12 @@ fn polled_unclaimed(
         }
         Err(error) => {
             record_error(home, question_id, entry, &error, true)?;
-            wake_again(home, question_id, entry)?;
+            if entry.attempts < MAX_ATTEMPTS {
+                wake_again(home, question_id, entry)?;
+            } else {
+                let code = recorded_code(&error, true);
+                review_with_code(home, question_id, &code)?;
+            }
             Ok(PolledAnswer::Failed(error))
         }
         Ok(None) => Ok(PolledAnswer::Absent),
@@ -1966,6 +1972,44 @@ mod tests {
                 assert_eq!(stored_error(&path, ID), None);
             }
         }
+    }
+
+    /// The sweep can read the answer. The bot process cannot. Wakes must stop.
+    #[test]
+    fn a_hub_fault_in_the_bot_stops_wakes_at_max_attempts() {
+        let (_guard, path) = home();
+        let mut waiting = entry(Phase::Queued, "original-1");
+        waiting.answer_only = true;
+        seed(&path, ID, waiting);
+        let wakes = AtomicUsize::new(0);
+        let mut faults = 0usize;
+        for _ in 0..10 {
+            sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                |_, _| Ok(true),
+                |_, _, _, _, _| panic!("a wake must not post the answer"),
+            )
+            .unwrap();
+            match complete(
+                &path,
+                Some("fakechat"),
+                |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+                |_, _| panic!("a hub fault must not post"),
+            ) {
+                Err(error) if error.to_string() == "forbidden" => faults += 1,
+                Err(error) => assert_eq!(error.to_string(), "relay_answer_not_ready"),
+                Ok(receipt) => panic!("the bot accepted a failed poll: {receipt}"),
+            }
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+        assert_eq!(faults, usize::from(MAX_ATTEMPTS));
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        assert_eq!(diagnostics(&path)["errors"]["forbidden"], 1);
     }
 
     #[test]
