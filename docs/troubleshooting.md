@@ -213,7 +213,8 @@ result goes to review immediately. A wake or claim without confirmation
 goes to review after ten minutes. If the bot gets a hub error or a busy hub
 after a wake, the hub wakes it again, up to three wakes for each question. Then the question
 goes to review with the name of the error. A claimed answer stays claimed
-during a hub error, and a later sweep checks its delivery. The inbox check
+during a hub error, and a later sweep checks its delivery. An old
+error name can stay on a claimed answer until that check. The inbox check
 reads the run recorded
 with the question and narrows its statuses through concise previews (type
 and both handles) before fetching full rows. It needs the original question
