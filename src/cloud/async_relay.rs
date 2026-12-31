@@ -618,6 +618,13 @@ fn sweep_with_ready(
                     pending += 1;
                     continue;
                 }
+                // A hub fault keeps the claim, including after the review age.
+                // A later sweep only verifies delivery. It does not post again.
+                if let Some(Err(error)) = &found {
+                    record_error(home, &id, &entry, error, true)?;
+                    uncertain += 1;
+                    continue;
+                }
                 let answer = found
                     .and_then(|found| found.ok().flatten())
                     .map(|answer| answer.body);
@@ -1885,10 +1892,67 @@ mod tests {
         let (result, phase) = sweep(io::ErrorKind::ResourceBusy);
         assert_eq!((&result["pending"], phase), (&json!(1), Phase::Claimed));
         let (result, phase) = sweep(io::ErrorKind::Other);
+        assert_eq!((&result["uncertain"], phase), (&json!(1), Phase::Claimed));
         assert_eq!(
-            (&result["uncertain"], phase),
-            (&json!(1), Phase::AnswerUncertain)
+            stored_error(&path, ID).as_deref(),
+            Some("hub_lookup_failed")
         );
+    }
+
+    #[test]
+    fn a_hub_fault_after_a_claim_keeps_the_claim_and_verifies_once() {
+        let (_guard, path) = home();
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.updated_at = 0;
+        seed(&path, ID, claimed);
+        let fault = || {
+            sweep_with_ready(
+                &path,
+                |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _| panic!("a claimed answer needs no destination"),
+                |_, _, _, _, _| panic!("a hub fault must not verify a delivery"),
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let swept = fault();
+            assert_eq!(
+                (&swept["pending"], &swept["uncertain"]),
+                (&json!(0), &json!(1))
+            );
+            assert_eq!(phase_of(&path, ID), Phase::Claimed);
+            assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+            assert_eq!(
+                load(&journal_path(&path)).unwrap().requests[ID].updated_at,
+                0
+            );
+        }
+        let polls = AtomicUsize::new(0);
+        let verifies = AtomicUsize::new(0);
+        for round in 0..2 {
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    answer("the linked answer")
+                },
+                |_, _| panic!("verification must not wake"),
+                |_, _| panic!("verification must not check a destination"),
+                |_, _, _, _, body| {
+                    verifies.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(body, "the linked answer");
+                    Ok(orca_mail::Delivery::Confirmed)
+                },
+            )
+            .unwrap();
+            let delivered = if round == 0 { 1 } else { 0 };
+            assert_eq!(swept["delivered"], delivered);
+        }
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert_eq!(verifies.load(Ordering::SeqCst), 1);
+        assert_eq!(phase_of(&path, ID), Phase::Answered);
+        assert_eq!(stored_error(&path, ID), None);
     }
 
     fn complete(
