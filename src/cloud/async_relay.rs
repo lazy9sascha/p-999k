@@ -279,9 +279,10 @@ enum PolledAnswer {
     Ready(Answer),
 }
 
-/// A busy check rearms the wake and stays quiet. Any other poll fault records the
-/// hub cause and still returns that fault. A wake does not start here. After the
-/// sweep has used every attempt, the entry stays in review instead of rearming.
+/// A busy check rearms the wake and stays quiet while an attempt remains. After
+/// the sweep has used every attempt, the entry stays in review and the caller
+/// still gets `pending`. Any other poll fault records the hub cause and still
+/// returns that fault. A wake does not start here.
 fn polled_unclaimed(
     home: &Path,
     question_id: &str,
@@ -290,7 +291,12 @@ fn polled_unclaimed(
 ) -> io::Result<PolledAnswer> {
     match found {
         Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            wake_again(home, question_id, entry)?;
+            if entry.attempts < MAX_ATTEMPTS {
+                wake_again(home, question_id, entry)?;
+            } else {
+                let code = recorded_code(&error, true);
+                review_with_code(home, question_id, &code)?;
+            }
             Ok(PolledAnswer::Pending)
         }
         Err(error) => {
@@ -2010,6 +2016,83 @@ mod tests {
         assert_eq!(faults, usize::from(MAX_ATTEMPTS));
         assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
         assert_eq!(diagnostics(&path)["errors"]["forbidden"], 1);
+    }
+
+    /// Busy counts toward the same cap. The caller still receives `pending`.
+    #[test]
+    fn a_busy_bot_poll_stops_wakes_at_max_attempts() {
+        fn forbidden() -> io::Error {
+            io::Error::new(io::ErrorKind::InvalidData, "forbidden")
+        }
+        fn busy() -> io::Error {
+            io::ErrorKind::ResourceBusy.into()
+        }
+        let sequences: [&[fn() -> io::Error]; 2] = [
+            &[forbidden, forbidden, busy, forbidden],
+            &[busy, busy, busy, busy, busy, busy],
+        ];
+        for completes in [false, true] {
+            for sequence in sequences {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::Queued, "original-1");
+                waiting.answer_only = true;
+                seed(&path, ID, waiting);
+                let wakes = AtomicUsize::new(0);
+                let polls = AtomicUsize::new(0);
+                let mut capped = false;
+                for _ in 0..10 {
+                    sweep_with_ready(
+                        &path,
+                        |_, _| answer("the linked answer"),
+                        |_, _| {
+                            wakes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_, _| Ok(true),
+                        |_, _, _, _, _| panic!("an unclaimed answer must not be posted"),
+                    )
+                    .unwrap();
+                    let before = polls.load(Ordering::SeqCst);
+                    let poll = |_: Pair<'_>, _: &str| {
+                        let index = polls.fetch_add(1, Ordering::SeqCst);
+                        assert!(
+                            index < sequence.len(),
+                            "the bot polled past the given results"
+                        );
+                        Err(sequence[index]())
+                    };
+                    let outcome = if completes {
+                        complete(&path, Some("fakechat"), poll, |_, _| {
+                            panic!("a failed poll must not post")
+                        })
+                    } else {
+                        ask_with(
+                            &path,
+                            "grok-bot",
+                            ID,
+                            fetch_ok,
+                            |_, _| panic!("a recorded original must not send"),
+                            poll,
+                        )
+                    };
+                    if polls.load(Ordering::SeqCst) == usize::from(MAX_ATTEMPTS)
+                        && before < usize::from(MAX_ATTEMPTS)
+                    {
+                        let receipt = outcome.expect("a busy poll at the cap stays pending");
+                        assert_eq!(receipt["state"], "pending");
+                        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+                        capped = true;
+                    }
+                }
+                assert!(capped, "the cap poll did not run");
+                assert_eq!(wakes.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+                assert_eq!(polls.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+                assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+                let code = recorded_code(&busy(), true);
+                assert_eq!(stored_error(&path, ID).as_deref(), Some(code.as_str()));
+                assert_eq!(diagnostics(&path)["errors"][&code], 1);
+            }
+        }
     }
 
     #[test]
