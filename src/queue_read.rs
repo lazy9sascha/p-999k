@@ -5,12 +5,14 @@ use crate::conversation::{
 use crate::{
     COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Envelope, Error,
     LinkedReplyTrace, MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue,
-    Result, nonempty, now_ms, open_mail::is_row_fault, private_file, py_strip_empty, read_message,
-    runtime_admission, validate_queue_journal, validate_schema,
+    Result, nonempty, now_ms,
+    open_mail::is_row_fault,
+    private_file::{self, HeaderFault},
+    py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::{collections::BTreeMap, io::Read, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// Per-recipient backlog and recent acknowledgement summary without reading message bodies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -677,41 +679,20 @@ impl Queue {
     }
 
     pub(crate) fn open_inspection_queue(path: &Path) -> Result<Connection> {
-        use rusqlite::OpenFlags;
-
-        let mut file = private_file::open_private_file(path)
-            .map_err(|_| Error::Invalid("owner_private_queue_required"))?;
-        let mut header = [0; 20];
-        file.read_exact(&mut header)
-            .map_err(|_| Error::Invalid("queue_header_unavailable"))?;
+        // SQLite can create WAL sidecars even with a read-only connection. Check the header before
+        // the first statement. Bytes 18 and 19 must indicate the rollback journal format.
+        let (connection, header) =
+            private_file::open_sqlite_header::<20>(path).map_err(|fault| match fault {
+                HeaderFault::NotPrivate => Error::Invalid("owner_private_queue_required"),
+                HeaderFault::Open(error) => Error::Database(error),
+                HeaderFault::Read => Error::Invalid("queue_header_unavailable"),
+            })?;
         if !header.starts_with(b"SQLite format 3\0") {
             return Err(Error::Invalid("not a SQLite database"));
         }
-        // SQLite can create WAL sidecars even with a read-only connection.
-        // Header bytes 18 and 19 must indicate the rollback journal format.
         if header[18..] != [1, 1] {
             return Err(Error::Invalid("unsupported_queue_journal_mode"));
         }
-        // macOS can report /var rather than /private/var in absolute paths.
-        // The original descriptor already checked the direct parent and file.
-        // Normalize only ancestors so SQLite still refuses a final symlink.
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let path = parent
-            .canonicalize()
-            .map_err(|_| Error::Invalid("owner_private_queue_required"))?
-            .join(
-                path.file_name()
-                    .ok_or(Error::Invalid("owner_private_queue_required"))?,
-            );
-        let connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
         connection.busy_timeout(Duration::from_secs(5))?;
         validate_schema(&connection)?;
         validate_queue_journal(&connection)?;

@@ -137,6 +137,70 @@ pub fn check_private_file_without_open(_path: &Path) -> Result<CheckedFile, Faul
     Err((503, "auth_unavailable"))
 }
 
+/// Why [`open_sqlite_header`] gave no header.
+pub(crate) enum HeaderFault {
+    NotPrivate,
+    Open(rusqlite::Error),
+    Read,
+}
+
+/// The first `N` bytes of a private SQLite file, and the read-only connection that read them.
+///
+/// A plain descriptor would not do, because its close releases the SQLite locks of the whole
+/// process. SQLite keeps its own file open while the process holds such a lock. The connection has
+/// run no statement, so it made no journal file. A caller checks the header before its first one.
+pub(crate) fn open_sqlite_header<const N: usize>(
+    path: &Path,
+) -> Result<(rusqlite::Connection, [u8; N]), HeaderFault> {
+    use rusqlite::{Connection, OpenFlags, ffi};
+    check_private_file_without_open(path).map_err(|_| HeaderFault::NotPrivate)?;
+    // macOS can report /var rather than /private/var in absolute paths. Normalize only the
+    // ancestors, so SQLite still refuses a final symlink.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let path = parent
+        .canonicalize()
+        .map_err(|_| HeaderFault::NotPrivate)?
+        .join(path.file_name().ok_or(HeaderFault::NotPrivate)?);
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(HeaderFault::Open)?;
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: the handle is live, the schema name is NUL-terminated, and this operation writes one
+    // sqlite3_file pointer to the argument.
+    let result = unsafe {
+        ffi::sqlite3_file_control(
+            connection.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&raw mut file).cast(),
+        )
+    };
+    if result != ffi::SQLITE_OK || file.is_null() {
+        return Err(HeaderFault::Read);
+    }
+    // SAFETY: SQLite owns the file object while the connection is open. Its method table is
+    // static, or null for a file that is not open.
+    let read = unsafe { (*file).pMethods.as_ref() }
+        .and_then(|methods| methods.xRead)
+        .ok_or(HeaderFault::Read)?;
+    let mut header = [0; N];
+    // SAFETY: file is the open main database of this connection, which no other thread has, and
+    // header has room for N bytes.
+    let result = unsafe { read(file, header.as_mut_ptr().cast(), N as libc::c_int, 0) };
+    // A file that is shorter than N gives SQLITE_IOERR_SHORT_READ.
+    if result != ffi::SQLITE_OK {
+        return Err(HeaderFault::Read);
+    }
+    Ok((connection, header))
+}
+
 /// Replace through an exclusively created 0600 sibling, then sync the directory.
 /// The caller must supply a trusted, stable parent directory.
 /// A directory-sync error can occur after replacement; it does not undo the rename.

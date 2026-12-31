@@ -1,6 +1,11 @@
-use p_999k::{Error, Queue, events::runtime::InstanceLock, private_file};
+use p_999k::{Error, Queue, events::runtime::InstanceLock, old_names, private_file};
 use rusqlite::{Connection, ErrorCode};
-use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs::Permissions,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[test]
 fn wal_is_rejected_by_both_open_paths_without_conversion() {
@@ -86,10 +91,8 @@ fn second_writer(path: &Path) -> String {
     result.lines().next().unwrap().to_owned()
 }
 
-// SQLite uses POSIX locks. A process loses all of them on a file when it closes any descriptor of
-// that file. Only a second process can see the loss: SQLite tracks its own connections itself.
-#[test]
-fn a_check_of_the_queue_file_keeps_the_write_lock_of_this_process() {
+/// A private queue with a connection of this process that holds the write lock.
+fn queue_with_a_writer() -> (tempfile::TempDir, PathBuf, Connection) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
     let path = dir.path().join("queue.db");
@@ -98,9 +101,48 @@ fn a_check_of_the_queue_file_keeps_the_write_lock_of_this_process() {
     let writer = Connection::open(&path).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(second_writer(&path), "busy");
+    (dir, path, writer)
+}
+
+// SQLite uses POSIX locks. A process loses all of them on a file when it closes any descriptor of
+// that file. Only a second process can see the loss: SQLite tracks its own connections itself.
+#[test]
+fn a_check_of_the_queue_file_keeps_the_write_lock_of_this_process() {
+    let (_dir, path, _writer) = queue_with_a_writer();
     private_file::check_private_file_without_open(&path).unwrap();
     assert_eq!(second_writer(&path), "busy");
     // The Events bridge of the hub checks the queue before it takes its own lock.
     let _bridge = InstanceLock::acquire(&path).unwrap();
     assert_eq!(second_writer(&path), "busy");
+}
+
+#[test]
+fn an_inspection_of_the_queue_keeps_the_write_lock_of_this_process() {
+    let (_dir, path, _writer) = queue_with_a_writer();
+    Queue::check_readable(&path).unwrap();
+    assert_eq!(second_writer(&path), "busy");
+}
+
+#[test]
+fn a_guard_check_of_the_queue_keeps_the_write_lock_of_this_process() {
+    let (_dir, path, _writer) = queue_with_a_writer();
+    assert!(!old_names::is_guard(&path));
+    assert_eq!(second_writer(&path), "busy");
+}
+
+#[test]
+fn a_guard_is_only_a_private_sqlite_file_with_the_guard_header() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+    let guard = dir.path().join("guard");
+    old_names::write_guard(&guard).unwrap();
+    assert!(old_names::is_guard(&guard));
+    for (name, bytes) in [("empty", &b""[..]), ("text", &[b'x'; 128][..])] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        assert!(!old_names::is_guard(&path), "{name}");
+    }
+    std::fs::set_permissions(&guard, Permissions::from_mode(0o644)).unwrap();
+    assert!(!old_names::is_guard(&guard));
 }

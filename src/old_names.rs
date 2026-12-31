@@ -7,11 +7,11 @@
 //! principal below. A Dot subscription ID is a hash that includes them.
 use crate::{
     mailbox_catalog as catalog,
-    private_file::{open_private_file, publish_new, staged_name},
+    private_file::{open_private_file, open_sqlite_header, publish_new, staged_name},
 };
 use std::{
     fs, io,
-    os::unix::fs::{FileExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -137,9 +137,8 @@ fn entries(home: &Path) -> Vec<String> {
 
 /// A new SQLite file holds its version and application ID at fixed header offsets.
 fn header(path: &Path) -> Option<(u32, u32)> {
-    let file = open_private_file(path).ok()?;
-    let mut bytes = [0; 72];
-    file.read_exact_at(&mut bytes, 0).ok()?;
+    // The file can be the live queue of a home that is not migrated. Do not open a descriptor.
+    let (_, bytes) = open_sqlite_header::<72>(path).ok()?;
     let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
     bytes
         .starts_with(b"SQLite format 3\0")
