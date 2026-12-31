@@ -777,7 +777,7 @@ fn read_tool_failures(socket: &Path) -> Option<FailureSummary> {
     Some(status.tool_failures)
 }
 
-/// An answer that did not acknowledge its original request leaves that request open.
+/// An answer whose request has no ACK. A plain wait skips that request.
 fn unacknowledged_links(home: &Path) -> (Value, Option<PeerWarning>) {
     let deadline = Instant::now() + STORAGE_CHECK_BUDGET;
     // Other checks warn about a queue that cannot be read.
@@ -788,7 +788,7 @@ fn unacknowledged_links(home: &Path) -> (Value, Option<PeerWarning>) {
         peer: "queue".to_owned(),
         state: PeerLiveness::Attention,
         hint: format!(
-            "{count} answers did not acknowledge their request, so that request still looks open. They did not come from p-999k_reply. Ask each peer to answer with p-999k_reply."
+            "{count} answers did not acknowledge their request. A plain p-999k_wait skips that request, and p-999k_reply refuses it with reconciliation_required."
         ),
     });
     (json!({"state":"checked","count":count}), warning)

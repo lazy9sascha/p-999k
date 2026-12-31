@@ -872,7 +872,7 @@ fn doctor_warns_about_repeated_tool_failures_with_counts_only() {
 }
 
 /// Each reply path stores an answer and the ACK of its original in one transaction. An
-/// answer without that ACK came from a different path, so that its original stays open.
+/// answer without that ACK came from a different path. A plain wait skips that request.
 #[test]
 fn doctor_warns_about_an_answer_whose_original_has_no_ack() {
     use std::os::unix::fs::PermissionsExt;
@@ -920,6 +920,10 @@ fn doctor_warns_about_an_answer_whose_original_has_no_ack() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0]["peer"], "queue");
     assert_eq!(warnings[0]["state"], "attention");
+    let hint = warnings[0]["hint"].as_str().unwrap();
+    assert!(hint.contains("plain p-999k_wait skips"), "{hint}");
+    assert!(hint.contains("reconciliation_required"), "{hint}");
+    assert!(!hint.contains("still looks open"), "{hint}");
     acknowledge(&open);
     assert_eq!(check(), (json!({"state":"checked","count":0}), vec![]));
 }
