@@ -474,6 +474,13 @@ fn ask_with(
     Ok(json!({"state":"pending","original_id":original,"sender":RELAY_SENDER}))
 }
 
+/// A stored hub code uses the hub filter. Anything else uses the Orca filter.
+fn shown_code(code: &str) -> String {
+    stdio_mcp::hub_error_code(code)
+        .map(str::to_owned)
+        .unwrap_or_else(|| orca_mail::safe_code(code).to_owned())
+}
+
 pub(crate) fn diagnostics(home: &Path) -> Value {
     let Ok(journal) = load(&journal_path(home)) else {
         return json!({"error":"journal_unavailable"});
@@ -482,7 +489,7 @@ pub(crate) fn diagnostics(home: &Path) -> Value {
     let mut review = 0;
     for entry in journal.requests.values() {
         if let Some(code) = &entry.error {
-            *codes.entry(orca_mail::safe_code(code)).or_insert(0usize) += 1;
+            *codes.entry(shown_code(code)).or_insert(0usize) += 1;
         }
         if matches!(
             entry.phase,
@@ -1712,6 +1719,35 @@ mod tests {
         assert_eq!(result["pending"], 1);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
         assert_eq!(stored_error(&path, ID), None);
+    }
+
+    #[test]
+    fn diagnostics_shows_each_recorded_hub_code() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        sweep_with_ready(
+            &path,
+            |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _, _, _, _| panic!("a hub fault must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+        let report = diagnostics(&path);
+        assert_eq!(report["errors"]["forbidden"], 1);
+        assert!(report["errors"].get("orca_unknown_outcome").is_none());
+
+        let mut orca = entry(Phase::Queued, "original-2");
+        orca.error = Some("orca_cli_unavailable".to_owned());
+        seed(&path, "msg_diagnostics01", orca);
+        let mut junk = entry(Phase::ReceiptPosted, "original-3");
+        junk.error = Some("Not a code".to_owned());
+        seed(&path, "msg_diagnostics02", junk);
+        let report = diagnostics(&path);
+        assert_eq!(report["errors"]["forbidden"], 1);
+        assert_eq!(report["errors"]["orca_cli_unavailable"], 1);
+        assert_eq!(report["errors"]["orca_unknown_outcome"], 1);
     }
 
     #[test]
