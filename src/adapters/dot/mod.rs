@@ -7,7 +7,7 @@ use crate::{
     dot_service_preflight::DotPolicy,
     mailbox_engine::{self as engine, Authority, Operation, Profile},
     mailbox_waits::WaitRooms,
-    private_file::open_private_file,
+    private_file::check_private_file_without_open,
 };
 use serde_json::Value;
 use std::{
@@ -61,7 +61,8 @@ pub fn check_with_generation(
     generation: Option<&str>,
 ) -> std::io::Result<Option<events::Runtime>> {
     DotPolicy::load(policy).map_err(|error| std::io::Error::other(error.reason))?;
-    open_private_file(db).map_err(|_| std::io::Error::other("private database required"))?;
+    check_private_file_without_open(db)
+        .map_err(|_| std::io::Error::other("private database required"))?;
     let queue = Queue::open_existing(db).map_err(std::io::Error::other)?;
     // Validate optional settings before any schema write.
     let events = events::Runtime::new_with_generation(db, policy, generation)

@@ -2,7 +2,8 @@
 use crate::codex_mcp::{Identity, Profile};
 use p_999k::{
     Queue, mailbox_catalog as catalog, mailbox_generation as generation,
-    private_file::open_private_file, registration,
+    private_file::{check_private_file_without_open, open_private_file},
+    registration,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -156,6 +157,13 @@ fn private(path: &Path) -> io::Result<fs::File> {
     open_private_file(path).map_err(|_| error("private mailbox file unavailable"))
 }
 
+/// The queue file is checked without a descriptor, so SQLite keeps its locks.
+fn private_queue(path: &Path) -> io::Result<()> {
+    check_private_file_without_open(path)
+        .map(drop)
+        .map_err(|_| error("private mailbox file unavailable"))
+}
+
 fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     let mut bytes = Vec::new();
     private(path)?.take(4097).read_to_end(&mut bytes)?;
@@ -261,7 +269,7 @@ fn binding(root: &Path, queue: &Path, name: &str) -> io::Result<Profile> {
 pub(crate) fn load(home: &Path) -> io::Result<Mailboxes> {
     let root = root(home, false)?;
     let queue = root.join(QUEUE);
-    private(&queue)?;
+    private_queue(&queue)?;
     let generation_lock = generation::lock_path(&queue);
     let hub_lock = crate::local_http::hub_queue_lock_path(&queue);
     let mut profiles = Vec::new();
@@ -311,7 +319,7 @@ pub(crate) fn remove(home: &Path, name: &str) -> io::Result<Value> {
     let root = root(home, false)?;
     let _lock = init_lock(&root)?;
     let queue = root.join(QUEUE);
-    private(&queue)?;
+    private_queue(&queue)?;
     let dir = root.join(name);
     if let Err(err) = dir.symlink_metadata() {
         if err.kind() == io::ErrorKind::NotFound && active_storage(&queue, name)?.is_none() {
@@ -359,7 +367,7 @@ pub(crate) fn init(home: &Path, name: &str, apply: bool) -> io::Result<Value> {
     let queue = root.join(QUEUE);
     match queue.symlink_metadata() {
         Ok(_) => {
-            private(&queue)?;
+            private_queue(&queue)?;
             Queue::open_existing(&queue).map_err(|_| error("local mailbox queue unavailable"))?;
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {

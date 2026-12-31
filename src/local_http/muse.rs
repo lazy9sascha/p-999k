@@ -193,7 +193,7 @@ pub(super) fn dispatch_muse(
 
 /// Read-only readiness. A policy file is configuration, not permission to create credentials.
 pub fn check_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<bool> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     auth::validate_muse(policy)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "invalid Muse policy"))?;
     muse_mailbox::is_prepared(db).map_err(|_| io::Error::other("Muse storage unavailable"))
@@ -201,7 +201,7 @@ pub fn check_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<
 
 /// Explicit approved installation. Never called implicitly by check or serve.
 pub fn prepare_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<()> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     auth::local_muse_scope(policy, auth::MuseOperation::Reply)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "Muse preparation forbidden"))?;
     muse_mailbox::prepare(db).map_err(|_| io::Error::other("Muse preparation failed"))

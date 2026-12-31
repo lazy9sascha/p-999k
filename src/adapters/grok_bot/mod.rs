@@ -214,7 +214,7 @@ pub(super) fn dispatch_grok(
 
 /// Read-only readiness. A policy file is configuration, not permission to create credentials.
 pub fn check_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Result<bool> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     policy::validate_grok(policy)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "invalid Cloud Grok Bot policy"))?;
     grok_mailbox::is_prepared(db)
@@ -231,7 +231,7 @@ pub(super) fn observation_scope(path: &std::path::Path) -> Result<grok_mailbox::
 
 /// Explicit approved installation. Never called implicitly by check or serve.
 pub fn prepare_grok(db: &std::path::Path, policy: &std::path::Path) -> io::Result<()> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     policy::local_grok_scope(policy, policy::GrokOperation::Reply).map_err(|(_, reason)| {
         auth::local_policy_error(reason, "Cloud Grok Bot preparation forbidden")
     })?;

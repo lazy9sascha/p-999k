@@ -121,7 +121,7 @@ impl Profile {
     }
     pub fn validate(&self) -> Result<(), Fault> {
         self.route()?;
-        auth::require_private_file(&self.db)?;
+        auth::require_private_queue(&self.db)?;
         auth::validate_private(&self.policy)?;
         registration::validate_registration(&self.registration, self.mailbox(), self.mailbox())?;
         Queue::open_existing(&self.db).map_err(|_| (503, "storage_unavailable"))?;

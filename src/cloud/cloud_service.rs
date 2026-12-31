@@ -76,10 +76,9 @@ struct Args {
 }
 
 fn queue_identity(a: &Args) -> Result<(u64, u64), &'static str> {
-    let queue = private(&file(&a.home, QUEUE))?
-        .metadata()
-        .map_err(|_| "queue_identity_unavailable")?;
-    Ok((queue.dev(), queue.ino()))
+    let queue = p_999k::private_file::check_private_file_without_open(&file(&a.home, QUEUE))
+        .map_err(|_| "unsafe_private_path")?;
+    Ok((queue.dev, queue.ino))
 }
 
 fn private(path: &Path) -> Result<fs::File, &'static str> {

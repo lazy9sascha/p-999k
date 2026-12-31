@@ -127,7 +127,7 @@ pub fn call(
         return Err(INVALID_FIELDS);
     }
     // The hub also refuses to start with a queue file that others can read.
-    private_file::open_private_file(db)?;
+    private_file::check_private_file_without_open(db)?;
     let call = Call {
         adapter,
         profile,
@@ -295,7 +295,7 @@ impl<A: Adapter> Call<'_, A> {
             || {
                 let peers = self.enter(&[Operation::Wait])?.read_peers;
                 // The file can open to others while the wait runs.
-                still_private(self.db)?;
+                private_file::check_private_file_without_open(self.db)?;
                 Ok(peers)
             },
             |senders| {
@@ -646,39 +646,6 @@ impl<A: Adapter> Call<'_, A> {
         }
         Ok(())
     }
-}
-
-/// The conditions and the fault of [`private_file::open_private_file`], without a descriptor.
-/// The close of a descriptor of the queue file releases the SQLite locks of the whole process.
-/// A wait checks many times while other calls write, so it must not open the file.
-#[cfg(unix)]
-fn still_private(db: &Path) -> Result<(), Fault> {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: geteuid has no pointer arguments or preconditions.
-    let uid = unsafe { libc::geteuid() };
-    let parent = db
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let owned = |path: &Path| {
-        std::fs::symlink_metadata(path)
-            .ok()
-            .filter(|found| found.uid() == uid && found.mode() & 0o077 == 0)
-    };
-    let directory = owned(parent).is_some_and(|found| found.is_dir());
-    let file = owned(db)
-        .is_some_and(|found| found.is_file() && found.nlink() == 1 && found.mode() & 0o400 != 0);
-    if directory && file {
-        Ok(())
-    } else {
-        Err((503, "auth_unavailable"))
-    }
-}
-
-/// No permissive fallback where these checks are not available.
-#[cfg(not(unix))]
-fn still_private(db: &Path) -> Result<(), Fault> {
-    private_file::open_private_file(db).map(drop)
 }
 
 /// The `state` and the `reply_id` of a message that the queue returned. A message that is dead or

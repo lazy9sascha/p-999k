@@ -363,11 +363,12 @@ fn open_run(
     registration: &Path,
     state_path: &Path,
     provider: &Provider,
-) -> Result<(fs::Metadata, File, Connection), Box<dyn std::error::Error>> {
+) -> Result<(private_file::CheckedFile, File, Connection), Box<dyn std::error::Error>> {
     if [queue, registration].iter().any(|path| !path.is_absolute()) {
         return Err(io::Error::other("invalid arrival notifier configuration").into());
     }
-    let queue_meta = private_descriptor(queue)?.metadata()?;
+    let queue_meta = private_file::check_private_file_without_open(queue)
+        .map_err(|_| io::Error::other("arrival notifier requires an owner-private file"))?;
     if let Provider::Command(command) = provider
         && (!command.is_absolute() || private_descriptor(command)?.metadata()?.mode() & 0o100 == 0)
     {
@@ -384,9 +385,9 @@ fn open_run(
     Ok((queue_meta, lock, conn))
 }
 
-fn verify_state(state: &State, queue_meta: &fs::Metadata) -> io::Result<()> {
-    if state.queue_device != queue_meta.dev()
-        || state.queue_inode != queue_meta.ino()
+fn verify_state(state: &State, queue_meta: &private_file::CheckedFile) -> io::Result<()> {
+    if state.queue_device != queue_meta.dev
+        || state.queue_inode != queue_meta.ino
         || state.mailboxes.values().any(|cursor| {
             cursor.after < 0
                 || cursor
@@ -504,8 +505,8 @@ pub fn run<'a>(
             |row| row.get(0),
         )?;
         let state = State {
-            queue_device: queue_meta.dev(),
-            queue_inode: queue_meta.ino(),
+            queue_device: queue_meta.dev,
+            queue_inode: queue_meta.ino,
             mailboxes: mailboxes
                 .iter()
                 .map(|mailbox| {
@@ -592,8 +593,8 @@ pub fn run_config<'a>(
     let existing = load(state_path)?;
     let fresh = existing.is_none();
     let mut state = existing.unwrap_or_else(|| State {
-        queue_device: queue_meta.dev(),
-        queue_inode: queue_meta.ino(),
+        queue_device: queue_meta.dev,
+        queue_inode: queue_meta.ino,
         mailboxes: BTreeMap::new(),
     });
     verify_state(&state, &queue_meta)?;

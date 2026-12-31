@@ -23,10 +23,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Write},
     net::{Ipv4Addr, TcpListener},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -313,24 +310,18 @@ struct ReceiverProfile {
 }
 impl ReceiverProfile {
     fn new(db: &std::path::Path, policy: PathBuf, registration: PathBuf) -> Result<Self, Fault> {
-        use std::os::unix::fs::MetadataExt;
         auth::validate_private(&policy)?;
         auth::require_private_file(&registration)?;
-        let metadata = p_999k::private_file::open_private_file(db)?
-            .metadata()
-            .map_err(|_| (503, "storage_unavailable"))?;
+        let queue = p_999k::private_file::check_private_file_without_open(db)?;
         Ok(Self {
             policy,
             registration,
-            identity: (metadata.dev(), metadata.ino()),
+            identity: (queue.dev, queue.ino),
         })
     }
     fn check_queue(&self, db: &std::path::Path) -> Result<(), Fault> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = p_999k::private_file::open_private_file(db)?
-            .metadata()
-            .map_err(|_| (503, "storage_unavailable"))?;
-        if self.identity != (metadata.dev(), metadata.ino()) {
+        let queue = p_999k::private_file::check_private_file_without_open(db)?;
+        if self.identity != (queue.dev, queue.ino) {
             return Err((503, "queue_identity_changed"));
         }
         Ok(())
@@ -730,7 +721,7 @@ fn dispatch_generic_hub(
     }
     // Generic policy snapshots retain their existing in-flight revocation semantics.
     // They never authorize a Muse deferred operation or a different profile.
-    auth::require_private_file(&state.db)?;
+    auth::require_private_queue(&state.db)?;
     let mut queue = Queue::open_existing(&state.db).map_err(mapped)?;
     if state.deadline.is_some_and(|end| Instant::now() >= end) {
         return Err((499, "request_cancelled"));
@@ -1185,11 +1176,12 @@ pub(crate) fn hub_queue_lock_path(db: &Path) -> PathBuf {
 
 // Keep the sibling file. Unlinking a live lock lets another hub lock a new file.
 pub(crate) fn lock_hub_queue(db: &Path) -> io::Result<(File, PathBuf)> {
-    use p_999k::private_file::open_private_file;
+    use p_999k::private_file::{check_private_file_without_open, open_private_file};
     let private_db = |path: &Path| {
-        open_private_file(path).map_err(|_| io::Error::other("private database required"))
+        check_private_file_without_open(path)
+            .map_err(|_| io::Error::other("private database required"))
     };
-    let before = private_db(db)?.metadata()?;
+    let before = private_db(db)?;
     let db = db.canonicalize()?;
     let lock = hub_queue_lock_path(&db);
     match OpenOptions::new()
@@ -1213,8 +1205,8 @@ pub(crate) fn lock_hub_queue(db: &Path) -> io::Result<(File, PathBuf)> {
             io::Error::other("hub_queue_lock_unavailable")
         });
     }
-    let current = private_db(&db)?.metadata()?;
-    if (current.dev(), current.ino()) != (before.dev(), before.ino()) {
+    let current = private_db(&db)?;
+    if (current.dev, current.ino) != (before.dev, before.ino) {
         return Err(io::Error::other("queue_identity_changed"));
     }
     Ok((owner, db))

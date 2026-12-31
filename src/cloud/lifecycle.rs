@@ -204,6 +204,12 @@ fn open_private(path: &Path) -> io::Result<File> {
     private_file::open_private_file(path).map_err(|_| error("private lifecycle file unavailable"))
 }
 
+/// The queue file is checked without a descriptor, so SQLite keeps its locks.
+fn private_queue(path: &Path) -> io::Result<private_file::CheckedFile> {
+    private_file::check_private_file_without_open(path)
+        .map_err(|_| error("private lifecycle file unavailable"))
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     let mut bytes = Vec::new();
     open_private(path)?
@@ -377,7 +383,7 @@ fn init_home(home: &Path, name: &str, manifest: Option<&Path>) -> io::Result<Pat
                 .open(&queue)?
                 .sync_all()?;
         }
-        open_private(&queue)?;
+        private_queue(&queue)?;
         p_999k::Queue::open(&queue).map_err(io::Error::other)?;
     }
     Ok(home)
@@ -1520,7 +1526,7 @@ fn orca_sender_file_with(
         return Err(error("invalid Orca first-install state").into());
     }
     let queue = file(&home, QUEUE);
-    if !absent(&queue)? && open_private(&queue)?.metadata()?.len() == 0 {
+    if !absent(&queue)? && private_queue(&queue)?.len == 0 {
         // Resume after the first initialization created the private file but
         // exited before SQLite wrote the schema.
         p_999k::Queue::open(&queue)?;
@@ -1817,7 +1823,7 @@ fn init_selected(
     if selected && absent(&state_path)? {
         return Err(error("connect this peer on an existing managed hub"));
     }
-    open_private(&queue)?;
+    private_queue(&queue)?;
     let prepared = generation::supports(&queue).map_err(io::Error::other)?;
     if !prepared {
         if options.apply
@@ -2093,7 +2099,7 @@ pub(crate) fn remove(home: &Path, name: &str, apply: bool) -> io::Result<Value> 
 fn remove_with(home: &Path, name: &str, jobs: Option<&Jobs<'_>>) -> io::Result<Value> {
     let home = private_dir(home)?;
     let queue = file(&home, QUEUE);
-    open_private(&queue)?;
+    private_queue(&queue)?;
     if !generation::supports(&queue).map_err(io::Error::other)? {
         return Err(error(
             "legacy queue lacks the generation catalog; removal is unavailable",

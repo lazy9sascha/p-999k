@@ -14,7 +14,10 @@ use p_999k::{
     mailbox_generation as generation,
     mcp_request::strict_json,
     old_names::{self, HOSTED_LABEL, HUB_LABEL, LIFECYCLE, MIGRATION, OLD_LIFECYCLE, QUEUE},
-    private_file::{exchange, is_unpublished, open_private_file, replace_private},
+    private_file::{
+        check_private_file_without_open, exchange, is_unpublished, open_private_file,
+        replace_private,
+    },
 };
 use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
@@ -601,7 +604,7 @@ impl Move<'_> {
             queues.push(local);
         }
         for queue in &queues {
-            open_private_file(queue).map_err(|_| {
+            check_private_file_without_open(queue).map_err(|_| {
                 fail(format!(
                     "{} is not an owner-private queue. Nothing was changed",
                     self.shown(queue)

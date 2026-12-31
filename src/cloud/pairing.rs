@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -37,21 +36,18 @@ fn time() -> io::Result<i64> {
 }
 
 fn database(path: &Path) -> io::Result<(Connection, String)> {
-    let file = private_file::open_private_file(path).map_err(|_| unavailable())?;
-    let metadata = file.metadata()?;
+    let before = private_file::check_private_file_without_open(path).map_err(|_| unavailable())?;
     drop(Queue::open_existing(path).map_err(|_| unavailable())?);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let connection = Connection::open_with_flags(path, flags).map_err(|_| unavailable())?;
     connection
         .busy_timeout(Duration::from_millis(250))
         .map_err(|_| unavailable())?;
-    let current = private_file::open_private_file(path)
-        .map_err(|_| unavailable())?
-        .metadata()?;
-    if (metadata.dev(), metadata.ino()) != (current.dev(), current.ino()) {
+    let current = private_file::check_private_file_without_open(path).map_err(|_| unavailable())?;
+    if (before.dev, before.ino) != (current.dev, current.ino) {
         return Err(unavailable());
     }
-    Ok((connection, format!("{}:{}", metadata.dev(), metadata.ino())))
+    Ok((connection, format!("{}:{}", before.dev, before.ino)))
 }
 
 fn credential(path: &Path) -> io::Result<(String, [u8; 32])> {

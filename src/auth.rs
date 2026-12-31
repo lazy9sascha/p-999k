@@ -358,6 +358,11 @@ pub fn require_private_file(path: &Path) -> Result<(), Fault> {
     open_private_file(path).map(|_| ())
 }
 
+/// The same check for the queue file. It does not open the file, so SQLite keeps its locks.
+pub fn require_private_queue(path: &Path) -> Result<(), Fault> {
+    p_999k::private_file::check_private_file_without_open(path).map(drop)
+}
+
 fn load_muse(path: &Path) -> Result<(MusePrincipal, [u8; 32]), Fault> {
     let fail = (503, "auth_unavailable");
     let bytes = read_private_policy(path)?;
