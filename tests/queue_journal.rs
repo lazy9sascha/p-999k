@@ -204,29 +204,37 @@ mod replace_at_open {
     }
 }
 
-// In these two tests the replacement is readable by others, so it cannot pass the check itself.
+// A replacement that others can read fails the second check of the file itself. A private one
+// passes that check, so only the comparison of the two files refuses it.
+const REPLACEMENT_MODES: [u32; 2] = [0o644, 0o600];
+
 #[test]
 fn a_header_of_a_file_that_replaced_the_checked_one_is_refused() {
-    let (_dir, path) = private_queue();
-    let (_other, replacement) = private_queue();
-    std::fs::set_permissions(&replacement, Permissions::from_mode(0o644)).unwrap();
-    replace_at_open::arm(replacement, path.clone());
-    assert!(matches!(
-        Queue::check_readable(&path),
-        Err(Error::Invalid("owner_private_queue_required"))
-    ));
+    for mode in REPLACEMENT_MODES {
+        let (_dir, path) = private_queue();
+        let (_other, replacement) = private_queue();
+        std::fs::set_permissions(&replacement, Permissions::from_mode(mode)).unwrap();
+        replace_at_open::arm(replacement, path.clone());
+        let checked = Queue::check_readable(&path);
+        assert!(
+            matches!(checked, Err(Error::Invalid("owner_private_queue_required"))),
+            "{mode:o}: {checked:?}"
+        );
+    }
 }
 
 #[test]
 fn a_guard_that_replaced_the_checked_file_is_not_a_guard() {
-    let (dir, _) = private_queue();
-    let (plain, guard) = (dir.path().join("plain"), dir.path().join("guard"));
-    std::fs::write(&plain, b"").unwrap();
-    std::fs::set_permissions(&plain, Permissions::from_mode(0o600)).unwrap();
-    old_names::write_guard(&guard).unwrap();
-    std::fs::set_permissions(&guard, Permissions::from_mode(0o644)).unwrap();
-    replace_at_open::arm(guard, plain.clone());
-    assert!(!old_names::is_guard(&plain));
+    for mode in REPLACEMENT_MODES {
+        let (dir, _) = private_queue();
+        let (plain, guard) = (dir.path().join("plain"), dir.path().join("guard"));
+        std::fs::write(&plain, b"").unwrap();
+        std::fs::set_permissions(&plain, Permissions::from_mode(0o600)).unwrap();
+        old_names::write_guard(&guard).unwrap();
+        std::fs::set_permissions(&guard, Permissions::from_mode(mode)).unwrap();
+        replace_at_open::arm(guard, plain.clone());
+        assert!(!old_names::is_guard(&plain), "{mode:o}");
+    }
 }
 
 // The mode bits show read access, and an ACL still refuses it.
