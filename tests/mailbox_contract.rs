@@ -2859,3 +2859,65 @@ fn a_damaged_context_does_not_hide_the_other_messages() {
     }
     failures.finish();
 }
+
+/// A row with a wrong stored value takes no place on a page of a conversation, so each page
+/// is full and its cursor names a message that the client has.
+#[test]
+fn a_damaged_row_does_not_hide_its_conversation() {
+    // Newest first, the pages of 20 readable rows end at rows 32 and 9. Damaged rows are just
+    // past each of those limits and at both ends of the conversation.
+    const DAMAGED_BODIES: [usize; 6] = [55, 35, 33, 13, 11, 1];
+    const DAMAGED_IDS: [usize; 2] = [34, 12];
+    let hub = Hub::start();
+    let id = |profile: &HttpProfile, row: usize| format!("row-{row}-{}", profile.id);
+    let thread = |profile: &HttpProfile| format!("thread-{}", profile.id);
+    hub.insert(
+        routes()
+            .flat_map(|p| {
+                (1..=55).map(move |row| {
+                    Row::new(id(p, row), "peer", p.id).set("conversation_id", thread(p))
+                })
+            })
+            .collect(),
+    );
+    for profile in routes() {
+        for row in DAMAGED_BODIES {
+            hub.damage(&id(profile, row), "body", "CAST(X'ff' AS TEXT)");
+        }
+        for row in DAMAGED_IDS {
+            hub.damage(&id(profile, row), "id", "CAST(id AS BLOB)");
+        }
+    }
+    on_every_route(|profile, failures| {
+        let good: Vec<_> = (1..=55)
+            .filter(|row| !DAMAGED_BODIES.contains(row) && !DAMAGED_IDS.contains(row))
+            .map(|row| id(profile, row))
+            .collect();
+        // 47 readable rows. Each page is in queue order and the newest page comes first.
+        let wanted: Vec<_> = [27..47, 7..27, 0..7]
+            .into_iter()
+            .map(|range| good[range].to_vec())
+            .collect();
+        let mut arguments = json!({"conversation_id":thread(profile)});
+        let mut pages = Vec::new();
+        loop {
+            let reply = hub.call(profile, "read_thread", &arguments);
+            match page_ids(&reply, "message_id") {
+                Ok(ids) => pages.push(ids),
+                Err(error) => {
+                    pages.push(vec![error]);
+                    break;
+                }
+            }
+            let next = &reply.value.as_ref().unwrap()["next_cursor"];
+            if next.is_null() {
+                break;
+            }
+            arguments["cursor"] = next.clone();
+        }
+        if pages != wanted {
+            failures.0.push(format!("{}: {pages:?}", profile.id));
+        }
+    })
+    .finish();
+}

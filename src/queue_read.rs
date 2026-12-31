@@ -277,30 +277,40 @@ impl Queue {
         let mut stmt = tx.prepare(&format!(
             "SELECT m.id,m.conversation_id,m.sender,m.recipient,m.body,m.in_reply_to
              FROM messages m WHERE m.conversation_id=?1 AND {VISIBLE}
-             AND (?5 IS NULL OR m.seq<?5) ORDER BY m.seq DESC LIMIT ?6"
+             AND (?5 IS NULL OR m.seq<?5) ORDER BY m.seq DESC"
         ))?;
-        let mut messages = stmt
-            .query_map(
-                params![
-                    read.conversation_id,
-                    scope.mailbox,
-                    peers,
-                    MAX_BODY_READ_BYTES as i64,
-                    before,
-                    PAGE_SIZE as i64 + 1
-                ],
-                |r| {
-                    Ok(ThreadMessage {
-                        message_id: r.get(0)?,
-                        conversation_id: r.get(1)?,
-                        sender: r.get(2)?,
-                        recipient: r.get(3)?,
-                        body: r.get(4)?,
-                        in_reply_to: r.get(5)?,
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map(
+            params![
+                read.conversation_id,
+                scope.mailbox,
+                peers,
+                MAX_BODY_READ_BYTES as i64,
+                before
+            ],
+            |r| {
+                Ok(ThreadMessage {
+                    message_id: r.get(0)?,
+                    conversation_id: r.get(1)?,
+                    sender: r.get(2)?,
+                    recipient: r.get(3)?,
+                    body: r.get(4)?,
+                    in_reply_to: r.get(5)?,
+                })
+            },
+        )?;
+        // A damaged row takes no place on the page. So the page is full, and its cursor names
+        // a message that the client has. The read stops after one row more than a page.
+        let mut messages = Vec::new();
+        for row in rows {
+            match row {
+                Ok(message) => messages.push(message),
+                Err(error) if is_row_fault(&error) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if messages.len() > PAGE_SIZE {
+                break;
+            }
+        }
         let next_cursor = if messages.len() > PAGE_SIZE {
             messages.pop();
             messages.last().map(|m| m.message_id.clone())
