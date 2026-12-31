@@ -601,14 +601,18 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     /// The sender is one of `peers`, and an answer belongs to a request of this mailbox.
-    /// A message that is not visible gives [`Error::NotFound`]. The sender comes first, so that
-    /// damage to the original of a revoked sender does not show.
+    /// A message that is not visible gives [`Error::NotFound`]. Each sender comes before its
+    /// row, so that damage to the original of a revoked sender or of another mailbox does not
+    /// show.
     fn visible(&self, queue: &Queue, message: &Message, peers: &[String]) -> crate::Result<()> {
         let e = &message.envelope;
         if !peers.contains(&e.sender) {
             return Err(Error::NotFound);
         }
         if let Some(original) = &e.in_reply_to {
+            if queue.ordinary_sender(original, &e.sender)? != self.mailbox {
+                return Err(Error::NotFound);
+            }
             let original =
                 queue
                     .observe_ordinary(original, &e.sender)
@@ -618,7 +622,6 @@ impl<A: Adapter> Call<'_, A> {
                     })?;
             let o = &original.envelope;
             if o.in_reply_to.is_some()
-                || o.sender != self.mailbox
                 || e.correlation_id.as_ref()
                     != Some(o.correlation_id.as_ref().unwrap_or(&original.id))
             {

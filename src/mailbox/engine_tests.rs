@@ -587,6 +587,27 @@ fn a_read_reports_a_damaged_original_only_for_a_permitted_sender() {
     }
 }
 
+/// An answer can name a request that a different mailbox sent. The read shows neither that
+/// message nor its damage.
+#[test]
+fn a_damaged_original_of_another_mailbox_is_not_available() {
+    for (me, profile) in routes() {
+        for change in ["body=X'ff00'", "created_at_ms='damaged'"] {
+            let (_directory, db) = queue();
+            let foreign = store(&db, envelope("other", PEER));
+            let answer = store(&db, answer_between(me, PEER, &foreign));
+            let sql = format!("UPDATE messages SET {change} WHERE id=?1");
+            Connection::open(&db)
+                .unwrap()
+                .execute(&sql, [&foreign])
+                .unwrap();
+            let arguments = json!({"message_id":answer});
+            let result = run(&Fake::of(me), &profile, &db, "p-999k_read", arguments);
+            assert_eq!(result, Err(NOT_AVAILABLE), "{me} {change}");
+        }
+    }
+}
+
 /// The IDs on one page of the inbox, and its continuation.
 fn page(db: &Path, arguments: Value) -> Result<(Vec<String>, Value), Fault> {
     let page = run(&Fake::new(), &profile(), db, "p-999k_inbox", arguments)?;
