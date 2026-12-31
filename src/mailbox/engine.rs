@@ -549,15 +549,16 @@ impl<A: Adapter> Call<'_, A> {
         };
         let peers = permitted()?;
         let refused = Refusal::default();
-        let authorize = || {
-            refused.keep(permitted().and_then(|current| {
+        let unchanged = || {
+            permitted().and_then(|current| {
                 if parent.is_some() && current != peers {
                     Err((403, "thread_scope_changed"))
                 } else {
                     Ok(())
                 }
-            }))
+            })
         };
+        let authorize = || refused.keep(unchanged());
         let mut queue = self.queue()?;
         let sent = match (parent.as_deref(), &context) {
             (_, Some(context)) => {
@@ -581,7 +582,10 @@ impl<A: Adapter> Call<'_, A> {
         );
         // A repeat finds a message that its recipient can have answered.
         let state = if sent.duplicate {
-            delivery(&queue, &id, &recipient)?
+            let state = delivery(&queue, &id, &recipient)?;
+            // The read of the state can wait for a lock after the commit.
+            unchanged()?;
+            state
         } else {
             json!({"state":"pending"})
         };

@@ -162,7 +162,7 @@ fn complete(db: &Path, question: &str, answer: &str) {
 }
 
 fn run(
-    adapter: &Fake,
+    adapter: &impl Adapter,
     profile: &Profile,
     db: &Path,
     tool: &str,
@@ -1032,6 +1032,86 @@ fn a_shared_read_checks_access_after_its_last_query() {
     adapter.finish();
     assert_eq!(found.unwrap()["id"], answer);
     assert!(took < Duration::from_millis(400), "{took:?}");
+}
+
+/// Changes its answer at the first authorization that comes after a write of the queue.
+struct AfterWrite {
+    inner: Fake,
+    db: PathBuf,
+    wrote: Cell<bool>,
+    /// The peer that then leaves the authority, or the refusal.
+    then: Result<&'static str, Fault>,
+}
+impl Adapter for AfterWrite {
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        let mut authority = self.inner.authorize(operations)?;
+        let probe = Connection::open(&self.db).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        if probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err() {
+            self.wrote.set(true);
+        } else if self.wrote.get() {
+            let gone = self.then?;
+            authority.read_peers.retain(|peer| peer != gone);
+            authority.send_peers.retain(|peer| peer != gone);
+        }
+        Ok(authority)
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        self.inner.check_open()
+    }
+    fn waits(&self) -> &WaitRooms {
+        self.inner.waits()
+    }
+}
+
+/// A repeat returns the state of the stored message, which the recipient can have changed. It
+/// reads that state after the commit, so it checks the recipient again before it returns it.
+#[test]
+fn a_repeated_send_checks_the_recipient_after_it_reads_the_state() {
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let request = store(&db, envelope(PEER, me));
+        let send = json!({"recipient":PEER,"body":"new","idempotency_key":"new"});
+        let mut continued = send.clone();
+        continued["idempotency_key"] = json!("continued");
+        continued["continue_from_message_id"] = json!(request);
+        let mut cases = vec![
+            (&send, Ok(PEER), FORBIDDEN),
+            (
+                &send,
+                Err((401, "credential_expired")),
+                (401, "credential_expired"),
+            ),
+            (&continued, Ok(PEER), FORBIDDEN),
+        ];
+        // A read peer that is not the recipient changes only the scope of the thread.
+        if me == ME {
+            cases.push((&continued, Ok(ME), (403, "thread_scope_changed")));
+        }
+        for (arguments, then, fault) in cases {
+            let repeat = || {
+                run(
+                    &Fake::of(me),
+                    &profile,
+                    &db,
+                    "p-999k_send",
+                    arguments.clone(),
+                )
+            };
+            repeat().unwrap();
+            let before = rows(&db);
+            let adapter = AfterWrite {
+                inner: Fake::of(me),
+                db: db.clone(),
+                wrote: Cell::new(false),
+                then,
+            };
+            let result = run(&adapter, &profile, &db, "p-999k_send", arguments.clone());
+            assert_eq!(result, Err(fault), "{me} {arguments}");
+            assert_eq!(rows(&db), before, "{me} {arguments}");
+            assert_eq!(repeat().unwrap()["duplicate"], true, "{me}");
+        }
+    }
 }
 
 /// Panics at one of the authorizations.
