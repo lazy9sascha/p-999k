@@ -341,12 +341,16 @@ impl<A: Adapter> Call<'_, A> {
             return Err(NOT_AVAILABLE);
         }
         let message = queue.observe_ordinary(id, self.mailbox).map_err(mapped)?;
-        let peers = self.enter(&[Operation::Read])?.read_peers;
         self.visible(&queue, &message, &peers).map_err(mapped)?;
         if queue.is_dead_lettered(id, self.mailbox).map_err(mapped)? {
             return Err(NOT_AVAILABLE);
         }
         let state = delivery(&queue, id, self.mailbox)?;
+        // The last check comes after the last query, because each query can wait for a lock.
+        let peers = self.enter(&[Operation::Read])?.read_peers;
+        if !peers.contains(&message.envelope.sender) {
+            return Err(NOT_AVAILABLE);
+        }
         shown(message, &state, self.envelope())
     }
 

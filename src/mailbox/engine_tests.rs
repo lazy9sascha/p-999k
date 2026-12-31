@@ -18,6 +18,8 @@ struct Fake {
     /// The check with this number and all later ones refuse.
     fails: Option<(usize, Check, Fault)>,
     revoked: bool,
+    /// The peer is revoked from the authorization with this number on.
+    revoked_from: Option<usize>,
     waits: WaitRooms,
 }
 impl Fake {
@@ -30,6 +32,7 @@ impl Fake {
             seen: RefCell::default(),
             fails: None,
             revoked: false,
+            revoked_from: None,
             waits: WaitRooms::default(),
         }
     }
@@ -64,7 +67,8 @@ impl Adapter for Fake {
         if self.me == ME {
             active.push(ME.into());
         }
-        if !self.revoked {
+        let number = self.count(Check::Authorize);
+        if !self.revoked && self.revoked_from.is_none_or(|first| number < first) {
             active.push(PEER.into());
         }
         Ok(Authority {
@@ -989,6 +993,45 @@ fn a_found_message_does_not_wait_for_a_later_write() {
         assert_eq!(found.unwrap()["message"]["id"], request, "{me}");
         assert!(took < Duration::from_millis(400), "{me} {took:?}");
     }
+}
+
+/// A shared `read` needs several queries, and each one can wait for a lock. Its last access
+/// check comes after them, so a writer that starts at that check does not delay the result.
+#[test]
+fn a_shared_read_checks_access_after_its_last_query() {
+    let (_directory, db) = queue();
+    let mine = store(&db, envelope(ME, PEER));
+    let answer = store(&db, answer_to(&mine));
+    complete(&db, &mine, &answer);
+    let arguments = json!({"message_id":answer});
+    let quiet = Fake::new();
+    run(&quiet, &profile(), &db, "p-999k_read", arguments.clone()).unwrap();
+    let last = quiet.count(Check::Authorize);
+
+    for first in 2..=last {
+        let adapter = Fake {
+            revoked_from: Some(first),
+            ..Fake::new()
+        };
+        let result = run(&adapter, &profile(), &db, "p-999k_read", arguments.clone());
+        assert_eq!(result, Err(NOT_AVAILABLE), "revoked from {first}");
+    }
+
+    let adapter = Writer::new(ME, &db, last, Duration::from_millis(600));
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(5);
+    let found = call(
+        &adapter,
+        &profile(),
+        &db,
+        deadline,
+        "p-999k_read",
+        arguments,
+    );
+    let took = started.elapsed();
+    adapter.finish();
+    assert_eq!(found.unwrap()["id"], answer);
+    assert!(took < Duration::from_millis(400), "{took:?}");
 }
 
 /// Panics at one of the authorizations.
