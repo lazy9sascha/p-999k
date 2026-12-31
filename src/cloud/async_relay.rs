@@ -1689,6 +1689,14 @@ mod tests {
     }
 
     #[test]
+    fn a_question_id_is_not_a_hub_error_name() {
+        let error = io::Error::new(io::ErrorKind::InvalidData, "msg_abcdefghijkl");
+        let code = recorded_code(&error, true);
+        assert_eq!(code, "hub_lookup_failed");
+        assert!(!lookup_failure_line(&code, true).contains("msg_"));
+    }
+
+    #[test]
     fn a_later_poll_clears_the_recorded_hub_error() {
         let (_guard, path) = home();
         let mut waiting = entry(Phase::Queued, "original");

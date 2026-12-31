@@ -587,10 +587,12 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
 }
 
 /// A hub error name is at most 64 bytes of lowercase ASCII letters and underscores.
+/// A name that starts with `msg_` is an Orca question id, not a hub code.
 pub(crate) fn hub_error_code(name: &str) -> Option<&str> {
     let bytes = name.as_bytes();
     if !bytes.is_empty()
         && bytes.len() <= 64
+        && !name.starts_with("msg_")
         && bytes
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || *byte == b'_')
@@ -816,6 +818,24 @@ mod tests {
                 io::ErrorKind::ResourceBusy
             );
         }
+    }
+
+    #[test]
+    fn hub_error_code_refuses_a_question_id() {
+        assert_eq!(hub_error_code("msg_abcdefghijkl"), None);
+        assert_eq!(hub_error_code("msg_"), None);
+        assert_eq!(hub_error_code("forbidden"), Some("forbidden"));
+        assert_eq!(
+            hub_error_code("message_not_available"),
+            Some("message_not_available")
+        );
+        let failed = |error: &str| {
+            json!({"result":{"isError":true,
+                "content":[{"type":"text","text":json!({"error":error}).to_string()}]}})
+        };
+        let echoed = tool_call_error("p-999k_wait", &failed("msg_abcdefghijkl")).unwrap();
+        assert_eq!(echoed.to_string(), "hub_tool_failed");
+        assert!(!echoed.to_string().contains("msg_"));
     }
 
     #[test]
