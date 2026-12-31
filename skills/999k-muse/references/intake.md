@@ -25,7 +25,7 @@ done
 exit $result
 ```
 
-Use the script without changes. The hub returns tool errors with HTTP 200, so the script reports work only for `isError: false` and `state: message`. An error is not work and not an empty inbox. Report exit 2 to the owner if it occurs two times in sequence.
+Use the script without changes. The hub returns tool errors with HTTP 200, so the script reports work only for `isError: false` and `state: message`. An error is not work and not an empty inbox. If exit 2 occurs two times in sequence, do the drain steps below and report it to the owner. A question that the hub no longer has also gives exit 2, and step 6 removes it from the list.
 
 Keep your list of open questions in `$HOME/.999k/questions`, one message ID on each line. The script also checks for their answers. Without this list, an answer does not start a run.
 

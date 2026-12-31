@@ -54,6 +54,8 @@ install -m 700 target/release/999k target/release/999k-dot-resolve "$source_bin/
 export P999K_BIN="$source_bin/999k"
 ```
 
+If you used another install directory, set `P999K_BIN` to the absolute path of its `999k` first.
+Use a stable absolute path for a managed service.
 After either install, run the local check:
 
 ```sh
@@ -63,10 +65,8 @@ export PATH="$(dirname "$P999K_BIN"):$PATH"
 "$P999K_BIN" demo
 ```
 
-`999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
+`999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output. At the end, the demo names two next commands. Use `999k init --orca` if you [use Orca](orca.md#connect-a-peer). Use `999k quickstart` to stage a local-only home without Orca.
 
-If you used another install directory, set `P999K_BIN` to the absolute path of its `999k`.
-Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
 To receive release notices, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k). Starting in 0.3.15, `999k doctor --probe-public` also warns when a newer stable release is available.
@@ -169,7 +169,7 @@ else
 fi
 ```
 
-The first named command stages the policy and bearer file. Use the private `token_file` path it prints.
+`init instinct` without `--apply` stages the policy and bearer file. Use the private `token_file` path it prints.
 The command does not print the bearer.
 The apply command registers and starts the managed loopback hub and binds the private stdio socket for that home.
 The socket setting stays with the home.
@@ -301,7 +301,9 @@ args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-fi
 ### Check mailbox access
 
 If the client lists `p-999k_read`, ask it to read a synthetic message
-from an authorized peer. A peer filter hides that tool. Check the
+from an authorized peer. Send that message from the peer's own client with
+`p-999k_send`, or from Orca with [`999k ask`](orca.md#ask-a-peer-directly). Use the
+message ID from the result. `999k ask` calls it `original_id`. A peer filter hides that tool. Check the
 [sender requirements](#check-a-reply-in-paseo) before testing a filtered
 client with a synthetic question.
 Closing the client leaves the hub running.
@@ -362,6 +364,8 @@ See [Use your own HTTPS origin](tunnels.md#use-your-own-https-origin).
 The service that handles public TLS can read the Bearer token and message bodies.
 
 ### Prepare Muse on macOS
+
+`setup-muse` needs the macOS Keychain. This guide has no tested setup for Muse on Linux.
 
 For **Muse**, prepare the queue, registration, policy, and Keychain token:
 

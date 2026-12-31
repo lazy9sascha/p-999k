@@ -29,7 +29,7 @@ To hear about new releases, choose **Watch → Custom → Releases** on GitHub a
 Check the [sender setup](docs/orca.md#local-sender-accounts) first. The published 0.3.19 and later CLI includes `ask`; published 0.3.18 and earlier installs do not.
 For ordinary Orca project questions on a build with this command, have the project agent use
 [`999k ask`](docs/orca.md#ask-a-peer-directly) with `--timeout-secs 0`.
-If pending, check again with the same peer and `--original-id`. The agent
+If pending, check again with the same peer and `--original-id`. Use the `original_id` from the first result. The agent
 returns the linked answer to your chat. For an explicit native bot reply,
 use the [Orca relay](docs/orca.md#ask-in-orca) instead.
 

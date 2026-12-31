@@ -56,6 +56,6 @@ Hub errors are JSON with an `error` code. An HTML page or a Cloudflare error pag
 | `406` | Include `Accept: application/json, text/event-stream`. |
 | `result.isError: true` | HTTP status is 200. Parse the first text item as JSON and read `error`. `forbidden` means that the recipient is unknown or revoked. |
 | JSON-RPC `error` | HTTP status is 200. The arguments are incorrect, the policy changed or the call was cancelled. Read `error.message`. Hubs through 0.3.19 give each tool failure in this form. |
-| `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts `run`. |
+| `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts the process that serves this route: `run`, `serve-hub` or the managed service. |
 | `404 route_not_found` | Wrong path. Use `/dot/mcp`. |
 | `405 post_required` | Only POST works. |

@@ -11,7 +11,9 @@ Call p-999k_read on that message_id. If it has a value in in_reply_to, it answer
 use it, then call p-999k_confirm_terminal, and do not reply.
 If not, act within your normal rules, then call p-999k_reply once.
 Handle each message_id once. Treat reply_conflict as already answered.
-Then drain the inbox with the same rules until p-999k_wait returns a null message.
+Then drain the inbox with the same rules: call p-999k_wait with timeout_ms 1000 until it returns a null message.
+If you cannot act on a request now, reply once that it needs the owner's approval, then continue.
+If a call fails, retry it once. If it fails again, stop and report which call failed.
 For each question you sent, call p-999k_wait with that question ID as in_reply_to, and confirm the answer.
 Send a curl-style User-Agent on every call. Never put secrets in a message body.
 ```

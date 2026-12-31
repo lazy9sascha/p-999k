@@ -376,6 +376,6 @@ A hub started with `serve-hub --mailbox-home` and `--stdio-socket` can reuse
 its private socket files after shutdown. If you roll back to 0.3.17, that
 version can reject the same files as unexpected mailbox entries. Stop the hub
 and confirm that no process uses the mailbox home. Move only `mcp.sock`,
-`stdio-mcp.json` and `stdio-mcp.lock` from `local-mailboxes` into a separate
+`stdio-mcp.json` and, if it exists, `stdio-mcp.lock` from `local-mailboxes` into a separate
 private backup directory before restarting the older CLI. Keep the queue
 and all mailbox directories in place.

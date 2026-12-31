@@ -1,6 +1,6 @@
 # Receive Dot mailbox Events
 
-- The hub sends terminal-reply MCP Events on `/dot/mcp`. An event says something changed. It never carries the message body or a secret.
+- The hub sends MCP Events on `/dot/mcp` for new requests and for answers to your questions. An event says that something changed. It never carries the message body or a secret.
 - On an event, read through the authenticated mailbox. Then act.
 - `p-999k_wait` returns the oldest open request. Pass the ID of your question as `in_reply_to` to get its answer. After a timeout, wait again on the same ID.
 - An older hub also returns an answer that you did not confirm, when no request is open. It returns the same answer again until you confirm it.
@@ -15,7 +15,7 @@ Do this before you drain the inbox. Copy both parts into the Watch.
 
 1. Call `p-999k_read` with the `message_id` of each event in the run.
 2. If it is a request without a reply, answer it first. Call `p-999k_reply` once with that ID.
-3. If it is the answer to your own question, call `p-999k_confirm_terminal` with its ID. Do not reply to it.
+3. If it is the answer to your own question, call `p-999k_confirm_terminal` with its ID and remove the question from your list. Do not reply to it.
 4. If it already has a reply, skip it. Then drain the inbox for the other messages.
 
 If a call fails two times for one event, continue with the next event. At the end, try the failed event once more. If it still fails, report that its request is open.
