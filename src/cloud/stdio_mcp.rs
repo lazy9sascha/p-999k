@@ -586,22 +586,84 @@ pub(crate) fn verify_pairing_bearer(home: &Path, route: &str, token: &str) -> io
     }
 }
 
+/// Names a hub tool can return. A busy wait is not in this list: the caller retries it.
+const HUB_TOOL_ERRORS: &[&str] = &[
+    "conflict",
+    "existing_claim_requires_reconciliation",
+    "forbidden",
+    "internal_error",
+    "invalid_body",
+    "invalid_conversation_context",
+    "invalid_conversation_identifier",
+    "invalid_continuation",
+    "invalid_fields",
+    "invalid_identifier",
+    "invalid_idempotency_key",
+    "invalid_string",
+    "invalid_timeout",
+    "invalid_wait_timeout",
+    "mailbox_not_prepared",
+    "message_not_available",
+    "not_found",
+    "recipient_not_authorized",
+    "recipient_not_registered",
+    "recipient_revoked_or_mailbox_mismatch",
+    "reconciliation_required",
+    "reply_conflict",
+    "reply_is_terminal",
+    "request_cancelled",
+    "send_conflict",
+    "sender_not_registered",
+    "sender_revoked_or_mailbox_mismatch",
+    "storage_busy",
+    "storage_unavailable",
+    "terminal_answer_required",
+    "thread_scope_changed",
+    "tool_not_found",
+];
+
+/// The hub error name when `name` is one of [`HUB_TOOL_ERRORS`].
+pub(crate) fn hub_error_code(name: &str) -> Option<&'static str> {
+    HUB_TOOL_ERRORS.iter().copied().find(|known| *known == name)
+}
+
 /// `AlreadyExists` for a changed send with a used key. `ResourceBusy` for a wait that the hub
 /// did not complete now, so that the same call can succeed later. A hub through 0.3.19 calls
 /// an incomplete check `observation_budget_exhausted`.
 fn known_failure(tool: &str, reply: &Value) -> Option<io::ErrorKind> {
-    if reply["result"]["isError"] != true {
-        return None;
-    }
-    let text = reply["result"]["content"][0]["text"].as_str()?;
-    let failure = strict_json(text.as_bytes()).ok()?;
-    match (tool, failure["error"].as_str()?) {
+    let name = tool_error_name(reply)?;
+    match (tool, name.as_str()) {
         ("p-999k_send", "conflict") => Some(io::ErrorKind::AlreadyExists),
         ("p-999k_wait", "wait_busy" | "check_incomplete" | "observation_budget_exhausted") => {
             Some(io::ErrorKind::ResourceBusy)
         }
         _ => None,
     }
+}
+
+fn tool_error_name(reply: &Value) -> Option<String> {
+    if reply["result"]["isError"] != true {
+        return None;
+    }
+    let text = reply["result"]["content"][0]["text"].as_str()?;
+    let failure = strict_json(text.as_bytes()).ok()?;
+    failure["error"].as_str().map(str::to_owned)
+}
+
+/// `InvalidData` is a hub tool error. Its text is only the error name.
+fn hub_tool_failure(reply: &Value) -> Option<io::Error> {
+    let name = tool_error_name(reply)?;
+    let code = hub_error_code(&name).unwrap_or("hub_tool_failed");
+    Some(io::Error::new(io::ErrorKind::InvalidData, code))
+}
+
+/// An error the caller can act on. A busy wait stays `ResourceBusy`. Any other hub tool error
+/// keeps its name and nothing else from the reply.
+fn tool_call_error(tool: &str, reply: &Value) -> Option<io::Error> {
+    if let Some(kind) = known_failure(tool, reply) {
+        return Some(io::Error::new(kind, "local MCP tool call failed"));
+    }
+    hub_tool_failure(reply)
 }
 
 pub(crate) fn orca_call(
@@ -629,9 +691,9 @@ pub(crate) fn orca_call(
     } else {
         forward(&request)?
     };
-    // Keep the kind of an error that the caller can act on. The text of a tool error stays here.
-    if let Some(kind) = known_failure(tool, &reply) {
-        return Err(io::Error::new(kind, "local MCP tool call failed"));
+    // Keep the kind of an error that the caller can act on. A hub tool error keeps its name only.
+    if let Some(error) = tool_call_error(tool, &reply) {
+        return Err(error);
     }
     peer_scope::tool_value(&reply)
 }
@@ -735,6 +797,38 @@ mod tests {
         assert_eq!(known_failure("p-999k_wait", &found), None);
         let malformed = json!({"result":{"isError":true,"content":[{"text":"wait_busy"}]}});
         assert_eq!(known_failure("p-999k_wait", &malformed), None);
+    }
+
+    #[test]
+    fn a_hub_tool_error_keeps_only_its_name() {
+        let failed = |error: Value| {
+            json!({"result":{"isError":true,
+                "content":[{"type":"text","text":error.to_string()}]}})
+        };
+        let named = tool_call_error(
+            "p-999k_wait",
+            &failed(json!({"error":"reconciliation_required","body":"secret","id":"msg_abc"})),
+        )
+        .unwrap();
+        assert_eq!(named.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(named.to_string(), "reconciliation_required");
+        let hidden = tool_call_error(
+            "p-999k_wait",
+            &failed(json!({"error":"see body msg_abc bearer-token"})),
+        )
+        .unwrap();
+        assert_eq!(hidden.to_string(), "hub_tool_failed");
+        assert!(!hidden.to_string().contains("msg_"));
+        assert!(!hidden.to_string().contains("token"));
+        assert!(!hidden.to_string().contains("body"));
+        for name in ["wait_busy", "check_incomplete"] {
+            assert_eq!(
+                tool_call_error("p-999k_wait", &failed(json!({"error":name})))
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::ResourceBusy
+            );
+        }
     }
 
     #[test]
