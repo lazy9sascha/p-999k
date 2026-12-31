@@ -585,6 +585,13 @@ fn clear_recorded(home: &Path, id: &str, entry: &mut Entry) -> io::Result<()> {
     Ok(())
 }
 
+/// The journal does not say which check stored a code. The Orca filter only keeps a code with an
+/// underscore, and only a hub poll writes a `hub_` code. Any other code with an underscore can
+/// be an Orca delivery error.
+fn only_a_hub_poll_stores(code: &str) -> bool {
+    code.starts_with("hub_") || orca_mail::safe_code(code) != code
+}
+
 fn sweep_with_ready(
     home: &Path,
     poll: impl Fn(Pair<'_>, &str) -> io::Result<Option<Answer>>,
@@ -658,6 +665,12 @@ fn sweep_with_ready(
                     record_error(home, &id, &entry, error, true)?;
                     uncertain += 1;
                     continue;
+                }
+                // The hub poll succeeded without an answer. An older hub code is stale.
+                if matches!(found, Some(Ok(None)))
+                    && entry.error.as_deref().is_some_and(only_a_hub_poll_stores)
+                {
+                    clear_recorded(home, &id, &mut entry)?;
                 }
                 let answer = found
                     .and_then(|found| found.ok().flatten())
@@ -752,6 +765,13 @@ fn sweep_with_ready(
                 pending += 1;
                 continue;
             }
+        }
+        // A journal from an earlier build can hold a queued entry that used every wake.
+        if entry.attempts >= MAX_ATTEMPTS {
+            let code = entry.error.as_deref().unwrap_or("hub_lookup_failed");
+            review_with_code(home, &id, code)?;
+            uncertain += 1;
+            continue;
         }
         match destination_ready(&entry.peer, &entry.handle) {
             Ok(ready) => {
@@ -2093,6 +2113,108 @@ mod tests {
                 let code = recorded_code(&busy(), true);
                 assert_eq!(stored_error(&path, ID).as_deref(), Some(code.as_str()));
                 assert_eq!(diagnostics(&path)["errors"][&code], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_queued_entry_that_used_every_wake_goes_to_review() {
+        for (stored, wanted) in [
+            (None, "hub_lookup_failed"),
+            (Some("check_incomplete"), "check_incomplete"),
+        ] {
+            let (_guard, path) = home();
+            let mut spent = entry(Phase::Queued, "original-1");
+            spent.answer_only = true;
+            spent.attempts = MAX_ATTEMPTS;
+            spent.error = stored.map(str::to_owned);
+            seed(&path, ID, spent);
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("no wake is left"),
+                |_, _| panic!("no wake is left to check a destination for"),
+                |_, _, _, _, _| panic!("nothing was posted"),
+            )
+            .unwrap();
+            assert_eq!(
+                (&swept["pending"], &swept["uncertain"]),
+                (&json!(0), &json!(1))
+            );
+            assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+            assert_eq!(stored_error(&path, ID).as_deref(), Some(wanted));
+        }
+    }
+
+    #[test]
+    fn a_busy_wait_name_becomes_the_review_code() {
+        for name in [
+            "check_incomplete",
+            "wait_busy",
+            "observation_budget_exhausted",
+            "wait_already_active",
+        ] {
+            let (_guard, path) = home();
+            let mut waiting = entry(Phase::WakeAccepted, "original-1");
+            waiting.attempts = MAX_ATTEMPTS;
+            seed(&path, ID, waiting);
+            let reply = json!({"result":{"isError":true,
+                "content":[{"type":"text","text":json!({"error":name}).to_string()}]}});
+            let receipt = complete(
+                &path,
+                Some("fakechat"),
+                |_, _| Err(stdio_mcp::tool_call_error("p-999k_wait", &reply).unwrap()),
+                |_, _| panic!("nothing to post"),
+            )
+            .unwrap();
+            assert_eq!(receipt["state"], "pending", "{name}");
+            assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain, "{name}");
+            assert_eq!(diagnostics(&path)["errors"][name], 1, "{name}");
+        }
+    }
+
+    /// An Orca delivery code and a hub code share one field. Only a code that Orca cannot have
+    /// stored goes away.
+    #[test]
+    fn an_empty_poll_clears_a_claimed_hub_error_and_a_busy_poll_keeps_it() {
+        for (code, cleared) in [
+            ("forbidden", true),
+            ("hub_lookup_failed", true),
+            ("orca_cli_unavailable", false),
+            ("runtime_unavailable", false),
+        ] {
+            for (updated_at, wanted) in [(now(), Phase::Claimed), (0, Phase::AnswerUncertain)] {
+                let (_guard, path) = home();
+                let mut claimed = entry(Phase::Claimed, "original-1");
+                claimed.error = Some(code.to_owned());
+                claimed.updated_at = updated_at;
+                seed(&path, ID, claimed);
+                let sweep = |busy: bool| {
+                    sweep_with_ready(
+                        &path,
+                        |_, _| {
+                            if busy {
+                                Err(io::ErrorKind::ResourceBusy.into())
+                            } else {
+                                Ok(None)
+                            }
+                        },
+                        |_, _| panic!("a claimed answer needs no wake"),
+                        |_, _| panic!("a claimed answer needs no destination"),
+                        |_, _, _, _, _| panic!("no answer to compare"),
+                    )
+                    .unwrap()
+                };
+                assert_eq!(sweep(true)["pending"], 1, "{code}");
+                assert_eq!(phase_of(&path, ID), Phase::Claimed, "{code}");
+                assert_eq!(stored_error(&path, ID).as_deref(), Some(code));
+                assert_eq!(sweep(false)["uncertain"], 1, "{code}");
+                assert_eq!(phase_of(&path, ID), wanted, "{code}");
+                assert_eq!(
+                    stored_error(&path, ID).as_deref(),
+                    (!cleared).then_some(code),
+                    "{code}"
+                );
             }
         }
     }

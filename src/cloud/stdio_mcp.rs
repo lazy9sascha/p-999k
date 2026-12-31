@@ -637,13 +637,18 @@ fn hub_tool_failure(reply: &Value) -> Option<io::Error> {
     Some(io::Error::new(io::ErrorKind::InvalidData, code))
 }
 
-/// An error the caller can act on. A busy wait stays `ResourceBusy`. Any other hub tool error
-/// keeps its name and nothing else from the reply.
-fn tool_call_error(tool: &str, reply: &Value) -> Option<io::Error> {
-    if let Some(kind) = known_failure(tool, reply) {
-        return Some(io::Error::new(kind, "local MCP tool call failed"));
+/// An error the caller can act on. A busy wait stays `ResourceBusy` and keeps its name, which
+/// can become a review code. Any other hub tool error keeps its name and nothing else from the
+/// reply.
+pub(crate) fn tool_call_error(tool: &str, reply: &Value) -> Option<io::Error> {
+    let named = hub_tool_failure(reply);
+    match known_failure(tool, reply) {
+        Some(io::ErrorKind::ResourceBusy) => {
+            named.map(|error| io::Error::new(io::ErrorKind::ResourceBusy, error.to_string()))
+        }
+        Some(kind) => Some(io::Error::new(kind, "local MCP tool call failed")),
+        None => named,
     }
-    hub_tool_failure(reply)
 }
 
 pub(crate) fn orca_call(
@@ -811,13 +816,14 @@ mod tests {
         let upper = tool_call_error("p-999k_wait", &failed(json!({"error":"Forbidden"}))).unwrap();
         assert_eq!(upper.to_string(), "hub_tool_failed");
         for name in ["wait_busy", "check_incomplete", "wait_already_active"] {
-            assert_eq!(
-                tool_call_error("p-999k_wait", &failed(json!({"error":name})))
-                    .unwrap()
-                    .kind(),
-                io::ErrorKind::ResourceBusy
-            );
+            let busy = tool_call_error("p-999k_wait", &failed(json!({"error":name}))).unwrap();
+            assert_eq!(busy.kind(), io::ErrorKind::ResourceBusy);
+            assert_eq!(busy.to_string(), name);
         }
+        let conflict =
+            tool_call_error("p-999k_send", &failed(json!({"error":"conflict"}))).unwrap();
+        assert_eq!(conflict.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(conflict.to_string(), "local MCP tool call failed");
     }
 
     #[test]
