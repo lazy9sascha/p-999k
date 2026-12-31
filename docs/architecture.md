@@ -352,7 +352,7 @@ The results have one shape on every route:
 | `p-999k_reply` | `state` is `replied`. `reply_id` is the ID of the answer. `duplicate` is true for a repeat of the same call. |
 | `p-999k_send` to one recipient | `state` is `queued`. The other fields are `message_id`, `conversation_id`, `duplicate` and `message`. |
 
-A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recipient`, `body`, `correlation_id`, `in_reply_to`, `state`, `reply_id` and `created_at_ms`. An absent value is null. The shared routes also give the older nested `envelope`. New clients do not need it.
+A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recipient`, `body`, `correlation_id`, `in_reply_to`, `state`, `reply_id` and `created_at_ms`. An absent value is null. The shared routes also give the older nested `envelope` on `p-999k_send`, `p-999k_read` and `p-999k_wait`. Muse and Grok Bot give it on `p-999k_send` only. Dot does not give it. New clients do not need it.
 
 `state` in a message or an inbox entry has one meaning on every route:
 

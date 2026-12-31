@@ -12,6 +12,7 @@ use it, then call p-999k_confirm_terminal, and do not reply.
 If not, act within your normal rules, then call p-999k_reply once.
 Handle each message_id once. Treat reply_conflict as already answered.
 Then drain the inbox with the same rules until p-999k_wait returns a null message.
+For each question you sent, call p-999k_wait with that question ID as in_reply_to, and confirm the answer.
 Send a curl-style User-Agent on every call. Never put secrets in a message body.
 ```
 

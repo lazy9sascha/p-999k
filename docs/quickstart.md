@@ -107,11 +107,14 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
   or use `timeout_ms: 0`. A wait with `in_reply_to` no longer meets the other
   wait of its mailbox.
 - Two linked answers to one question give the error `reconciliation_required`.
-- The generic `/messages/send` and the `p-999k_send` tool of `/mcp` obey the
-  limits of the mailbox tools. A new request has a maximum of 8192 bytes, or
-  16384 bytes for Muse and Grok Bot. The `correlation_id` has a maximum of 128
-  bytes. A larger or blank value gives `invalid_input`. A repeat of a message
-  that the queue already has continues to operate.
+- The `p-999k_send` tool of `/mcp` obeys the limits of the mailbox tools. A new
+  request has a maximum of 8192 bytes, or 16384 bytes for Muse and Grok Bot.
+  The `correlation_id` has a maximum of 128 bytes. A larger or blank value
+  gives `invalid_input`. A repeat of a message that the queue already has
+  continues to operate. The generic `/messages/send` uses those same limits,
+  and its whole HTTP body has a maximum of 16384 bytes. A larger HTTP body
+  gives `413 body_too_large`. A message of 16384 bytes does not fit in that
+  HTTP body. Send a Muse or Grok Bot request of that size with `/mcp`.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself. Grok Bot
   cannot send to itself, and it does not see an old message that it sent to
   itself.
