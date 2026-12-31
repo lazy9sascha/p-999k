@@ -629,14 +629,18 @@ pub(crate) fn hub_error_code(name: &str) -> Option<&'static str> {
 
 /// `AlreadyExists` for a changed send with a used key. `ResourceBusy` for a wait that the hub
 /// did not complete now, so that the same call can succeed later. A hub through 0.3.19 calls
-/// an incomplete check `observation_budget_exhausted`.
+/// an incomplete check `observation_budget_exhausted` and a busy wait `wait_already_active`.
 fn known_failure(tool: &str, reply: &Value) -> Option<io::ErrorKind> {
     let name = tool_error_name(reply)?;
     match (tool, name.as_str()) {
         ("p-999k_send", "conflict") => Some(io::ErrorKind::AlreadyExists),
-        ("p-999k_wait", "wait_busy" | "check_incomplete" | "observation_budget_exhausted") => {
-            Some(io::ErrorKind::ResourceBusy)
-        }
+        (
+            "p-999k_wait",
+            "wait_busy"
+            | "check_incomplete"
+            | "observation_budget_exhausted"
+            | "wait_already_active",
+        ) => Some(io::ErrorKind::ResourceBusy),
         _ => None,
     }
 }
@@ -779,6 +783,7 @@ mod tests {
             "wait_busy",
             "check_incomplete",
             "observation_budget_exhausted",
+            "wait_already_active",
         ] {
             assert_eq!(
                 kind("p-999k_wait", error),
@@ -821,7 +826,7 @@ mod tests {
         assert!(!hidden.to_string().contains("msg_"));
         assert!(!hidden.to_string().contains("token"));
         assert!(!hidden.to_string().contains("body"));
-        for name in ["wait_busy", "check_incomplete"] {
+        for name in ["wait_busy", "check_incomplete", "wait_already_active"] {
             assert_eq!(
                 tool_call_error("p-999k_wait", &failed(json!({"error":name})))
                     .unwrap()
