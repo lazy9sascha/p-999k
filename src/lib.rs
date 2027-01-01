@@ -4,6 +4,7 @@ pub mod arrival_notify;
 pub mod conversation;
 #[path = "mailbox/deferred.rs"]
 mod deferred_mailbox;
+pub use deferred_mailbox::blank;
 pub mod deferred_terminal;
 #[path = "adapters/dot/dot_mailbox.rs"]
 pub mod dot_mailbox;

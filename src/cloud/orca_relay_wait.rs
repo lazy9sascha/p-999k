@@ -77,8 +77,8 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
 
 /// The accept rule of `p-999k_wait`. A candidate is a linked message between the same pair
 /// as its acknowledged original. Count the candidates first and never choose between them.
-/// A sole candidate of another conversation or correlation is not an answer. One snapshot
-/// covers the check and the body.
+/// A sole candidate of another conversation or correlation, or with a blank body, is not an
+/// answer. One snapshot covers the count, the checks and the body.
 fn linked_answer(
     path: &Path,
     original_id: &str,
@@ -103,8 +103,8 @@ fn linked_answer(
             "SELECT reply.id,
                  COALESCE(reply.conversation_id=original.conversation_id
                      AND reply.correlation_id=COALESCE(original.correlation_id,original.id), 0),
-                 COALESCE(typeof(reply.body)='text'
-                     AND length(CAST(reply.body AS BLOB)) BETWEEN 1 AND 16384, 0)
+                 CASE WHEN typeof(reply.body)='text'
+                     AND length(CAST(reply.body AS BLOB))<=16384 THEN reply.body END
              FROM messages reply JOIN messages original ON original.id=reply.in_reply_to
              WHERE original.id=?1 AND original.in_reply_to IS NULL
              AND original.acknowledged_at_ms IS NOT NULL
@@ -119,29 +119,23 @@ fn linked_answer(
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, bool>(1)?,
-                        row.get::<_, bool>(2)?,
+                        // No text within the limit, or not UTF-8.
+                        row.get_ref(2)?.as_str().ok().map(str::to_owned),
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(unavailable)?;
-    let id = match replies.as_slice() {
+    let (id, body) = match replies.as_slice() {
         [] | [(_, false, _)] => return Ok(None),
-        [(id, true, true)] => id.clone(),
+        [(id, true, Some(body))] => (id, body),
         [_] => return Err("invalid_linked_reply"),
         _ => return Err("ambiguous_linked_reply"),
     };
-    let body = if with_body {
-        let body = snapshot
-            .query_row("SELECT body FROM messages WHERE id=?1", [&id], |row| {
-                row.get(0)
-            })
-            .map_err(|_| "linked_reply_unavailable")?;
-        Some(body)
-    } else {
-        None
-    };
-    Ok(Some((id, body)))
+    if p_999k::blank(body) {
+        return Ok(None);
+    }
+    Ok(Some((id.clone(), with_body.then(|| body.clone()))))
 }
 
 fn deliver(bin: &Path, question: &str, body: &str, directory: &Path) -> Result<(), &'static str> {

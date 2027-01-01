@@ -68,7 +68,7 @@ pub(crate) fn identifier(s: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn blank(s: &str) -> bool {
+pub fn blank(s: &str) -> bool {
     s.chars()
         .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }

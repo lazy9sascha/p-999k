@@ -244,7 +244,6 @@ fn poll_observes_a_later_reply() {
 #[test]
 fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
     for (case, sql) in [
-        ("empty body", "UPDATE messages SET body='' WHERE id=?1"),
         (
             "binary body",
             "UPDATE messages SET body=x'00ff' WHERE id=?1",
@@ -260,6 +259,8 @@ fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
         f.check_refused(case, "invalid_linked_reply");
     }
     for (case, sql) in [
+        ("empty body", "UPDATE messages SET body='' WHERE id=?1"),
+        ("only spaces", "UPDATE messages SET body='   ' WHERE id=?1"),
         ("wrong peer", "UPDATE messages SET sender='cue' WHERE id=?1"),
         (
             "wrong recipient",
