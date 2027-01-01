@@ -747,7 +747,7 @@ pub(crate) fn valid_name(value: &str) -> bool {
 }
 
 /// The one rule for an ID, a key or a mailbox name in an argument.
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     deferred_mailbox::text_name(value, MAX_ID_BYTES).is_ok()
 }
 

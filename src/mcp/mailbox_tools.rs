@@ -2,7 +2,7 @@
 use crate::{
     Envelope, MAX_REQUEST_WRITE_BYTES, deferred_mailbox, dot_mailbox,
     mailbox_catalog::{self, Adapter},
-    mailbox_engine::{self, valid_name},
+    mailbox_engine::{self, valid_id, valid_name},
     old_names,
 };
 use serde_json::{Value, json};
@@ -115,8 +115,8 @@ pub fn common_ordinary_body_is_valid(body: &str) -> bool {
     deferred_mailbox::body(body, MAX_REQUEST_WRITE_BYTES).is_ok()
 }
 
-/// Whether the body and the correlation of a new generic message obey the limits of the
-/// mailbox tools. A linked message has the limit of an answer from the same sender.
+/// Whether the body, the correlation and the key of a new generic message obey the limits of
+/// the mailbox tools. A linked message has the limit of an answer from the same sender.
 pub fn generic_message_is_writable(message: &Envelope) -> bool {
     let limit = match (&message.in_reply_to, message.sender.as_str()) {
         (None, _) => request_write_limit(&message.recipient),
@@ -124,6 +124,7 @@ pub fn generic_message_is_writable(message: &Envelope) -> bool {
         (Some(_), _) => mailbox_engine::MAX_REPLY_BYTES,
     };
     deferred_mailbox::body(&message.body, limit).is_ok()
+        && message.idempotency_key.as_deref().is_none_or(valid_id)
         && message.correlation_id.as_deref().is_none_or(|value| {
             valid_name(value) && correlation_is_readable(&message.sender, &message.recipient, value)
         })

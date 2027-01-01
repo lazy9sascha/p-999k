@@ -2482,6 +2482,53 @@ fn a_repeat_of_an_accepted_generic_message_continues_to_operate() {
     }
 }
 
+/// A new generic message obeys the key rule of the mailbox tools. A stored one can repeat.
+#[test]
+fn the_generic_send_obeys_the_key_rule_of_the_mailbox_tools() {
+    let hub = generic_hub();
+    let message = |recipient: &str, key: &str| Envelope {
+        sender: "sender".into(),
+        recipient: recipient.into(),
+        body: "x".into(),
+        correlation_id: None,
+        in_reply_to: None,
+        idempotency_key: Some(key.into()),
+    };
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let long = "k".repeat(129);
+        for (name, key, accepted) in [
+            ("the longest key", "k".repeat(128), true),
+            ("a long key", long.clone(), false),
+            ("a control character", "a\tb".to_owned(), false),
+        ] {
+            let (status, reply) = generic_send(&hub, &message(profile.id, &key));
+            let as_wanted = if accepted {
+                status == 200
+            } else {
+                (status, &reply["error"]["code"]) == (400, &json!("invalid_input"))
+            };
+            if !as_wanted {
+                failures
+                    .0
+                    .push(format!("{} / {name}: HTTP {status}", profile.id));
+            }
+        }
+        for (name, key) in [("a long key", long + "k"), ("a tab", "c\td".to_owned())] {
+            let stored = message(profile.id, &key);
+            let sent = Queue::open_existing(&hub.db).unwrap().send(stored.clone());
+            let id = sent.unwrap().message.id;
+            let (status, repeated) = generic_send(&hub, &stored);
+            if (status, &repeated["message"]["id"]) != (200, &json!(id)) {
+                failures
+                    .0
+                    .push(format!("{} / repeat of {name}: HTTP {status}", profile.id));
+            }
+        }
+    }
+    failures.finish();
+}
+
 /// The size of a stored request, and whether each reader shows it.
 const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
 
