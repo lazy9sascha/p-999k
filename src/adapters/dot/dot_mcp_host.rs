@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 pub use crate::mcp_request::{Context, Fault, strict_json};
 
-pub const MAX_BODY: usize = 32768;
+/// The HTTP body limit of the other routes, which permits the JSON escapes of a full text.
+/// The second value is the header limit of the loopback transport.
+pub const MAX_BODY: usize = crate::mailbox_catalog::default_body_limit(8192);
 /// The JSON-RPC code of a call that the client cancelled.
 const CANCELLED: i32 = -32021;
 type Result<T> = std::result::Result<T, Fault>;

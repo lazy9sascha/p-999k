@@ -2597,6 +2597,28 @@ fn an_exact_repeat_of_an_older_send_returns_its_receipt() {
     failures.finish();
 }
 
+/// A JSON encoder can write each byte of a permitted reply as six bytes. Each route reads it.
+#[test]
+fn every_route_reads_a_reply_with_escaped_text() {
+    let hub = Hub::start();
+    hub.insert(routes().map(good).collect());
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"p-999k_reply",
+            "arguments":{"message_id":format!("good-{}", profile.id),"body":"TEXT"}}})
+        .to_string()
+        .replace("TEXT", &"\\u003c".repeat(6000));
+        let (status, response) = hub.post_text(profile, &token(profile), &body);
+        if status != "200" || response["result"]["isError"] == true {
+            failures
+                .0
+                .push(format!("{}: HTTP {status} {response}", profile.id));
+        }
+    }
+    failures.finish();
+}
+
 /// The size of a stored request, and whether each reader shows it.
 const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
 

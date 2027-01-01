@@ -338,7 +338,7 @@ fn catalog_routes_enforce_exact_body_limits() {
     for (route, limit) in [
         ("/muse/mcp", 106_496),
         ("/grok/mcp", 106_496),
-        ("/dot/mcp", 32_768),
+        ("/dot/mcp", 106_496),
         ("/codex/mcp", 106_496),
         ("/receiver", 106_496),
     ] {
