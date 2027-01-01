@@ -362,8 +362,8 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 | `claimed` | A different worker holds the request. |
 | `acknowledged` | The request is complete without a stored answer. |
 | `replied` | The answer is stored. `reply_id` is its ID. |
-| `reply_received` | An answer to a request of this mailbox. |
-| `reconciliation_required` | `p-999k_reply` refuses the request, because its stored values do not agree. For example, it has an answer without an ACK. A plain wait does not return such a request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+| `reply_received` | An answer to a request of this mailbox. The request has an ACK and both messages have the same conversation ID. A confirmed answer keeps this state. |
+| `reconciliation_required` | For an unconfirmed linked message, the original lacks an ACK or the conversation IDs differ. `p-999k_confirm_terminal` refuses it. `p-999k_reply` refuses a request because its stored values do not agree. For example, it has an answer without an ACK. A plain wait does not return such a request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
 
 `claimed` on Dot includes a claim that ended. The shared routes call that `reconciliation_required`.
 

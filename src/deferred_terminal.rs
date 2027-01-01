@@ -5,7 +5,7 @@ use crate::{
     mailbox_engine::ReplyTable,
     now_ms,
     open_mail::reply_table_of,
-    queue_read::{ordinary, sender_of},
+    queue_read::{has_completed_original, ordinary, sender_of},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -37,6 +37,9 @@ fn confirm(
     }
     let duplicate = ack.is_some();
     if !duplicate {
+        if !has_completed_original(tx, id)? {
+            return Err(Error::Invalid("reconciliation_required"));
+        }
         tx.execute("UPDATE main.messages SET acknowledged_at_ms=?1 WHERE id=?2 AND id IN (SELECT id FROM messages WHERE id=?2 AND recipient=?3) AND acknowledged_at_ms IS NULL AND attempts=0",params![now,id,recipient])?;
     }
     Ok(duplicate)
@@ -144,8 +147,8 @@ mod tests {
         let other = Connection::open(&path).unwrap();
         other
             .execute_batch(&format!(
-                "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
-                 VALUES('question','question','{mailbox}','peer','synthetic',1);
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms,acknowledged_at_ms)
+                 VALUES('question','question','{mailbox}','peer','synthetic',1,2);
                  INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,
                      in_reply_to,created_at_ms)
                  VALUES('answer','question','peer','{mailbox}','synthetic','question','question',1);"

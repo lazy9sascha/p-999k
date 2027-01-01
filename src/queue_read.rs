@@ -16,6 +16,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+/// A link alone does not complete a request. Check both rows in one snapshot.
+pub(crate) fn has_completed_original(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages a JOIN messages q ON q.id=a.in_reply_to
+         WHERE a.id=?1 AND q.acknowledged_at_ms IS NOT NULL
+         AND q.conversation_id=a.conversation_id)",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 /// Per-recipient backlog and recent acknowledgement summary without reading message bodies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PeerQueueSnapshot {
@@ -222,7 +233,11 @@ impl Queue {
         let state = if dead_lettered.is_some() {
             "dead_lettered"
         } else if e.in_reply_to.is_some() {
-            "reply_received"
+            if acked || has_completed_original(&self.connection, id)? {
+                "reply_received"
+            } else {
+                "reconciliation_required"
+            }
         } else if reply_id.is_some() {
             "replied"
         } else if acked {

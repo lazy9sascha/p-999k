@@ -428,7 +428,11 @@ impl Mailbox {
             return Ok(None);
         }
         let state = if r.parent.is_some() {
-            "reply_received"
+            if r.acknowledged.is_some() || crate::queue_read::has_completed_original(c, &r.id)? {
+                "reply_received"
+            } else {
+                "reconciliation_required"
+            }
         } else if reply_id.is_some() {
             "replied"
         } else if self.is_dot() && r.acknowledged.is_some() {
