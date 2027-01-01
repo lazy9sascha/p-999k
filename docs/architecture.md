@@ -315,7 +315,7 @@ The mailbox tools give one name for each fault on every route:
 | `reply_conflict` | The request already has a different answer. |
 | `reply_is_terminal` | The message is an answer, so it cannot have a reply. |
 | `terminal_answer_required` | `p-999k_confirm_terminal` accepts only an answer. |
-| `reconciliation_required` | The stored values do not permit one result. |
+| `reconciliation_required` | The stored values do not agree. For a request, `p-999k_reply` refuses it, for example because it has an answer without an ACK, and a plain wait does not return it. For an unconfirmed linked message, the original has no ACK or a different conversation ID, and `p-999k_confirm_terminal` refuses it. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
 | `conflict` | A different message already used the idempotency key. |
 | `wait_busy` | The mailbox or the hub has its maximum of blocking waits. |
 | `check_incomplete` | The request ended before the check was complete. |
@@ -363,9 +363,9 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 | `acknowledged` | The request is complete without a stored answer. |
 | `replied` | The answer is stored. `reply_id` is its ID. |
 | `reply_received` | An answer to a request of this mailbox. The request has an ACK and both messages have the same conversation ID. A confirmed answer keeps this state. |
-| `reconciliation_required` | For an unconfirmed linked message, the original lacks an ACK or the conversation IDs differ. `p-999k_confirm_terminal` refuses it. `p-999k_reply` refuses a request because its stored values do not agree. For example, it has an answer without an ACK. A plain wait does not return such a request. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+| `reconciliation_required` | The stored values do not agree. For a request, `p-999k_reply` refuses it, for example because it has an answer without an ACK, and a plain wait does not return it. For an unconfirmed linked message, the original has no ACK or a different conversation ID, and `p-999k_confirm_terminal` refuses it. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
 
-`claimed` on Dot includes a claim that ended. The shared routes call that `reconciliation_required`.
+On Dot, a request keeps the state `claimed` after its claim ends. On the shared routes, a request with an ended claim has the state `reconciliation_required`.
 
 `p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender. A request with a linked answer without an ACK is not open mail.
 
@@ -378,12 +378,12 @@ A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recip
 - On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives `message_not_available` for a request, an answer, a dead letter and a damaged message. `continue_from_message_id` gives the same error for a message that this mailbox cannot read.
 - Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
 - Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.
-- An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer, and the wait ends with a timeout.
+- An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer. The wait ends with a timeout, `p-999k_read` and `p-999k_inbox` show `reconciliation_required`, and `p-999k_confirm_terminal` refuses it.
 - If the recipient linked two messages to a question that has an ACK, the error is `reconciliation_required`. The wait does not select one of them. A confirmed message counts too.
 - An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
 - A wait with a `timeout_ms` above 0 is a blocking wait. One mailbox can have one blocking wait without `in_reply_to`. All blocking waits of the hub together can use 8 of its 16 HTTP workers, so the other calls always have a worker. A wait above one of these limits immediately gives `wait_busy`. The end of a call gives its place back, also after a cancellation. If a writer holds an exclusive lock on the queue at that time, the place can stay in use until the lock ends, for a maximum of about 5 seconds. No other wait can read the queue during that lock.
 - A check with `timeout_ms: 0` is not a blocking wait. It never gives `wait_busy`, and it operates during the blocking waits.
-- It skips a row with a damaged value. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.
+- Without `in_reply_to`, it skips a request with a damaged value. With `in_reply_to`, a damaged question or answer gives an error. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.
 
 `p-999k_inbox` defaults to received mail (`scope: inbox`) in newest-first queue order. Use `scope: all` for sent and received mail together, or `order: oldest` to reverse the order. Optional `query` matches a literal substring of 1–256 characters in the message body, ignoring ASCII letter case. Results contain metadata. Use `p-999k_read` with a received message ID or `p-999k_read_thread` with its `conversation_id` to read bodies.
 
