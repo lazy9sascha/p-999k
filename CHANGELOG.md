@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.20 - 2027-01-01
+
+Read [Update the peers with the hub](docs/quickstart.md#update-the-peers-with-the-hub) before you upgrade a hub. Muse, Grok Bot and Dot need new saved instructions, or they do not see their answers.
+
+- All mailboxes share one set of rules. A request stays open until its reply and ACK are stored together, and `p-999k_wait` without `in_reply_to` returns only open requests.
+- `999k ask` and `relay-wait` accept the same answer. A message from a different sender no longer blocks it, and a closed answer is not delivered again.
+- The generic send routes refuse a new message that its recipient cannot read. Exact retries of stored messages continue to work.
+- `999k doctor` shows open, damaged and unconfirmed mail for each mailbox.
+- Waits end when the client closes the connection, and one busy mailbox no longer blocks the others.
+- Some error names changed. See the [list of changes](docs/quickstart.md#mailbox-changes-after-0319).
+
 ## 0.3.19 - 2026-12-20
 
 - Use `999k ask` to send a question and resume it by its original ID. Direct questions use `project-cli`. Native Orca relays use `orca-relay`. Replies identify the authenticated mailbox that answered.
