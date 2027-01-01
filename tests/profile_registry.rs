@@ -1166,6 +1166,16 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             [&previous],
         )
         .unwrap();
+        conn.execute(
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1",
+            [&outgoing],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET conversation_id=(SELECT conversation_id FROM messages WHERE id=?1) WHERE id=?2",
+            rusqlite::params![&outgoing, &answer],
+        )
+        .unwrap();
 
         assert_eq!(
             call(&incoming),
@@ -1233,7 +1243,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             )
         );
         assert_eq!(state(&answer), acknowledged);
-        assert_eq!(state(&outgoing), (0, None));
+        assert_eq!(state(&outgoing), (0, Some(1)));
 
         let (status, rejected) = hub.request(
             route,
@@ -1254,6 +1264,11 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             .unwrap()
             .message
             .id;
+        conn.execute(
+            "UPDATE messages SET conversation_id=(SELECT conversation_id FROM messages WHERE id=?1) WHERE id=?2",
+            rusqlite::params![&outgoing, &unread],
+        )
+        .unwrap();
         assert_eq!(call(&unread), (true, json!({"error":hidden})));
         assert_eq!(state(&unread), (0, None));
         entries["dot"]["revoked"] = json!(false);
