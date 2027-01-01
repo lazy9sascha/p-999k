@@ -491,11 +491,12 @@ impl<A: Adapter> Call<'_, A> {
         }
     }
 
-    /// The new request, the message that it continues, and its conversation context.
+    /// The new request, the message that it continues, its conversation context, and whether
+    /// only the repeat of a stored message can pass.
     fn request(
         &self,
         arguments: Value,
-    ) -> Result<(Envelope, Option<String>, Option<Context>), Fault> {
+    ) -> Result<(Envelope, Option<String>, Option<Context>, bool), Fault> {
         if !self.profile.conversation && arguments.get("conversation").is_some() {
             return Err(INVALID_FIELDS);
         }
@@ -503,11 +504,13 @@ impl<A: Adapter> Call<'_, A> {
         let correlation = send.correlation_id.as_deref();
         let ids = [
             Some(send.recipient.as_str()),
-            Some(&send.idempotency_key),
             send.continue_from_message_id.as_deref(),
-            correlation,
         ];
+        // Releases up to 0.3.19 also stored a control character in these two.
+        let kept = [Some(send.idempotency_key.as_str()), correlation];
+        let repeat_only = kept.into_iter().flatten().any(|id| !valid_id(id));
         if ids.into_iter().flatten().any(|id| !valid_id(id))
+            || kept.into_iter().flatten().any(|id| !valid_name(id))
             || correlation
                 .is_some_and(|value| !correlation_is_readable(self.mailbox, &send.recipient, value))
         {
@@ -533,11 +536,20 @@ impl<A: Adapter> Call<'_, A> {
             in_reply_to: None,
             idempotency_key: Some(send.idempotency_key),
         };
-        Ok((envelope, send.continue_from_message_id, send.conversation))
+        Ok((
+            envelope,
+            send.continue_from_message_id,
+            send.conversation,
+            repeat_only,
+        ))
     }
 
     fn send(&self, arguments: Value) -> Result<Value, Fault> {
-        let (envelope, parent, context) = self.request(arguments)?;
+        let (envelope, parent, context, repeat_only) = self.request(arguments)?;
+        // The queue then accepts the exact repeat and refuses a changed one.
+        if repeat_only && !self.queue()?.has_key_of(&envelope).map_err(mapped)? {
+            return Err(INVALID_FIELDS);
+        }
         let recipient = envelope.recipient.clone();
         // To continue a conversation, the caller must also be able to read it.
         let operations: &[Operation] = if parent.is_some() {
@@ -740,6 +752,11 @@ fn fields<T: DeserializeOwned>(arguments: Value) -> Result<T, Fault> {
 
 fn json(value: impl Serialize) -> Result<Value, Fault> {
     serde_json::to_value(value).map_err(|_| INTERNAL)
+}
+
+/// The older rule for a key and a correlation. It permits a control character.
+fn valid_name(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
 }
 
 /// The one rule for an ID, a key or a mailbox name in an argument.

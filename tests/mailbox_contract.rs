@@ -2536,6 +2536,67 @@ fn the_generic_send_obeys_the_key_rule_of_the_mailbox_tools() {
     failures.finish();
 }
 
+/// 0.3.19 stored keys, and on the shared routes correlations, with a tab. An exact repeat of
+/// such a send still gets its receipt. A new message with one is refused.
+#[test]
+fn an_exact_repeat_of_an_older_send_returns_its_receipt() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    for profile in routes() {
+        let shared = profile.adapter == Adapter::SharedMailbox;
+        for (name, key, correlation) in [
+            ("a tab in the key", "old\tkey", None),
+            ("a tab in the correlation", "plain-key", Some("old\tthread")),
+        ] {
+            if correlation.is_some() && !shared {
+                continue;
+            }
+            let id = Queue::open_existing(&hub.db)
+                .unwrap()
+                .send(Envelope {
+                    sender: profile.id.into(),
+                    recipient: "peer".into(),
+                    body: "x".into(),
+                    correlation_id: correlation.map(str::to_owned),
+                    in_reply_to: None,
+                    idempotency_key: Some(key.into()),
+                })
+                .unwrap()
+                .message
+                .id;
+            let mut arguments = json!({"recipient":"peer","body":"x","idempotency_key":key});
+            if let Some(correlation) = correlation {
+                arguments["correlation_id"] = json!(correlation);
+            }
+            let repeated = hub.call(profile, "send", &arguments).value;
+            if !repeated
+                .as_ref()
+                .is_ok_and(|value| value["message_id"] == json!(id) && value["duplicate"] == true)
+            {
+                failures
+                    .0
+                    .push(format!("{} / {name}: {repeated:?}", profile.id));
+            }
+            let mut changed = arguments.clone();
+            changed["body"] = json!("y");
+            let mut new = arguments.clone();
+            new["idempotency_key"] = json!("new\tkey");
+            for (step, arguments, wanted) in [
+                ("changed text", changed, "conflict"),
+                ("new key", new, "invalid_fields"),
+            ] {
+                let reply = hub.call(profile, "send", &arguments).value;
+                if !reply.as_ref().is_err_and(|error| refuses(error, wanted)) {
+                    failures
+                        .0
+                        .push(format!("{} / {name} / {step}: {reply:?}", profile.id));
+                }
+            }
+        }
+    }
+    failures.finish();
+}
+
 /// The size of a stored request, and whether each reader shows it.
 const SIZES: [(usize, bool); 4] = [(8192, true), (8193, true), (16384, true), (16385, false)];
 
