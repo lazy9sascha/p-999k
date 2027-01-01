@@ -2403,6 +2403,13 @@ fn the_generic_send_obeys_the_limits_of_the_peer_routes() {
                 false,
                 !strict,
             ),
+            (
+                "a line break in it",
+                "x".into(),
+                Some("alpha\nbeta".into()),
+                false,
+                false,
+            ),
         ] {
             for key in [None, Some(format!("{name}-{}", profile.id))] {
                 let before = stored();

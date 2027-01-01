@@ -2,7 +2,7 @@
 use crate::{
     Envelope, MAX_REQUEST_WRITE_BYTES, deferred_mailbox, dot_mailbox,
     mailbox_catalog::{self, Adapter},
-    mailbox_engine::{self, valid_id, valid_name},
+    mailbox_engine::{self, valid_id},
     old_names,
 };
 use serde_json::{Value, json};
@@ -126,7 +126,7 @@ pub fn generic_message_is_writable(message: &Envelope) -> bool {
     deferred_mailbox::body(&message.body, limit).is_ok()
         && message.idempotency_key.as_deref().is_none_or(valid_id)
         && message.correlation_id.as_deref().is_none_or(|value| {
-            valid_name(value) && correlation_is_readable(&message.sender, &message.recipient, value)
+            valid_id(value) && correlation_is_readable(&message.sender, &message.recipient, value)
         })
 }
 

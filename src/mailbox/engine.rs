@@ -742,10 +742,6 @@ fn json(value: impl Serialize) -> Result<Value, Fault> {
     serde_json::to_value(value).map_err(|_| INTERNAL)
 }
 
-pub(crate) fn valid_name(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= MAX_ID_BYTES
-}
-
 /// The one rule for an ID, a key or a mailbox name in an argument.
 pub(crate) fn valid_id(value: &str) -> bool {
     deferred_mailbox::text_name(value, MAX_ID_BYTES).is_ok()
