@@ -255,7 +255,7 @@ impl<A: Adapter> Call<'_, A> {
     }
 
     fn read_thread(&self, arguments: &Value) -> Result<Value, Fault> {
-        conversation::read_thread_tool(self.db, self.mailbox, arguments, || {
+        conversation::read_thread_tool(self.db, self.mailbox, arguments, self.deadline, || {
             Ok(self.enter(&[Operation::Read])?.read_peers)
         })
     }

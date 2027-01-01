@@ -64,6 +64,7 @@ fn thread(db: &Path, mailbox: &str, peer: &str, conversation: &str) -> Vec<Strin
             conversation_id: conversation.into(),
             cursor: None,
         },
+        Instant::now() + Duration::from_secs(5),
     )
     .unwrap()
     .messages

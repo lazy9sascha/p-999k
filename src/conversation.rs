@@ -7,6 +7,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -221,14 +222,19 @@ impl Queue {
 }
 
 /// Adapter helper for request decoding and a final current-scope check.
+/// The read stops at `deadline` and then reports the same faults as an inbox page.
 pub fn read_thread_tool(
     db: &std::path::Path,
     mailbox: &str,
     args: &serde_json::Value,
+    deadline: Instant,
     mut authorize: impl FnMut() -> std::result::Result<Vec<String>, (u16, &'static str)>,
 ) -> std::result::Result<serde_json::Value, (u16, &'static str)> {
     let read = serde_json::from_value(args.clone()).map_err(|_| (400, "invalid_fields"))?;
     let peers = authorize()?;
+    if Instant::now() >= deadline {
+        return Err((499, "request_cancelled"));
+    }
     let result = Queue::read_thread(
         db,
         ThreadScope {
@@ -236,14 +242,31 @@ pub fn read_thread_tool(
             peers: &peers,
         },
         &read,
+        deadline,
     )
-    .map_err(|error| match error {
-        Error::Invalid("invalid_thread_cursor") => (400, "invalid_thread_cursor"),
-        Error::Invalid("invalid_conversation_identifier") => (400, "invalid_fields"),
-        _ => (503, "storage_unavailable"),
-    });
+    .map_err(thread_fault);
     if authorize()? != peers {
         return Err((403, "thread_scope_changed"));
     }
-    serde_json::to_value(result?).map_err(|_| (500, "internal_error"))
+    let page = result?;
+    // A scan that finished after the request does not become a short page or an empty page.
+    if Instant::now() >= deadline {
+        return Err((499, "request_cancelled"));
+    }
+    serde_json::to_value(page).map_err(|_| (500, "internal_error"))
+}
+
+/// The public fault for a thread read. An interrupt is the deadline. A lock that ran out of
+/// time stays a storage fault, as it does for an inbox page.
+fn thread_fault(error: Error) -> (u16, &'static str) {
+    match error {
+        Error::Invalid("invalid_thread_cursor") => (400, "invalid_thread_cursor"),
+        Error::Invalid("invalid_conversation_identifier") => (400, "invalid_fields"),
+        Error::Database(error)
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) =>
+        {
+            (499, "request_cancelled")
+        }
+        _ => (503, "storage_unavailable"),
+    }
 }

@@ -8,13 +8,17 @@ use crate::{
     Result,
     deferred_mailbox::blank,
     nonempty, now_ms,
-    open_mail::is_row_fault,
+    open_mail::{is_row_fault, lock_budget},
     private_file::{self, HeaderFault},
     py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// A link alone does not complete a request. Check both rows in one snapshot.
 pub(crate) fn has_completed_original(c: &Connection, id: &str) -> rusqlite::Result<bool> {
@@ -278,14 +282,47 @@ impl Queue {
     }
     /// Newest page first; each returned page is in queue order.
     /// Zero visible rows are indistinguishable from an unknown conversation.
+    /// SQL and its lock wait stop at `deadline`. A late result is an interrupt, not a page.
     pub fn read_thread(
         db: &std::path::Path,
         scope: ThreadScope<'_>,
         read: &ThreadRead,
+        deadline: Instant,
     ) -> Result<ThreadPage> {
+        fn ended() -> Error {
+            Error::Database(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                None,
+            ))
+        }
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
         identifier(&read.conversation_id)?;
         let peers = serde_json::to_string(scope.peers)?;
-        let mut c = Self::open_inspection_queue(db)?;
+        // Same open as `open_inspection_queue`, with this request's lock wait in place of the
+        // fixed five seconds. The first statement must already use that wait.
+        let (mut c, header) =
+            private_file::open_sqlite_header::<20>(db).map_err(|fault| match fault {
+                HeaderFault::NotPrivate => Error::Invalid("owner_private_queue_required"),
+                HeaderFault::Open(error) => Error::Database(error),
+                HeaderFault::Read => Error::Invalid("queue_header_unavailable"),
+            })?;
+        if !header.starts_with(b"SQLite format 3\0") {
+            return Err(Error::Invalid("not a SQLite database"));
+        }
+        if header[18..] != [1, 1] {
+            return Err(Error::Invalid("unsupported_queue_journal_mode"));
+        }
+        c.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
+        c.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        validate_schema(&c)?;
+        validate_queue_journal(&c)?;
+        crate::mailbox_generation::scope_connection(&c)?;
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
+        c.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
         let tx = c.transaction()?;
         let before: Option<i64> = match &read.cursor {
             Some(cursor) => {
@@ -298,6 +335,10 @@ impl Queue {
             }
             None => None,
         };
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
+        tx.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
         let mut stmt = tx.prepare(&format!(
             "SELECT m.id,m.conversation_id,m.sender,m.recipient,m.body,m.in_reply_to
              FROM messages m WHERE m.conversation_id=?1 AND {VISIBLE}
@@ -346,6 +387,9 @@ impl Queue {
             None
         };
         messages.reverse();
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
         Ok(ThreadPage {
             messages,
             next_cursor,
