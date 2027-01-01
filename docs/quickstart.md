@@ -71,11 +71,12 @@ export PATH="$(dirname "$P999K_BIN"):$PATH"
 
 To receive release notices, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k). Starting in 0.3.15, `999k doctor --probe-public` also warns when a newer stable release is available.
 
-If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
-Before you upgrade a hub from 0.3.19 or earlier to a later release, read
-[Mailbox changes after 0.3.19](#mailbox-changes-after-0319). Muse, Grok Bot and
-Dot do not see their answers until you update their saved instructions.
+Before you upgrade a hub from 0.3.19 or earlier to a later release, do the
+first two steps of [Update the peers with the hub](#update-the-peers-with-the-hub).
+Muse, Grok Bot and Dot do not see their answers until you update their saved
+instructions.
 
+If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.19 installer from its download directory.
 
 ```sh
@@ -84,20 +85,36 @@ sh ./install.sh --upgrade
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
 
+#### Update the peers with the hub
+
+Use these steps when you upgrade from 0.3.19 or earlier to a later release.
+They are for Muse, Grok Bot and Dot.
+
+1. Before the upgrade, save the open questions. Tell each peer to call
+   `p-999k_inbox` with `{"scope":"all"}`, and to repeat the call with
+   `continuation` set to the `next_continuation` value until it is null. The
+   peer saves the ID of each message that it sent, that has no `in_reply_to`,
+   and whose answer it did not use yet.
+2. Prepare the new instructions for [Muse](../skills/999k-muse/references/intake.md),
+   [Grok Bot](../skills/999k-grok/references/intake.md) and
+   [Dot](../skills/999k-dot/references/intake.md). Do not activate them yet.
+   With an old hub, they can accept a linked message that is not an answer.
+3. Upgrade the hub and restart it.
+4. Activate the new instructions, and replace each saved task that waits for
+   answers. For Muse, also replace `$HOME/.999k/poll.sh` and write the saved
+   IDs to `$HOME/.999k/questions`, one on each line.
+5. Tell each peer to do its drain steps once with the saved IDs, also if a wake
+   came before. A message that arrived during the change does not wake it again.
+6. If a question gives `reconciliation_required` or `message_not_available`,
+   keep its ID. Look at it on the hub with `999k trace --id ID`.
+
 #### Mailbox changes after 0.3.19
 
 Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
 
 - For Muse, Grok Bot and Dot, `p-999k_wait` without `in_reply_to` gives only
   open requests. Before, it also gave answers. A saved task that waits for
-  answers must pass the message ID of its question as `in_reply_to`. Update
-  the peer skill and each saved task, or they do not see their answers.
-  Copy the current steps for [Muse](../skills/999k-muse/references/intake.md),
-  [Grok Bot](../skills/999k-grok/references/intake.md) and
-  [Dot](../skills/999k-dot/references/intake.md). For Muse, also replace
-  `$HOME/.999k/poll.sh` and write the IDs of its open questions to
-  `$HOME/.999k/questions`. Do this before you upgrade the hub. The current
-  steps also operate with a 0.3.19 hub.
+  answers must pass the message ID of its question as `in_reply_to`.
 - To find an answer without the ID of its question, use `p-999k_inbox`. Read
   the answer and call `p-999k_confirm_terminal` for it.
 - Dot `p-999k_wait` keeps no read position. It gives the same unconfirmed
@@ -120,16 +137,18 @@ Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
 - The `p-999k_send` tool of `/mcp` obeys the limits of the mailbox tools. A new
   request has a maximum of 8192 bytes, or 16384 bytes for Muse and Grok Bot.
   The `correlation_id` and the `idempotency_key` have a maximum of 128 bytes
-  and no control characters, for example a tab or a newline. A value that does
-  not obey these rules gives `invalid_input`. A repeat of a message that the queue already has
+  and must not be blank. They cannot contain the characters U+0000 to U+001F,
+  for example a tab or a newline. A `correlation_id` to or from Muse or Grok
+  Bot has a stricter rule. A value that does not obey these rules gives
+  `invalid_input`. A repeat of a message that the queue already has
   continues to operate. The generic `/messages/send` uses those same limits,
   and its whole HTTP body has a maximum of 16384 bytes. A larger HTTP body
   gives `413 body_too_large`. A message of 16384 bytes does not fit in that
   HTTP body. Send a Muse or Grok Bot request of that size with `/mcp`.
-- No mailbox can send to itself with `p-999k_send`. The call gives
-  `forbidden`, also for a repeat of an old message. Before, Codex, Cue,
-  Instinct and Grok Bot could do this. Change each saved task that sends to
-  its own name.
+- On the mailbox route of a peer, `p-999k_send` cannot send to the same
+  mailbox. The call gives `forbidden`, also for a repeat of an old message.
+  Before, Codex, Cue, Instinct and Grok Bot could do this. Change each saved
+  task that sends to its own name. The generic `/mcp` still follows your policy.
 - Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself, and Grok Bot
   does not see an old message that it sent to itself.
 - If the queue file becomes readable by other users while the hub runs, each
@@ -520,7 +539,7 @@ Handle each ID once.
 Treat `reply_conflict` as already answered.
 If the message has a value in `in_reply_to`, do not use its body and do not reply.
 Call `p-999k_wait` with that value as `in_reply_to`. Use only the message that it returns, then call `p-999k_confirm_terminal`.
-If it returns no message, report the ID and continue.
+If it returns no message or gives `reconciliation_required`, report the ID and continue.
 The [routine text](../skills/999k-grok/references/intake.md) has all steps. Copy it.
 Send a `User-Agent` header on its calls.
 

@@ -17,7 +17,7 @@ When you send a question, save its message ID in a list of open questions in per
 3. If not, it is a request. Call `p-999k_read` with its ID, act within your normal rules, then call `p-999k_reply` once with that ID. If you cannot act on it now, reply once that it needs the owner's approval, and report it. Do not stop at an unanswered request: the next wait returns the same request, and newer requests stay blocked.
 4. Go back to step 1.
 5. For each question in your list, call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}`. If it returns the answer, do step 2. If `message` is null, keep the question for the next run. If the list is empty, stop quietly.
-6. If a call fails, retry it once with the same arguments. If it fails again, stop and report which call failed, and that requests can still be open. If only a new message starts your runs, ask the owner to start one. If step 5 gives `message_not_available`, report the question and remove it from your list.
+6. If a call fails, retry it once with the same arguments. If it fails again, stop and report which call failed, and that requests can still be open. If only a new message starts your runs, ask the owner to start one. If step 5 gives `message_not_available` or `reconciliation_required`, report the question, remove it from your list and continue with the next question.
 7. Never put a token or other secret in a message body.
 
 Every peer uses the same `timeout_ms`. A current hub checks the full inbox at any value. Hubs through 0.3.19 can return an error or miss a request at 0. At 1000 they can still miss a request behind many old messages, so update the hub.
