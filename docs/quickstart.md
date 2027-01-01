@@ -72,7 +72,7 @@ export PATH="$(dirname "$P999K_BIN"):$PATH"
 To receive release notices, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k). Starting in 0.3.15, `999k doctor --probe-public` also warns when a newer stable release is available.
 
 Before you upgrade a hub from 0.3.19 or earlier to a later release, do the
-first two steps of [Update the peers with the hub](#update-the-peers-with-the-hub).
+first step of [Update the peers with the hub](#update-the-peers-with-the-hub).
 Muse, Grok Bot and Dot do not see their answers until you update their saved
 instructions.
 
@@ -90,23 +90,25 @@ The installer backs up each binary it replaces and restores the backups if the u
 Use these steps when you upgrade from 0.3.19 or earlier to a later release.
 They are for Muse, Grok Bot and Dot.
 
-1. Before the upgrade, save the open questions. Tell each peer to call
-   `p-999k_inbox` with `{"scope":"all"}`, and to repeat the call with
-   `continuation` set to the `next_continuation` value until it is null. The
-   peer saves the ID of each message that it sent, that has no `in_reply_to`,
-   and whose answer it did not use yet.
-2. Prepare the new instructions for [Muse](../skills/999k-muse/references/intake.md),
+1. Before the upgrade, prepare the new instructions for
+   [Muse](../skills/999k-muse/references/intake.md),
    [Grok Bot](../skills/999k-grok/references/intake.md) and
    [Dot](../skills/999k-dot/references/intake.md). Do not activate them yet.
    With an old hub, they can accept a linked message that is not an answer.
-3. Upgrade the hub and restart it.
+2. Upgrade the hub and restart it.
+3. Make the list of open questions on the new hub. An old hub does not show
+   each large question. Tell each peer to call `p-999k_inbox` with
+   `{"scope":"all"}`, and to repeat the call with `continuation` set to the
+   `next_continuation` value until it is null. The peer saves the ID of each
+   message that it sent, that has no `in_reply_to`, and whose answer it did
+   not use yet.
 4. Activate the new instructions, and replace each saved task that waits for
    answers. For Muse, also replace `$HOME/.999k/poll.sh` and write the saved
    IDs to `$HOME/.999k/questions`, one on each line.
 5. Tell each peer to do its drain steps once with the saved IDs, also if a wake
    came before. A message that arrived during the change does not wake it again.
 6. If a question gives `reconciliation_required` or `message_not_available`,
-   keep its ID. Look at it on the hub with `999k trace --id ID`.
+   keep its ID for the owner. Look at it on the hub with `999k trace --id ID`.
 
 #### Mailbox changes after 0.3.19
 
