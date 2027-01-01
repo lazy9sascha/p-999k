@@ -610,7 +610,7 @@ mod tests {
         let next =
             page(json!({"continuation":first_page["next_continuation"],"order":"oldest"})).unwrap();
         assert_eq!(next["messages"][0]["id"], terminal);
-        assert_eq!(next["messages"][0]["state"], "reply_received");
+        assert_eq!(next["messages"][0]["state"], "reconciliation_required");
         assert_eq!(next["messages"][1]["id"], own);
         assert_eq!(next["messages"].as_array().unwrap().len(), 2);
         assert!(next["next_continuation"].is_null());
