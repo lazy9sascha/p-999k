@@ -1010,6 +1010,47 @@ fn an_inbox_page_does_not_wait_longer_than_the_request() {
     }
 }
 
+/// A write that does not end in time gives the same storage fault as an inbox page, and the
+/// wait for it ends with the request. The call does not return the thread.
+#[test]
+fn a_thread_read_does_not_wait_longer_than_the_request() {
+    for (me, profile) in routes() {
+        let (_directory, db) = queue();
+        let id = store(&db, envelope(PEER, me));
+        let arguments = json!({"conversation_id": id});
+        let quiet = Fake::of(me);
+        let page = run(
+            &quiet,
+            &profile,
+            &db,
+            "p-999k_read_thread",
+            arguments.clone(),
+        )
+        .unwrap();
+        assert!(!page["messages"].as_array().unwrap().is_empty(), "{me}");
+        // After the last authorization, the read has finished its SQL.
+        for at in 1..quiet.count(Check::Authorize) {
+            let adapter = Writer::new(me, &db, at, Duration::from_millis(600));
+            let started = Instant::now();
+            let found = call(
+                &adapter,
+                &profile,
+                &db,
+                started + Duration::from_millis(150),
+                "p-999k_read_thread",
+                arguments.clone(),
+            );
+            let took = started.elapsed().as_millis();
+            adapter.finish();
+            assert_eq!(found, Err(DAMAGED), "{me} authorization {at}");
+            assert!(
+                (150..450).contains(&took),
+                "{me} authorization {at}: {took} ms"
+            );
+        }
+    }
+}
+
 /// The lock wait of a page and of a wait has the time of the request, not a shorter limit.
 #[test]
 fn a_page_and_a_wait_can_wait_for_a_write_of_two_seconds() {
