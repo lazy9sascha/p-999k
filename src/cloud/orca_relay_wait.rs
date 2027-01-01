@@ -75,9 +75,10 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
     Ok(if answered { 0 } else { 2 })
 }
 
-/// Accept only the sole linked message, and only as a completed answer: the original
-/// is acknowledged and the mailbox pair, conversation and correlation match it.
-/// Never choose between linked messages. One snapshot covers the check and the body.
+/// The accept rule of `p-999k_wait`. A candidate is a linked message between the same pair
+/// as its acknowledged original. Count the candidates first and never choose between them.
+/// A sole candidate of another conversation or correlation is not an answer. One snapshot
+/// covers the check and the body.
 fn linked_answer(
     path: &Path,
     original_id: &str,
@@ -99,29 +100,34 @@ fn linked_answer(
     let snapshot = connection.unchecked_transaction().map_err(unavailable)?;
     let replies = snapshot
         .prepare(
-            "SELECT reply.id, COALESCE(
-                 original.in_reply_to IS NULL AND original.acknowledged_at_ms IS NOT NULL
-                 AND reply.sender=original.recipient AND reply.recipient=original.sender
-                 AND reply.conversation_id=original.conversation_id
-                 AND reply.correlation_id=COALESCE(original.correlation_id,original.id)
-                 AND typeof(reply.body)='text'
-                 AND length(CAST(reply.body AS BLOB)) BETWEEN 1 AND 16384
-                 AND NOT EXISTS(SELECT 1 FROM rpc_requests
-                     WHERE message_id IN (original.id,reply.id)), 0)
+            "SELECT reply.id,
+                 COALESCE(reply.conversation_id=original.conversation_id
+                     AND reply.correlation_id=COALESCE(original.correlation_id,original.id), 0),
+                 COALESCE(typeof(reply.body)='text'
+                     AND length(CAST(reply.body AS BLOB)) BETWEEN 1 AND 16384, 0)
              FROM messages reply JOIN messages original ON original.id=reply.in_reply_to
-             WHERE original.id=?1 LIMIT 2",
+             WHERE original.id=?1 AND original.in_reply_to IS NULL
+             AND original.acknowledged_at_ms IS NOT NULL
+             AND reply.sender=original.recipient AND reply.recipient=original.sender
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests
+                 WHERE message_id IN (original.id,reply.id))
+             LIMIT 2",
         )
         .and_then(|mut statement| {
             statement
                 .query_map([original_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(unavailable)?;
     let id = match replies.as_slice() {
-        [] => return Ok(None),
-        [(id, true)] => id.clone(),
+        [] | [(_, false, _)] => return Ok(None),
+        [(id, true, true)] => id.clone(),
         [_] => return Err("invalid_linked_reply"),
         _ => return Err("ambiguous_linked_reply"),
     };
