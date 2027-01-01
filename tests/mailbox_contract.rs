@@ -2597,6 +2597,55 @@ fn an_exact_repeat_of_an_older_send_returns_its_receipt() {
     failures.finish();
 }
 
+/// A caller without permission does not learn whether the queue has the key of an older send.
+#[test]
+fn a_refused_send_does_not_show_which_key_exists() {
+    let hub = Hub::start();
+    let mut failures = Failures::default();
+    let mut check = |profile: &HttpProfile, case: &str, recipient: &str| {
+        Queue::open_existing(&hub.db)
+            .unwrap()
+            .send(Envelope {
+                sender: profile.id.into(),
+                recipient: recipient.into(),
+                body: "x".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: Some("old\tkey".into()),
+            })
+            .unwrap();
+        for key in ["old\tkey", "absent\tkey"] {
+            let arguments = json!({"recipient":recipient,"body":"x","idempotency_key":key});
+            let reply = hub.call(profile, "send", &arguments).value;
+            if !reply
+                .as_ref()
+                .is_err_and(|error| refuses(error, "forbidden"))
+            {
+                failures
+                    .0
+                    .push(format!("{} / {case} / {key:?}: {reply:?}", profile.id));
+            }
+        }
+    };
+    for profile in routes() {
+        check(profile, "a revoked recipient", "revoked");
+        // Dot has no separate grants.
+        if profile.adapter == Adapter::Dot {
+            continue;
+        }
+        let path = hub.home.path().join(profile.policy_file);
+        let mut policy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let grants = match profile.adapter {
+            Adapter::SharedMailbox => &mut policy["principals"][0]["operations"],
+            _ => &mut policy["operations"],
+        };
+        *grants = json!(["read", "wait", "reply"]);
+        private(&path, &policy);
+        check(profile, "no send grant", "peer");
+    }
+    failures.finish();
+}
+
 /// A JSON encoder can write each byte of a permitted reply as six bytes. Each route reads it.
 #[test]
 fn every_route_reads_a_reply_with_escaped_text() {

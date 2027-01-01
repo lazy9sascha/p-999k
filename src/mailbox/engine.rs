@@ -546,10 +546,6 @@ impl<A: Adapter> Call<'_, A> {
 
     fn send(&self, arguments: Value) -> Result<Value, Fault> {
         let (envelope, parent, context, repeat_only) = self.request(arguments)?;
-        // The queue then accepts the exact repeat and refuses a changed one.
-        if repeat_only && !self.queue()?.has_key_of(&envelope).map_err(mapped)? {
-            return Err(INVALID_FIELDS);
-        }
         let recipient = envelope.recipient.clone();
         // To continue a conversation, the caller must also be able to read it.
         let operations: &[Operation] = if parent.is_some() {
@@ -575,6 +571,11 @@ impl<A: Adapter> Call<'_, A> {
             }
         };
         let peers = permitted()?;
+        // Only a permitted caller can learn from this lookup whether the key exists. The queue
+        // then accepts the exact repeat and refuses a changed one.
+        if repeat_only && !self.queue()?.has_key_of(&envelope).map_err(mapped)? {
+            return Err(INVALID_FIELDS);
+        }
         let refused = Refusal::default();
         let unchanged = || {
             permitted().and_then(|current| {

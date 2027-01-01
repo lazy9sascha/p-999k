@@ -265,8 +265,8 @@ send {"body":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32
 send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer,other"} -> error {"error":"forbidden"}
 send {"body":"hello","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
 send {"body":"hello","idempotency_key":" ","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
-send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
-send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> error {"error":"forbidden"}
 send {"body":"hello","idempotency_key":"<129 bytes>","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
 send {"body":"hello","idempotency_key":7,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
 send {"body":"hello","idempotency_key":null,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
