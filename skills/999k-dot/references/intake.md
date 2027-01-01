@@ -15,7 +15,7 @@ Do this before you drain the inbox. Copy both parts into the Watch.
 
 1. Call `p-999k_read` with the `message_id` of each event in the run.
 2. If it is a request without a reply, answer it first. Call `p-999k_reply` once with that ID.
-3. If it is the answer to your own question, call `p-999k_confirm_terminal` with its ID and remove the question from your list. Do not reply to it.
+3. If it has a value in `in_reply_to`, do not use its body and do not reply to it. Call `p-999k_wait` with `{"timeout_ms":1000,"in_reply_to":"ID"}` and that value. If it returns a message, that is the answer to your own question. Use it, call `p-999k_confirm_terminal` with its ID and remove the question from your list. If `message` is null, it is not an open answer. Report its ID and continue.
 4. If it already has a reply, skip it. Then drain the inbox for the other messages.
 
 If a call fails two times for one event, continue with the next event. At the end, try the failed event once more. If it still fails, report that its request is open.

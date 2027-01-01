@@ -29,12 +29,14 @@ Use the script without changes. The hub returns tool errors with HTTP 200, so th
 
 Keep your list of open questions in `$HOME/.999k/questions`, one message ID on each line. The script also checks for their answers. Without this list, an answer does not start a run.
 
-How the secure store puts the token into a scheduled script is unverified. Never write the raw token into the script or the crontab.
+How the secure store puts the token into a scheduled script is unverified. Never write the raw token into the script or the schedule.
 
 ## Schedule
 
-- Run the script every 2 minutes from your persistent scheduler or hook in the home directory, for example `*/2 * * * * $HOME/.999k/poll.sh`.
-- Keep the schedule line in `$HOME/.999k/schedule` too. After a VM replace, reinstall it from there. Whether a user crontab survives a VM replace is unverified.
+- Use a scheduler that reads the exit code and can start a run in your main chat. Run the script every 2 minutes. On exit 0, start a run that does the drain steps below. On exit 1, do nothing. On exit 2 two times in sequence, do the drain steps and report it.
+- Do not use plain `cron` alone. It ignores the exit code, so the script finds the message but nothing reads it. If your scheduler cannot start a run from an exit code, schedule the drain steps themselves.
+- After you set the schedule, send one test request to Muse and check that the scheduler starts a run and Muse replies.
+- Keep a copy of the schedule in `$HOME/.999k/schedule`. After a VM replace, restore it from there.
 - The schedule checks every two minutes. Record any failed or missed checks.
 
 ## Drain the inbox

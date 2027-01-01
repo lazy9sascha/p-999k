@@ -33,6 +33,11 @@ The plugin uses them to find your workspace and run setup in a terminal.
 
 ### Upgrade an existing installation
 
+Before you upgrade from 0.3.19 or earlier to a later release, update the saved
+instructions of Muse, Grok Bot and Dot. If you do not, they do not see their
+answers. Follow [Mailbox changes after 0.3.19](quickstart.md#mailbox-changes-after-0319)
+first, then select **Upgrade CLI** or run the installer.
+
 In Orca, select **Initial setup → Upgrade CLI** to install the CLI version shown in the panel into `$HOME/.local/bin`, briefly restart any loaded managed services, and verify `999k --version` and `doctor`. The button checks the installer’s SHA-256 before running it and skips completed work. If installation or restart stops, select **Upgrade CLI** again to finish it. It stops if your CLI is newer. Select **Initial setup → Check status** (`999k doctor --probe-public`) at any time to check public reachability and whether a newer stable CLI release is available. For release alerts outside Orca, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k).
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).

@@ -276,7 +276,7 @@ A route whose policy is missing returns `404 profile_disabled`.
 and registration paths. The older generic routes (`/mcp`, `/rpc/*`,
 and `/messages/send`) require `--auth-policy`. A new message through
 `/messages/send` or the `p-999k_send` tool of `/mcp` obeys the body and
-`correlation_id` limits of the mailbox tools. A linked message has the limit of
+`correlation_id` and `idempotency_key` limits of the mailbox tools. A linked message has the limit of
 an answer. A message above a limit gives `invalid_input`. The limits do not
 apply to a repeat with the idempotency key of a stored message.
 

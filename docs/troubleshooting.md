@@ -334,7 +334,7 @@ in this check. Test one with a `p-999k_wait` call on its own route.
 | `state: unavailable` | No mailbox was checked. This is the state of all storage checks, not of one mailbox. Doctor cannot use the manifest, the registration or the queue. | Read `warnings` and `queue.state`. Correct the file and run doctor again. |
 | `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
 | `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
-| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Doctor counts an answer only when its question has an ACK. Other mailboxes do not have this field. | Ask the peer to find each answer with `p-999k_inbox`, to read it and to call `p-999k_confirm_terminal` for it. A wait returns an answer only for the ID of its question. |
+| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Doctor counts an answer only when `p-999k_confirm_terminal` can accept it: its question has an ACK, and the conversation and the correlation match. The inbox shows other linked messages as `reconciliation_required`. Other mailboxes do not have this field. | Ask the peer to find each answer with `p-999k_inbox`, to read it and to call `p-999k_confirm_terminal` for it. A wait returns an answer only for the ID of its question. |
 
 ## Read the failure counts
 
