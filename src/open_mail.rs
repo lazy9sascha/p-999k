@@ -9,7 +9,7 @@ use crate::{
     deferred_terminal,
     mailbox_catalog::{self, Adapter},
     mailbox_engine::{PLAIN_MESSAGE, ReplyTable},
-    now_ms, py_strip_empty, queue_read, read_message,
+    now_ms, py_strip_empty, queue_read, read_message, registration,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, named_params};
 use serde::Serialize;
@@ -567,7 +567,9 @@ pub fn inspect(
             visit(c, mailbox, senders, kind, |seq, row| {
                 match row {
                     Stored::Readable(message) => {
+                        // The route of this mailbox cannot read mail from each active one.
                         if message.envelope.in_reply_to.is_some()
+                            && registration::is_peer(mailbox, &message.envelope.sender)
                             && message.created_at_ms <= oldest_new
                         {
                             old_answers.push(message.id);

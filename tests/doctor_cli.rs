@@ -1033,3 +1033,60 @@ fn doctor_does_not_call_an_answer_unconfirmed_before_its_original_has_an_ack() {
         assert_eq!(check(), (counted(1), json!(0), true), "{column}");
     }
 }
+
+/// The Grok Bot route does not read its own mail, so no client can confirm such an answer.
+#[test]
+fn doctor_does_not_hint_at_an_answer_from_a_mailbox_to_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = json!({"grok-bot":{"mailbox":"grok-bot","revoked":false}});
+    private_file::replace_private(
+        &home.join("999k-cloud-registration.json"),
+        registry.to_string().as_bytes(),
+    )
+    .unwrap();
+    let db = home.join(QUEUE);
+    let mut queue = Queue::open(&db).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p_999k::grok_mailbox::prepare(&db).unwrap();
+    let mut send = |original: Option<&str>| {
+        let envelope = Envelope {
+            sender: "grok-bot".into(),
+            recipient: "grok-bot".into(),
+            body: BODY.into(),
+            correlation_id: original.map(str::to_owned),
+            in_reply_to: original.map(str::to_owned),
+            idempotency_key: None,
+        };
+        queue.send(envelope).unwrap().message.id
+    };
+    let original = send(None);
+    send(Some(&original));
+    let db = rusqlite::Connection::open(&db).unwrap();
+    db.execute("UPDATE messages SET created_at_ms=1", [])
+        .unwrap();
+    db.execute(
+        "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?",
+        [&original],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET conversation_id=?1 WHERE in_reply_to=?1",
+        [&original],
+    )
+    .unwrap();
+    let state = doctor(home, &[]).1;
+    assert_eq!(
+        state["peers"]["storage_checks"]["by_mailbox"]["grok-bot"],
+        json!({"state":"complete","damaged":0,"unconfirmed_answers":0})
+    );
+    let hinted = state["warnings"].as_array().unwrap().iter().any(|warning| {
+        warning["hint"]
+            .as_str()
+            .unwrap()
+            .contains("p-999k_confirm_terminal")
+    });
+    assert!(!hinted, "{}", state["warnings"]);
+}
