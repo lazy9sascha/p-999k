@@ -697,7 +697,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
             })
             .unwrap()
     };
-    let common = p_999k::MAX_ORDINARY_REQUEST_BYTES;
+    let common = p_999k::MAX_REQUEST_WRITE_BYTES;
     let deferred = p_999k::muse_mailbox::MAX_REQUEST_BYTES;
     for (sender, deferred_recipient) in [(muse, grok), (grok, muse)] {
         let tools = request(sender, "tools/list", json!({}));
@@ -723,16 +723,8 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
         rejected(tool(sender, "p-999k_send", missing), "invalid_fields");
         for (field, value, reason) in [
             ("idempotency_key", Value::Null, "invalid_fields"),
-            (
-                "idempotency_key",
-                json!(" \n\u{1c}"),
-                "invalid_idempotency_key",
-            ),
-            (
-                "idempotency_key",
-                json!("é".repeat(65)),
-                "invalid_idempotency_key",
-            ),
+            ("idempotency_key", json!(" \n\u{1c}"), "invalid_fields"),
+            ("idempotency_key", json!("é".repeat(65)), "invalid_fields"),
             ("in_reply_to", json!("unbound"), "invalid_fields"),
             ("body", json!("\t \u{1c}"), "invalid_body"),
             (
@@ -740,12 +732,8 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
                 json!("é".repeat(deferred / 2) + "x"),
                 "invalid_body",
             ),
-            ("correlation_id", json!("café"), "invalid_identifier"),
-            (
-                "correlation_id",
-                json!("x".repeat(129)),
-                "invalid_identifier",
-            ),
+            ("correlation_id", json!("café"), "invalid_fields"),
+            ("correlation_id", json!("x".repeat(129)), "invalid_fields"),
         ] {
             let mut invalid = valid.clone();
             invalid[field] = value;
@@ -778,7 +766,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
                 "recipient":dot.0.id,"body":" \u{1c}","idempotency_key":"test"
             }),
         ),
-        "invalid_fields",
+        "invalid_body",
     );
     let denied = tool(
         dot,
@@ -788,10 +776,7 @@ fn registered_send_admits_only_readable_idempotent_ordinary_requests() {
             "conversation":{"conversation_id":"café","participants":[{"mailbox":grok.0.id,"role":"to"}]}
         }),
     );
-    assert_eq!(
-        denied["error"]["message"],
-        "invalid_conversation_identifier"
-    );
+    rejected(denied, "invalid_conversation_identifier");
     assert_eq!(count(), 0);
 
     for (sender, recipient, limit) in [
@@ -1105,11 +1090,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
 
     for role in [0, 2, 3] {
         let (profile, route, token) = ROLES[role];
-        let hidden = if profile.adapter == catalog::Adapter::SharedMailbox {
-            "message_not_available"
-        } else {
-            "not_found"
-        };
+        let hidden = "message_not_available";
         let call = |id: &str| {
             let (status, response) = hub.request(
                 route,
@@ -1185,6 +1166,16 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             [&previous],
         )
         .unwrap();
+        conn.execute(
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1",
+            [&outgoing],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET conversation_id=(SELECT conversation_id FROM messages WHERE id=?1) WHERE id=?2",
+            rusqlite::params![&outgoing, &answer],
+        )
+        .unwrap();
 
         assert_eq!(
             call(&incoming),
@@ -1227,10 +1218,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
         for id in [&claimed, &previous] {
             assert_eq!(
                 call(id),
-                (
-                    true,
-                    json!({"error":"existing_claim_requires_reconciliation"})
-                ),
+                (true, json!({"error":"reconciliation_required"})),
                 "{}",
                 profile.id
             );
@@ -1255,7 +1243,7 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             )
         );
         assert_eq!(state(&answer), acknowledged);
-        assert_eq!(state(&outgoing), (0, None));
+        assert_eq!(state(&outgoing), (0, Some(1)));
 
         let (status, rejected) = hub.request(
             route,
@@ -1276,6 +1264,11 @@ fn terminal_confirmation_reports_only_in_scope_domain_errors_over_rmcp() {
             .unwrap()
             .message
             .id;
+        conn.execute(
+            "UPDATE messages SET conversation_id=(SELECT conversation_id FROM messages WHERE id=?1) WHERE id=?2",
+            rusqlite::params![&outgoing, &unread],
+        )
+        .unwrap();
         assert_eq!(call(&unread), (true, json!({"error":hidden})));
         assert_eq!(state(&unread), (0, None));
         entries["dot"]["revoked"] = json!(false);
@@ -1660,6 +1653,10 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
             assert_eq!(value["state"], "pending", "{value}");
             assert!(value["message"].is_null(), "{value}");
         };
+        let refused = |reply: Value| {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert_eq!(tool_text(&reply), json!({"error":"message_not_available"}));
+        };
         let send = |key: &str| {
             tool_text(&tool(
                 peer,
@@ -1710,10 +1707,8 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         for _ in 0..105 {
             queued(peer, sender.id, None, None);
         }
-        // An incomplete zero-time scan is an error, never an empty result.
-        let short = wait(peer, &target, 0);
-        assert_eq!(short["result"]["isError"], true, "{short}");
-        assert_eq!(tool_text(&short)["error"], "observation_budget_exhausted");
+        // Unrelated requests do not consume the filtered reply-scan budget.
+        pending(wait(peer, &target, 0));
         pending(wait(peer, &target, 300));
 
         let answer = peer_reply(codex.route, "test-codex-cloud", &target, "target answer");
@@ -1742,9 +1737,9 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         pending(wait(peer, &decoy, 300));
         pending(wait(other.id, &target, 300));
         pending(wait(peer, &elsewhere, 300));
-        pending(wait(peer, "unknown-original", 0));
+        refused(wait(peer, "unknown-original", 0));
         for foreign in &earlier_targets {
-            pending(wait(peer, foreign, 0));
+            refused(wait(peer, foreign, 0));
         }
         earlier_targets.push(target.clone());
 
@@ -1752,9 +1747,8 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         for invalid in [
             json!(""),
             json!("a".repeat(129)),
-            json!("has space"),
+            json!("has\nline"),
             json!(5),
-            Value::Null,
         ] {
             let (failed, reply) = call(
                 sender.route,
@@ -1792,7 +1786,7 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         let mut entries: Value = serde_json::from_slice(&original_registry).unwrap();
         entries[peer]["revoked"] = json!(true);
         private(&registry, &entries);
-        pending(wait(peer, &target, 300));
+        refused(wait(peer, &target, 300));
         fs::write(&registry, &original_registry).unwrap();
         let policy_path = fixture.home.path().join(sender.policy_file);
         let original_policy = fs::read(&policy_path).unwrap();
@@ -1803,6 +1797,65 @@ fn recovery_loop_filtered_wait_resumes_in_a_new_session_for_deferred_senders() {
         assert_eq!(tool_text(&denied)["error"], "forbidden", "{denied}");
         assert!(!denied.to_string().contains("target answer"));
         fs::write(&policy_path, &original_policy).unwrap();
+    }
+}
+
+#[test]
+fn zero_time_wait_is_empty_past_a_deep_unrelated_queue() {
+    let fixture = Fixture::new();
+    let port = Hub::available_port();
+    let mut command = fixture.command(port);
+    command.args(["--bundled-profiles", "--stdio-socket"]);
+    let (hub, _) = Hub::launch(port, &mut command);
+    let muse = catalog::by_adapter(catalog::Adapter::Muse);
+    let grok = catalog::by_adapter(catalog::Adapter::Grok);
+    let codex = catalog::codex_http();
+    let call = |route: &str, token: &str, name: &str, args: Value| {
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}});
+        let (status, reply) = hub.request(route, token, &body);
+        assert_eq!(status, 200, "{reply}");
+        match reply["error"]["message"].as_str() {
+            Some(reason) => (true, json!({"error":reason})),
+            None => (reply["result"]["isError"] == true, tool_text(&reply)),
+        }
+    };
+    let mut queue = Queue::open(&fixture.db).unwrap();
+    let peer = codex.id;
+    for (mailbox, token) in [(muse, "test-muse"), (grok, "test-grok")] {
+        for _ in 0..150 {
+            queue
+                .send(Envelope {
+                    sender: mailbox.id.into(),
+                    recipient: peer.into(),
+                    body: "unrelated traffic".into(),
+                    correlation_id: None,
+                    in_reply_to: None,
+                    idempotency_key: None,
+                })
+                .unwrap();
+        }
+        let wait = |args: Value| call(mailbox.route, token, "p-999k_wait", args);
+        let (failed, empty) = wait(json!({"timeout_ms":0}));
+        assert!(!failed, "{empty}");
+        assert_eq!(empty["state"], "timeout", "{empty}");
+        assert!(empty["message"].is_null(), "{empty}");
+        let request = queue
+            .send(Envelope {
+                sender: peer.into(),
+                recipient: mailbox.id.into(),
+                body: "zero-time request".into(),
+                correlation_id: None,
+                in_reply_to: None,
+                idempotency_key: None,
+            })
+            .unwrap()
+            .message
+            .id;
+        let (failed, observed) = wait(json!({"timeout_ms":0}));
+        assert!(!failed, "{observed}");
+        assert_eq!(observed["state"], "message", "{observed}");
+        assert_eq!(observed["message"]["id"], request.as_str(), "{observed}");
     }
 }
 

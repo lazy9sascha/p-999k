@@ -2,38 +2,51 @@
 pub mod events;
 
 use crate::{
-    Queue,
-    dot_mailbox::Mailbox,
-    dot_mcp_host::{Backend, Context, Fault, Host},
+    Queue, dot_mailbox,
+    dot_mcp_host::{Backend, Context, Fault, Host, ToolFault},
     dot_service_preflight::DotPolicy,
-    private_file::open_private_file,
+    mailbox_engine::{self as engine, Authority, Operation, Profile},
+    mailbox_waits::WaitRooms,
+    private_file::check_private_file_without_open,
 };
 use serde_json::Value;
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 pub type DotHost = Host<DotBackend>;
 pub struct DotBackend {
+    db: PathBuf,
     policy: PathBuf,
-    mailbox: Mailbox,
+    profile: Profile,
+    waits: Arc<WaitRooms>,
     events: Option<Arc<events::Runtime>>,
 }
 impl DotBackend {
     pub fn host(db: PathBuf, policy: PathBuf) -> DotHost {
-        Self::host_with_events(db, policy, None)
+        Self::host_with_events(db, policy, None, Arc::default())
     }
     pub fn host_with_events(
         db: PathBuf,
         policy: PathBuf,
         events: Option<Arc<events::Runtime>>,
+        waits: Arc<WaitRooms>,
     ) -> DotHost {
         Host::new(Self {
-            mailbox: Mailbox::new(db, policy.clone()),
-            policy,
-            events,
+            waits,
+            ..Self::new(db, policy, events)
         })
+    }
+    pub fn new(db: PathBuf, policy: PathBuf, events: Option<Arc<events::Runtime>>) -> Self {
+        Self {
+            db,
+            policy,
+            profile: dot_mailbox::profile(),
+            waits: Arc::default(),
+            events,
+        }
     }
 }
 
@@ -48,7 +61,8 @@ pub fn check_with_generation(
     generation: Option<&str>,
 ) -> std::io::Result<Option<events::Runtime>> {
     DotPolicy::load(policy).map_err(|error| std::io::Error::other(error.reason))?;
-    open_private_file(db).map_err(|_| std::io::Error::other("private database required"))?;
+    check_private_file_without_open(db)
+        .map_err(|_| std::io::Error::other("private database required"))?;
     let queue = Queue::open_existing(db).map_err(std::io::Error::other)?;
     // Validate optional settings before any schema write.
     let events = events::Runtime::new_with_generation(db, policy, generation)
@@ -74,6 +88,58 @@ pub fn check_with_generation(
             .map_err(|e| std::io::Error::other(e.reason))?;
     }
     Ok(events)
+}
+
+/// One tool call of the signed-in owner.
+struct DotRoute<'a> {
+    backend: &'a DotBackend,
+    owner: &'a str,
+    bearer: &'a str,
+    context: &'a Context<'a>,
+    /// The last refusal of the policy. The engine keeps only its reason.
+    refused: Cell<Option<Fault>>,
+}
+impl DotRoute<'_> {
+    fn policy(&self) -> Result<DotPolicy, Fault> {
+        let policy = DotPolicy::load(&self.backend.policy)?;
+        if policy.authorize(self.bearer)? != self.owner {
+            return Err(Fault::new(-32001, "unauthorized"));
+        }
+        Ok(policy)
+    }
+    fn fault(&self, fault: engine::Fault) -> ToolFault {
+        match self.refused.take() {
+            Some(refused) if refused.reason == fault.1 => ToolFault::Policy(refused),
+            _ => ToolFault::Engine(fault),
+        }
+    }
+}
+impl engine::Adapter for DotRoute<'_> {
+    /// The owner has all operations. The registration gives the peers.
+    fn authorize(&self, _: &[Operation]) -> Result<Authority, engine::Fault> {
+        let policy = self.policy().map_err(|fault| {
+            let status = if fault.code == -32001 { 401 } else { 403 };
+            let reason = fault.reason;
+            self.refused.set(Some(fault));
+            (status, reason)
+        })?;
+        let peers = policy.allowed_senders().to_vec();
+        Ok(Authority {
+            mailbox: "dot".into(),
+            read_peers: peers.clone(),
+            send_peers: peers,
+        })
+    }
+    /// The failure count of the hub leaves out the code of this error.
+    fn check_open(&self) -> Result<(), engine::Fault> {
+        if self.context.cancelled() {
+            return Err((499, "request_cancelled"));
+        }
+        Ok(())
+    }
+    fn waits(&self) -> &WaitRooms {
+        &self.backend.waits
+    }
 }
 
 impl Backend for DotBackend {
@@ -114,61 +180,22 @@ impl Backend for DotBackend {
         name: &str,
         args: &Value,
         context: &Context<'_>,
-    ) -> Result<Value, Fault> {
-        let string = |key: &str| {
-            args[key]
-                .as_str()
-                .ok_or(Fault::new(-32602, "invalid_string"))
+    ) -> Result<Value, ToolFault> {
+        let route = DotRoute {
+            backend: self,
+            owner,
+            bearer,
+            context,
+            refused: Cell::new(None),
         };
-        match name {
-            "p-999k_recipients" => self.mailbox.recipients(owner, bearer, context),
-            "p-999k_inbox" => self.mailbox.inbox(owner, bearer, args, context),
-            "p-999k_send" => self.mailbox.send_with_conversation(
-                owner,
-                bearer,
-                string("recipient")?,
-                string("body")?,
-                string("idempotency_key")?,
-                args.get("conversation")
-                    .map(|value| {
-                        serde_json::from_value(value.clone())
-                            .map_err(|_| Fault::new(-32602, "invalid_conversation_context"))
-                    })
-                    .transpose()?,
-                args.get(crate::mailbox_tools::CONTINUE_FROM)
-                    .and_then(Value::as_str),
-                context,
-            ),
-            crate::mailbox_tools::READ_THREAD => {
-                self.mailbox.read_thread(owner, bearer, args, context)
-            }
-            "p-999k_read" => self
-                .mailbox
-                .read(owner, bearer, string("message_id")?, context),
-            "p-999k_confirm_terminal" => {
-                self.mailbox
-                    .confirm_terminal(owner, bearer, string("message_id")?, context)
-            }
-            "p-999k_reply" => self.mailbox.reply(
-                owner,
-                bearer,
-                string("message_id")?,
-                string("body")?,
-                context,
-            ),
-            "p-999k_wait" => self.mailbox.wait_filtered(
-                owner,
-                bearer,
-                args["timeout_ms"]
-                    .as_u64()
-                    .ok_or(Fault::new(-32602, "invalid_wait_timeout"))?,
-                (
-                    args.get("cursor").and_then(Value::as_str),
-                    args.get("in_reply_to").and_then(Value::as_str),
-                ),
-                context,
-            ),
-            _ => Err(Fault::new(-32601, "unknown_tool")),
-        }
+        engine::call(
+            &route,
+            &self.profile,
+            &self.db,
+            context.deadline,
+            name,
+            args.clone(),
+        )
+        .map_err(|fault| route.fault(fault))
     }
 }

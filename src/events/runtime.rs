@@ -7,7 +7,10 @@ use super::{
     policy::{EventsPolicy, PolicySource, PreflightError},
     subscriptions::timestamp,
 };
-use crate::mcp_request::{Context, Fault};
+use crate::{
+    mcp_request::{Context, Fault},
+    private_file::check_private_file_without_open,
+};
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
@@ -253,23 +256,15 @@ impl InstanceLock {
         Self::acquire_suffix_mode(db, suffix, libc::LOCK_EX)
     }
     fn acquire_suffix_mode(db: &Path, suffix: &str, mode: libc::c_int) -> Result<Self> {
-        let queue = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(db)
+        // Do not open the queue here: the close would release the SQLite locks of the process.
+        let checked = check_private_file_without_open(db)
             .map_err(|_| error("requires_regular_queue_file"))?;
-        let info = queue
-            .metadata()
-            .map_err(|_| error("requires_regular_queue_file"))?;
-        if !info.is_file() || info.nlink() != 1 {
-            return Err(error("requires_regular_queue_file"));
-        }
         let database = db
             .canonicalize()
             .map_err(|_| error("requires_regular_queue_file"))?;
         let canonical =
             std::fs::metadata(&database).map_err(|_| error("requires_regular_queue_file"))?;
-        if canonical.dev() != info.dev() || canonical.ino() != info.ino() {
+        if canonical.dev() != checked.dev || canonical.ino() != checked.ino {
             return Err(error("queue_identity_changed"));
         }
         let mut lock = database.as_os_str().to_os_string();
@@ -309,6 +304,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("synthetic-queue");
         File::create(&db).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         let owner = InstanceLock::acquire(&db).unwrap();
         // Models the shared open-file description inherited between fork/exec.
         let inherited = owner._file.try_clone().unwrap();

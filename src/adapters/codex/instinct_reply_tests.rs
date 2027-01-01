@@ -172,7 +172,7 @@ fn check_scoped_mailbox(
         )
     };
     assert_eq!(reply(&unrelated, "not authorized").unwrap_err().0, 404);
-    assert_eq!(reply(&revoked, "not authorized").unwrap_err().0, 403);
+    assert_eq!(reply(&revoked, "not authorized").unwrap_err().0, 404);
     assert!(
         profile
             .call(

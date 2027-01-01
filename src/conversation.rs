@@ -1,9 +1,13 @@
 //! Protected per-copy context, not a second queue or a membership authority.
 //! Only an authenticated host may call these APIs. Raw bodies/correlation cannot
 //! create a role. Host policy is rechecked for every participant and operation.
-use crate::{Envelope, Error, Queue, Result, SendResult};
+use crate::{
+    Envelope, Error, Queue, Result, SendResult, deferred_mailbox::blank, open_mail::is_row_fault,
+    queue_read::has_key,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,14 +111,15 @@ impl Queue {
 pub struct ThreadScope<'a> {
     pub mailbox: &'a str,
     pub peers: &'a [String],
-    pub request_bytes: i64,
 }
 
-pub(super) const VISIBLE: &str = "((m.sender=?2 AND m.recipient IN (SELECT value FROM json_each(?3)))
+/// The parameters are the mailbox (2), its peers (3) and [`crate::MAX_BODY_READ_BYTES`] (4).
+pub(super) const VISIBLE: &str =
+    "((m.sender=?2 AND m.recipient IN (SELECT value FROM json_each(?3)))
  OR (m.recipient=?2 AND m.sender IN (SELECT value FROM json_each(?3))))
  AND m.dead_lettered_at_ms IS NULL
  AND typeof(m.body)='text'
- AND length(CAST(m.body AS BLOB)) BETWEEN 1 AND CASE WHEN m.in_reply_to IS NULL THEN ?4 ELSE 16384 END
+ AND length(CAST(m.body AS BLOB)) BETWEEN 1 AND ?4
  AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id)
  AND (m.in_reply_to IS NULL OR EXISTS(
      SELECT 1 FROM messages p WHERE p.id=m.in_reply_to AND p.in_reply_to IS NULL
@@ -167,13 +172,33 @@ impl Continuation<'_> {
         }
         identifier(self.id)?;
         let peers = serde_json::to_string(self.scope.peers)?;
-        c.query_row(
-            &format!("SELECT m.conversation_id FROM messages m WHERE m.id=?1 AND {VISIBLE}"),
-            params![self.id, self.scope.mailbox, peers, self.scope.request_bytes],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(Error::NotFound)
+        let (thread, body) = c
+            .query_row(
+                &format!(
+                    "SELECT m.conversation_id,m.body FROM messages m WHERE m.id=?1 AND {VISIBLE}"
+                ),
+                params![
+                    self.id,
+                    self.scope.mailbox,
+                    peers,
+                    crate::MAX_BODY_READ_BYTES as i64
+                ],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1))),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        let readable = match body {
+            Ok(body) => !blank(&body),
+            Err(error) if is_row_fault(&error) => false,
+            Err(error) => return Err(error.into()),
+        };
+        // No new message continues one that `read` refuses for its body. A send that the queue
+        // accepted can still be repeated.
+        if readable || has_key(c, envelope)? {
+            Ok(thread)
+        } else {
+            Err(Error::NotFound)
+        }
     }
 }
 
@@ -197,31 +222,51 @@ impl Queue {
 }
 
 /// Adapter helper for request decoding and a final current-scope check.
+/// The read stops at `deadline` and then reports the same faults as an inbox page.
 pub fn read_thread_tool(
     db: &std::path::Path,
     mailbox: &str,
-    request_bytes: i64,
     args: &serde_json::Value,
+    deadline: Instant,
     mut authorize: impl FnMut() -> std::result::Result<Vec<String>, (u16, &'static str)>,
 ) -> std::result::Result<serde_json::Value, (u16, &'static str)> {
     let read = serde_json::from_value(args.clone()).map_err(|_| (400, "invalid_fields"))?;
     let peers = authorize()?;
+    if Instant::now() >= deadline {
+        return Err((499, "request_cancelled"));
+    }
     let result = Queue::read_thread(
         db,
         ThreadScope {
             mailbox,
             peers: &peers,
-            request_bytes,
         },
         &read,
+        deadline,
     )
-    .map_err(|error| match error {
-        Error::Invalid("invalid_thread_cursor") => (400, "invalid_thread_cursor"),
-        Error::Invalid("invalid_conversation_identifier") => (400, "invalid_fields"),
-        _ => (503, "storage_unavailable"),
-    });
+    .map_err(thread_fault);
     if authorize()? != peers {
         return Err((403, "thread_scope_changed"));
     }
-    serde_json::to_value(result?).map_err(|_| (500, "internal_error"))
+    let page = result?;
+    // A scan that finished after the request does not become a short page or an empty page.
+    if Instant::now() >= deadline {
+        return Err((499, "request_cancelled"));
+    }
+    serde_json::to_value(page).map_err(|_| (500, "internal_error"))
+}
+
+/// The public fault for a thread read. An interrupt is the deadline. A lock that ran out of
+/// time stays a storage fault, as it does for an inbox page.
+fn thread_fault(error: Error) -> (u16, &'static str) {
+    match error {
+        Error::Invalid("invalid_thread_cursor") => (400, "invalid_thread_cursor"),
+        Error::Invalid("invalid_conversation_identifier") => (400, "invalid_fields"),
+        Error::Database(error)
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) =>
+        {
+            (499, "request_cancelled")
+        }
+        _ => (503, "storage_unavailable"),
+    }
 }

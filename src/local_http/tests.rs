@@ -1,4 +1,6 @@
 use super::*;
+use p_999k::mailbox_engine as engine;
+use std::cell::Cell;
 
 #[test]
 fn built_in_dispatch_cannot_cross_a_mailbox_generation() {
@@ -336,7 +338,7 @@ fn catalog_routes_enforce_exact_body_limits() {
     for (route, limit) in [
         ("/muse/mcp", 106_496),
         ("/grok/mcp", 106_496),
-        ("/dot/mcp", 32_768),
+        ("/dot/mcp", 106_496),
         ("/codex/mcp", 106_496),
         ("/receiver", 106_496),
     ] {
@@ -787,4 +789,105 @@ fn request_fields_and_error_mapping_are_safe() {
         (400, "invalid_input")
     );
     assert_eq!(mapped(Error::StaleReceipt), (409, "stale_receipt"));
+}
+
+/// Change the route at one of the checks that start with [`engine::Adapter::check_open`].
+pub(super) struct Changing<'a, R> {
+    pub(super) route: R,
+    pub(super) seen: Cell<usize>,
+    pub(super) at: usize,
+    pub(super) change: &'a dyn Fn(),
+}
+impl<R: engine::Adapter> engine::Adapter for Changing<'_, R> {
+    fn authorize(&self, operations: &[engine::Operation]) -> Result<engine::Authority, Fault> {
+        self.route.authorize(operations)
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        self.seen.set(self.seen.get() + 1);
+        if self.seen.get() == self.at {
+            (self.change)();
+        }
+        self.route.check_open()
+    }
+    fn waits(&self) -> &p_999k::mailbox_waits::WaitRooms {
+        self.route.waits()
+    }
+}
+
+/// Each value in the messages and in the reply table.
+fn stored(db: &std::path::Path, table: &str) -> Vec<String> {
+    let connection = rusqlite::Connection::open(db).unwrap();
+    let mut found = Vec::new();
+    for table in ["messages", table] {
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+            .unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            found.extend((0..columns).map(|column| format!("{:?}", row.get_ref(column).unwrap())));
+        }
+    }
+    found
+}
+
+/// Revoke the peer `hermes` before the read of its request, and between that read and the
+/// commit, for a new reply and for a repeat. The queue must not change.
+pub(super) fn revoke_during_a_reply<R: engine::Adapter>(
+    db: &std::path::Path,
+    mailbox: &str,
+    profile: &engine::Profile,
+    registry: &dyn Fn(bool),
+    route: impl Fn(Instant) -> R,
+) {
+    let table = if mailbox == "muse" {
+        "muse_mailbox_replies"
+    } else {
+        "grok_mailbox_replies"
+    };
+    let id = Queue::open_existing(db)
+        .unwrap()
+        .send(Envelope {
+            sender: "hermes".into(),
+            recipient: mailbox.into(),
+            body: "synthetic request".into(),
+            correlation_id: None,
+            in_reply_to: None,
+            idempotency_key: None,
+        })
+        .unwrap()
+        .message
+        .id;
+    let reply = |at: usize| {
+        registry(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let adapter = Changing {
+            route: route(deadline),
+            seen: Cell::new(0),
+            at,
+            change: &|| registry(true),
+        };
+        let arguments = json!({"message_id":id,"body":"synthetic reply"});
+        let result = engine::call(&adapter, profile, db, deadline, "p-999k_reply", arguments);
+        (result, adapter.seen.get())
+    };
+    for duplicate in [false, true] {
+        let before = stored(db, table);
+        // Check 1 starts the call. The next ones are before the queue opens, under the write
+        // lock before the read of the request, and after that read before the commit.
+        for at in 2..=4 {
+            let (result, checks) = reply(at);
+            assert_eq!(
+                result,
+                Err((404, "message_not_available")),
+                "{duplicate} {at}"
+            );
+            assert_eq!(checks, at.max(3), "{duplicate} {at}");
+            assert_eq!(stored(db, table), before, "{duplicate} {at}");
+        }
+        let (result, checks) = reply(0);
+        assert_eq!(checks, 4);
+        assert_eq!(result.unwrap()["duplicate"], duplicate);
+        assert_ne!(stored(db, table).len(), 0);
+    }
 }

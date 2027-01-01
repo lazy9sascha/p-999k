@@ -1,47 +1,37 @@
 // Muse is a separate authenticated profile of the existing loopback transport.
 // This path never creates a queue, emits Events, starts a model, or uses dot ACLs.
-use super::{
-    Fault, Input, MAX_HTTP_CONNECTION_WORKERS, mapped, terminal_confirmation_fault,
-    terminal_observation_fault,
-};
+use super::{Fault, Input, MAX_HTTP_CONNECTION_WORKERS};
 #[cfg(test)]
 use super::{MAX_MUSE_ENVELOPE, route_body_limit, transport};
 use crate::{auth, mcp_sdk};
 #[cfg(test)]
 use p_999k::Envelope;
-use p_999k::mailbox_catalog as catalog;
-use p_999k::muse_mailbox::{self, MailboxError, MuseScope};
-use p_999k::{Error, Queue, inbox_page};
 use p_999k::{
+    mailbox_engine::{self as engine, Authority, Operation},
     mailbox_tools::registered_mailbox_tools,
-    mcp_request::{
-        accepted_cancellation, check_streamable_mailbox_body, registered_mailbox_fields,
-        registered_send, registered_wait,
-    },
+    mailbox_waits::WaitRooms,
+    mcp_request::{Context, accepted_cancellation, check_streamable_mailbox_body},
+    muse_mailbox,
 };
 use rmcp::{
     ErrorData,
     model::{ErrorCode, RequestId},
 };
-use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
-};
-use std::{
-    io,
-    path::PathBuf,
-    time::{Duration, Instant},
+    time::Instant,
 };
 pub(super) struct MuseState {
     db: PathBuf,
     pub(super) policy: PathBuf,
     deadline: Option<Instant>,
-    waiting: AtomicBool,
+    waits: Arc<WaitRooms>,
     active: Mutex<HashMap<RequestId, Arc<AtomicBool>>>,
 }
 struct ActiveMuseRequest<'a> {
@@ -56,19 +46,18 @@ impl Drop for ActiveMuseRequest<'_> {
         }
     }
 }
-struct MuseWaitGuard<'a>(&'a AtomicBool);
-impl Drop for MuseWaitGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
 impl MuseState {
-    pub(super) fn new(db: PathBuf, policy: PathBuf, deadline: Option<Instant>) -> Self {
+    pub(super) fn new(
+        db: PathBuf,
+        policy: PathBuf,
+        deadline: Option<Instant>,
+        waits: Arc<WaitRooms>,
+    ) -> Self {
         Self {
             db,
             policy,
             deadline,
-            waiting: AtomicBool::new(false),
+            waits,
             active: Mutex::new(HashMap::new()),
         }
     }
@@ -88,71 +77,53 @@ impl MuseState {
             cancelled,
         })
     }
-    fn check_open(&self, active: &ActiveMuseRequest<'_>, deadline: Instant) -> Result<(), Fault> {
-        if active.cancelled.load(Ordering::Acquire)
-            || Instant::now() >= deadline
-            || self.deadline.is_some_and(|end| Instant::now() >= end)
+}
+
+/// The adapter of one tool call.
+struct MuseRoute<'a> {
+    state: &'a MuseState,
+    authorization: &'a [Vec<u8>],
+    active: &'a ActiveMuseRequest<'a>,
+    /// The connection of the request. A client can close it and send no notification.
+    context: &'a Context<'a>,
+}
+impl engine::Adapter for MuseRoute<'_> {
+    /// Load the policy and the registration at each check, not one time for each request.
+    fn authorize(&self, operations: &[Operation]) -> Result<Authority, Fault> {
+        let principal = auth::authenticate_muse(&self.state.policy, self.authorization)?;
+        let mut peers = Vec::new();
+        for (index, operation) in operations.iter().enumerate() {
+            let operation = match operation {
+                Operation::Read => auth::MuseOperation::Read,
+                Operation::Wait => auth::MuseOperation::Wait,
+                Operation::Reply => auth::MuseOperation::Reply,
+                Operation::Send => auth::MuseOperation::Send,
+            };
+            if index == 0 {
+                peers = principal.scope(operation)?.allowed_senders;
+            } else {
+                principal.require_operation(operation)?;
+            }
+        }
+        Ok(Authority {
+            mailbox: "muse".into(),
+            read_peers: peers.clone(),
+            send_peers: peers,
+        })
+    }
+    fn check_open(&self) -> Result<(), Fault> {
+        let now = Instant::now();
+        if self.active.cancelled.load(Ordering::Acquire)
+            || self.context.cancelled()
+            || self.state.deadline.is_some_and(|end| now >= end)
         {
             return Err((499, "request_cancelled"));
         }
         Ok(())
     }
-    fn scope(
-        &self,
-        authorization: &[Vec<u8>],
-        operation: auth::MuseOperation,
-        active: &ActiveMuseRequest<'_>,
-        deadline: Instant,
-    ) -> Result<MuseScope, Fault> {
-        self.check_open(active, deadline)?;
-        auth::authenticate_muse(&self.policy, authorization)?.scope(operation)
+    fn waits(&self) -> &WaitRooms {
+        &self.state.waits
     }
-    fn send_checkpoint(
-        &self,
-        authorization: &[Vec<u8>],
-        active: &ActiveMuseRequest<'_>,
-        deadline: Instant,
-        recipient: &str,
-        thread_peers: Option<&[String]>,
-    ) -> Result<(), Fault> {
-        self.check_open(active, deadline)?;
-        let principal = auth::authenticate_muse(&self.policy, authorization)?;
-        let scope = principal.scope(auth::MuseOperation::Send)?;
-        auth::check_registered_send(&scope.allowed_senders, recipient, thread_peers, || {
-            self.check_open(active, deadline)?;
-            principal.require_operation(auth::MuseOperation::Read)
-        })
-    }
-    fn confirm_scope(
-        &self,
-        authorization: &[Vec<u8>],
-        active: &ActiveMuseRequest<'_>,
-        deadline: Instant,
-    ) -> Result<MuseScope, Fault> {
-        // Reload at each checkpoint, not once per request or per individual grant.
-        self.check_open(active, deadline)?;
-        let principal = auth::authenticate_muse(&self.policy, authorization)?;
-        let scope = principal.scope(auth::MuseOperation::Reply)?;
-        self.check_open(active, deadline)?;
-        principal.require_operation(auth::MuseOperation::Read)?;
-        Ok(scope)
-    }
-}
-
-fn muse_fault(error: MailboxError) -> Fault {
-    let status = match error.reason {
-        "forbidden" => 403,
-        "unauthorized" | "credential_expired" => 401,
-        "request_cancelled" => 499,
-        "message_not_available" => 404,
-        "wait_busy"
-        | "reply_conflict"
-        | "reconciliation_required"
-        | "existing_claim_requires_reconciliation" => 409,
-        "storage_unavailable" | "auth_unavailable" => 503,
-        _ => 400,
-    };
-    (status, error.reason)
 }
 
 #[cfg(test)]
@@ -164,8 +135,9 @@ pub(super) fn dispatch_muse(
     authority: &str,
     input: &Input,
     body: &[u8],
-    (max_body, deadline): (usize, Instant),
+    (max_body, context): (usize, &Context<'_>),
 ) -> Result<http::Response<Vec<u8>>, Fault> {
+    let deadline = context.deadline;
     auth::authenticate_muse(&state.policy, &input.authorization)?;
     if Instant::now() >= deadline {
         return Err((499, "request_cancelled"));
@@ -183,13 +155,19 @@ pub(super) fn dispatch_muse(
             if active.is_none() {
                 active = Some(state.begin(id.clone())?);
             }
-            call_muse_tool(
+            let route = MuseRoute {
                 state,
-                &input.authorization,
-                active.as_ref().ok_or((500, "internal_error"))?,
+                authorization: &input.authorization,
+                active: active.as_ref().ok_or((500, "internal_error"))?,
+                context,
+            };
+            engine::call(
+                &route,
+                &muse_mailbox::profile(),
+                &state.db,
                 deadline,
                 name,
-                &arguments,
+                arguments,
             )
         },
         |_, _| {
@@ -213,227 +191,9 @@ pub(super) fn dispatch_muse(
     Ok(response)
 }
 
-fn call_muse_tool(
-    state: &MuseState,
-    authorization: &[Vec<u8>],
-    active: &ActiveMuseRequest<'_>,
-    deadline: Instant,
-    name: &str,
-    arguments: &Value,
-) -> Result<Value, Fault> {
-    Ok(match name {
-        "p-999k_inbox" => inbox_page::list_muse(&state.db, "muse", arguments, deadline, || {
-            state
-                .scope(authorization, auth::MuseOperation::Read, active, deadline)
-                .map(|scope| scope.allowed_senders)
-        })?,
-        "p-999k_recipients" => {
-            registered_mailbox_fields(arguments, &[], &[])?;
-            let scope = state.scope(authorization, auth::MuseOperation::Send, active, deadline)?;
-            let mut recipients = scope.allowed_senders;
-            recipients.retain(|peer| catalog::accepts_requests(peer));
-            json!({"recipients":recipients,"connection_status":"unknown"})
-        }
-        "p-999k_confirm_terminal" => {
-            let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            if message_id.trim().is_empty() || message_id.len() > 128 {
-                return Err((400, "invalid_fields"));
-            }
-            let confirm_scope = || state.confirm_scope(authorization, active, deadline);
-            let visible = |sender: &str| {
-                if confirm_scope()?
-                    .allowed_senders
-                    .iter()
-                    .any(|peer| peer == sender)
-                {
-                    Ok(())
-                } else {
-                    Err((404, "not_found"))
-                }
-            };
-            let observed = muse_mailbox::read(&state.db, message_id, &confirm_scope()?)
-                .map_err(|error| terminal_observation_fault(muse_fault(error)))?;
-            if observed.in_reply_to.is_none() {
-                visible(&observed.sender)?;
-                return Err((400, "terminal_answer_required"));
-            }
-            let mut queue = Queue::open_existing(&state.db).map_err(mapped)?;
-            let mut fault = None;
-            let result = queue.confirm_terminal_checked("muse", message_id, |sender| {
-                visible(sender).map_err(|error| {
-                    fault = Some(error);
-                    Error::Invalid("authorization_changed")
-                })
-            });
-            let duplicate = result.map_err(|error| {
-                fault.unwrap_or_else(|| terminal_confirmation_fault(error, mapped))
-            })?;
-            json!({"state":"acknowledged","message_id":message_id,"duplicate":duplicate})
-        }
-        p_999k::mailbox_tools::READ_THREAD => p_999k::conversation::read_thread_tool(
-            &state.db,
-            "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
-            arguments,
-            || {
-                state
-                    .scope(authorization, auth::MuseOperation::Read, active, deadline)
-                    .map(|s| s.allowed_senders)
-            },
-        )?,
-        "p-999k_read" => {
-            let args = registered_mailbox_fields(arguments, &["message_id"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            let scope = state.scope(authorization, auth::MuseOperation::Read, active, deadline)?;
-            let observed = muse_mailbox::read(&state.db, message_id, &scope).map_err(muse_fault)?;
-            let current =
-                state.scope(authorization, auth::MuseOperation::Read, active, deadline)?;
-            if !current.allowed_senders.contains(&observed.sender) {
-                return Err((403, "forbidden"));
-            }
-            serde_json::to_value(observed).map_err(|_| (500, "serialization_failed"))?
-        }
-        "p-999k_wait" => {
-            let (timeout, original) = registered_wait(arguments)?;
-            state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
-            if state
-                .waiting
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err((409, "wait_busy"));
-            }
-            let _waiting = MuseWaitGuard(&state.waiting);
-            let until = deadline.min(Instant::now() + Duration::from_millis(timeout));
-            // Internal raw-page position only. It is never accepted from
-            // clients, persisted, returned as a cursor, or treated as ACK.
-            // Requests take priority so a repeated terminal answer cannot
-            // hide a pending request. Terminal observation still does not ACK.
-            // A wait for one original reads only terminal pages.
-            let mut after_seq = 0;
-            let mut terminal = original.is_some();
-            loop {
-                let scope =
-                    state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
-                if timeout != 0 && Instant::now() >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                let page = match original {
-                    Some(original) => {
-                        muse_mailbox::scan_replies_page(&state.db, &scope, after_seq, original)
-                    }
-                    None => muse_mailbox::scan_page(&state.db, &scope, after_seq, terminal),
-                }
-                .map_err(muse_fault)?;
-                let current =
-                    state.scope(authorization, auth::MuseOperation::Wait, active, deadline)?;
-                if timeout != 0 && Instant::now() >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                if let Some(observed) = page.message {
-                    if !current.allowed_senders.contains(&observed.sender) {
-                        return Err((403, "forbidden"));
-                    }
-                    break json!({"state":"message","message":observed});
-                }
-                if page.scanned == muse_mailbox::SCAN_PAGE_SIZE {
-                    if timeout == 0 {
-                        // Do not misreport an incomplete zero-wait scan as
-                        // an empty mailbox. Use a bounded wait or read by ID.
-                        return Err((503, "observation_budget_exhausted"));
-                    }
-                    after_seq = page.next_seq;
-                    continue;
-                }
-                if !terminal {
-                    terminal = true;
-                    after_seq = 0;
-                    continue;
-                }
-                let now = Instant::now();
-                if timeout == 0 || now >= until {
-                    break json!({"state":"timeout","message":null});
-                }
-                after_seq = 0;
-                terminal = original.is_some();
-                thread::sleep((until - now).min(Duration::from_millis(100)));
-            }
-        }
-        "p-999k_reply" => {
-            let args = registered_mailbox_fields(arguments, &["message_id", "body"], &[])?;
-            let message_id = args["message_id"].as_str().ok_or((400, "invalid_fields"))?;
-            let body = args["body"].as_str().ok_or((400, "invalid_fields"))?;
-            let result = muse_mailbox::reply(&state.db, message_id, body, || {
-                state
-                    .scope(authorization, auth::MuseOperation::Reply, active, deadline)
-                    .map_err(|(_, reason)| MailboxError { reason })
-            })
-            .map_err(muse_fault)?;
-            serde_json::to_value(result).map_err(|_| (500, "serialization_failed"))?
-        }
-        "p-999k_send" => send_registered(
-            &state.db,
-            "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
-            arguments,
-            || {
-                state
-                    .scope(authorization, auth::MuseOperation::Read, active, deadline)
-                    .map(|scope| scope.allowed_senders)
-            },
-            |recipient, peers| {
-                state.send_checkpoint(authorization, active, deadline, recipient, peers)
-            },
-        )?,
-        _ => return Err((404, "unknown_tool")),
-    })
-}
-
-pub(super) fn send_registered(
-    db: &std::path::Path,
-    mailbox: &str,
-    request_bytes: i64,
-    arguments: &Value,
-    read_peers: impl FnOnce() -> Result<Vec<String>, Fault>,
-    mut send_checkpoint: impl FnMut(&str, Option<&[String]>) -> Result<(), Fault>,
-) -> Result<Value, Fault> {
-    let (envelope, parent) = registered_send(mailbox, arguments)?;
-    let recipient = envelope.recipient.clone();
-    if !catalog::accepts_requests(&recipient) {
-        return Err((403, "forbidden"));
-    }
-    let peers = parent.map(|_| read_peers()).transpose()?;
-    let mut fault = None;
-    // The queue calls this before locking, after locking and before committing.
-    // Never carry a policy or registry snapshot across those boundaries.
-    let authorize = || {
-        send_checkpoint(&recipient, peers.as_deref()).map_err(|error| {
-            fault = Some(error);
-            Error::Invalid("forbidden")
-        })
-    };
-    let mut queue = Queue::open_existing(db).map_err(mapped)?;
-    let result = match (parent, peers.as_deref()) {
-        (Some(parent), Some(peers)) => queue.continue_checked(
-            envelope,
-            parent,
-            p_999k::conversation::ThreadScope {
-                mailbox,
-                peers,
-                request_bytes,
-            },
-            authorize,
-        ),
-        _ => queue.send_checked(envelope, authorize),
-    };
-    let result = result.map_err(|error| fault.unwrap_or_else(|| mapped(error)))?;
-    serde_json::to_value(result).map_err(|_| (500, "internal_error"))
-}
-
 /// Read-only readiness. A policy file is configuration, not permission to create credentials.
 pub fn check_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<bool> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     auth::validate_muse(policy)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "invalid Muse policy"))?;
     muse_mailbox::is_prepared(db).map_err(|_| io::Error::other("Muse storage unavailable"))
@@ -441,7 +201,7 @@ pub fn check_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<
 
 /// Explicit approved installation. Never called implicitly by check or serve.
 pub fn prepare_muse(db: &std::path::Path, policy: &std::path::Path) -> io::Result<()> {
-    auth::require_private_file(db).map_err(|_| io::Error::other("private database required"))?;
+    auth::require_private_queue(db).map_err(|_| io::Error::other("private database required"))?;
     auth::local_muse_scope(policy, auth::MuseOperation::Reply)
         .map_err(|(_, reason)| auth::local_policy_error(reason, "Muse preparation forbidden"))?;
     muse_mailbox::prepare(db).map_err(|_| io::Error::other("Muse preparation failed"))

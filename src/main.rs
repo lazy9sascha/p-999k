@@ -171,6 +171,9 @@ enum Command {
     Doctor {
         #[arg(long)]
         home: Option<PathBuf>,
+        /// Take the enabled mailboxes from the manifest that the hub uses. Absolute path.
+        #[arg(long, value_name = "PATH")]
+        profiles_file: Option<PathBuf>,
         /// Check configured public HTTPS routes without credentials.
         #[arg(long)]
         probe_public: bool,
@@ -698,8 +701,13 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             &cloud_setup::resolve_home(home.clone()),
             *probe_public,
         )),
-        Command::Doctor { home, probe_public } => std::process::exit(cloud_service::doctor(
+        Command::Doctor {
+            home,
+            profiles_file,
+            probe_public,
+        } => std::process::exit(cloud_service::doctor(
             &cloud_setup::resolve_home(home.clone()),
+            profiles_file.as_deref(),
             *probe_public,
         )),
         Command::HostedStatus { home } => {

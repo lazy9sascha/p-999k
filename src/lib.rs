@@ -4,6 +4,7 @@ pub mod arrival_notify;
 pub mod conversation;
 #[path = "mailbox/deferred.rs"]
 mod deferred_mailbox;
+pub use deferred_mailbox::blank;
 pub mod deferred_terminal;
 #[path = "adapters/dot/dot_mailbox.rs"]
 pub mod dot_mailbox;
@@ -22,9 +23,11 @@ pub mod hub_http;
 pub mod inbox_page;
 pub mod logging;
 #[path = "mailbox/engine.rs"]
-mod mailbox_engine;
+pub mod mailbox_engine;
 pub mod mailbox_generation;
-use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply, insert_message};
+#[path = "mailbox/waits.rs"]
+pub mod mailbox_waits;
+use mailbox_engine::{Ack as CompletionAck, ReplyCommit, commit_reply_on, insert_message};
 #[path = "mcp/catalog.rs"]
 pub mod mailbox_catalog;
 #[path = "mcp/mailbox_tools.rs"]
@@ -36,8 +39,8 @@ pub mod mcp_sdk;
 #[path = "adapters/muse/mod.rs"]
 pub mod muse_mailbox;
 pub mod old_names;
+pub mod open_mail;
 pub mod private_file;
-mod queue_progress;
 mod queue_read;
 pub use queue_read::{DotEventsSnapshot, PeerActivityReport, PeerQueueSnapshot};
 #[path = "receiver/receiver_api.rs"]
@@ -111,7 +114,7 @@ fn refuse_uri(path: &Path) -> Result<()> {
 }
 
 enum ReceiveSelection<'a> {
-    Observed(i64, &'a str, Option<bool>),
+    Observed(i64, &'a str),
     FirstRequest { id: &'a str, sender: &'a str },
 }
 
@@ -231,8 +234,15 @@ pub struct RpcStatus {
     pub result: Option<Outcome>,
 }
 
-/// Existing ordinary request body bound of the shared mailbox reader.
-pub const MAX_ORDINARY_REQUEST_BYTES: usize = 8192;
+/// The largest body that a mailbox reader accepts, in UTF-8 bytes. Each reader has this one
+/// limit, for a request and for an answer.
+pub const MAX_BODY_READ_BYTES: usize = 16384;
+/// The largest new request to a mailbox, in UTF-8 bytes. Muse and GrokBot accept more. It is
+/// smaller than the read limit because the readers of 0.3.19 refuse a larger request.
+pub const MAX_REQUEST_WRITE_BYTES: usize = 8192;
+
+/// The longest wait of one queue statement for the lock of another writer.
+pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Queue {
     connection: Connection,
@@ -376,13 +386,28 @@ impl Queue {
     /// Open the current queue only. Never create a database or migrate its schema.
     // Q-001: open existing queue. No creation, no migration.
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_waiting(path.as_ref(), LOCK_LIMIT)
+    }
+    /// [`Queue::open_existing`] for one mailbox check: lock waits end at `deadline`.
+    pub fn open_existing_until(
+        path: impl AsRef<Path>,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        let budget = open_mail::lock_budget(deadline, LOCK_LIMIT);
+        Self::open_waiting(path.as_ref(), budget)
+    }
+    /// Set the lock wait again before a later statement, because time went by since the open.
+    pub(crate) fn wait_for_locks_until(&self, deadline: std::time::Instant) -> Result<()> {
+        let budget = open_mail::lock_budget(deadline, LOCK_LIMIT);
+        Ok(self.connection.busy_timeout(budget)?)
+    }
+    fn open_waiting(path: &Path, lock_wait: Duration) -> Result<Self> {
         refuse_uri(path)?;
         let connection = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.busy_timeout(lock_wait)?;
         validate_schema(&connection)?;
         validate_queue_journal(&connection)?;
         connection.pragma_update(None, "synchronous", "FULL")?;
@@ -696,7 +721,7 @@ impl Queue {
             .checked_add(millis)
             .ok_or(Error::Invalid("lease overflow"))?;
         let (seq, id, first, sender) = match candidate {
-            Some(ReceiveSelection::Observed(seq, id, first)) => (Some(seq), Some(id), first, None),
+            Some(ReceiveSelection::Observed(seq, id)) => (Some(seq), Some(id), None, None),
             Some(ReceiveSelection::FirstRequest { id, sender }) => {
                 (None, Some(id), Some(true), Some(sender))
             }
@@ -845,7 +870,7 @@ impl Queue {
         original_id: &str,
         receipt: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce() -> Result<()>,
+        mut authorize: impl FnMut() -> Result<()>,
     ) -> Result<Message> {
         self.reply_and_ack_mode(
             recipient,
@@ -854,6 +879,7 @@ impl Queue {
             reply_envelope,
             |_| authorize(),
         )
+        .map(|stored| stored.message)
     }
     // #FEEDBACK: Muse completes through muse_mailbox::reply. Remove this unused local receiver wrapper. Keep the existing lease-first queue path.
     pub(crate) fn reply_and_ack_scoped(
@@ -862,7 +888,7 @@ impl Queue {
         original_id: &str,
         receipt: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce(&Connection) -> Result<()>,
+        authorize: impl FnMut(&Connection) -> Result<()>,
     ) -> Result<Message> {
         self.reply_and_ack_mode(
             recipient,
@@ -871,17 +897,30 @@ impl Queue {
             reply_envelope,
             authorize,
         )
+        .map(|stored| stored.message)
     }
     // #FEEDBACK: Only excluded profiles called this API. Remove this wrapper and its no-receipt branch. Muse uses muse_mailbox::reply, not this transaction.
     /// Deferred final completion. The claim and ordinary atomic completion share
     /// one transaction. An existing unresolved lease-first claim is never adopted.
+    /// `authorize` runs under the write lock and again immediately before the commit.
     pub fn reply_unclaimed_checked(
         &mut self,
         recipient: &str,
         original_id: &str,
         reply_envelope: Envelope,
-        authorize: impl FnOnce() -> Result<()>,
+        authorize: impl FnMut() -> Result<()>,
     ) -> Result<Message> {
+        self.reply_unclaimed(recipient, original_id, reply_envelope, authorize)
+            .map(|stored| stored.message)
+    }
+    /// [`Self::reply_unclaimed_checked`], and whether the queue already had this reply.
+    pub(crate) fn reply_unclaimed(
+        &mut self,
+        recipient: &str,
+        original_id: &str,
+        reply_envelope: Envelope,
+        mut authorize: impl FnMut() -> Result<()>,
+    ) -> Result<SendResult> {
         self.reply_and_ack_mode(recipient, original_id, None, reply_envelope, |_| {
             authorize()
         })
@@ -892,8 +931,8 @@ impl Queue {
         original_id: &str,
         receipt: Option<&str>,
         reply_envelope: Envelope,
-        authorize: impl FnOnce(&Connection) -> Result<()>,
-    ) -> Result<Message> {
+        mut authorize: impl FnMut(&Connection) -> Result<()>,
+    ) -> Result<SendResult> {
         nonempty(recipient)?;
         nonempty(original_id)?;
         if let Some(receipt) = receipt {
@@ -1063,10 +1102,10 @@ impl Queue {
                 .query_row(
                     "SELECT idempotency_key FROM messages WHERE in_reply_to=?1 LIMIT 1",
                     [original_id],
-                    |r| r.get(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .unwrap_or(None);
+                .optional()?
+                .flatten();
             let new_key2 = &reply_envelope.idempotency_key;
             if stored_key2 != *new_key2 {
                 return Err(Error::Conflict);
@@ -1076,10 +1115,10 @@ impl Queue {
                 .query_row(
                     "SELECT correlation_id FROM messages WHERE in_reply_to=?1 LIMIT 1",
                     [original_id],
-                    |r| r.get(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .unwrap_or(None);
+                .optional()?
+                .flatten();
             // Reject if both correlations are None
             if stored_corr.is_none() && reply_envelope.correlation_id.is_none() {
                 return Err(Error::Conflict);
@@ -1119,7 +1158,7 @@ impl Queue {
                     read_message,
                 )?;
                 msg.conversation_id = conversation::parent_thread(&tx, original_id)?;
-                commit_reply(
+                commit_reply_on(
                     tx,
                     ReplyCommit {
                         original_id,
@@ -1132,10 +1171,13 @@ impl Queue {
                         },
                         binding: None,
                     },
-                    || Ok(()),
+                    &mut authorize,
                     Error::from,
                 )?;
-                return Ok(msg);
+                return Ok(SendResult {
+                    message: msg,
+                    duplicate: true,
+                });
             }
             return Err(Error::Invalid("original already acknowledged"));
         }
@@ -1166,7 +1208,7 @@ impl Queue {
         let conversation_id = conversation::parent_thread(&tx, original_id)?;
         let reply_msg = insert_message(&tx, reply_envelope, now, Some(&conversation_id))?;
 
-        commit_reply(
+        commit_reply_on(
             tx,
             ReplyCommit {
                 original_id,
@@ -1179,10 +1221,13 @@ impl Queue {
                 },
                 binding: None,
             },
-            || Ok(()),
+            &mut authorize,
             Error::from,
         )?;
-        Ok(reply_msg)
+        Ok(SendResult {
+            message: reply_msg,
+            duplicate: false,
+        })
     }
 
     /// Atomically stores a result and ends the lease. Same receipt/result is retryable.
@@ -1386,20 +1431,14 @@ mod tests {
             idempotency_key: None,
         };
         let id = q.send(envelope.clone()).unwrap().message.id;
-        let sweep = q
-            .start_sweep("b", queue_progress::ObservationQuery::FirstDelivery, || {
-                Ok(())
-            })
-            .unwrap();
+        let open = |q: &mut Queue| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            q.open_mail("b", &["a".into()], open_mail::Select::Requests, deadline)
+                .unwrap()
+                .map(|message| message.id)
+        };
         for _ in 0..3 {
-            q.observe_page(
-                "b",
-                &queue_progress::ObservationQuery::FirstDelivery,
-                &sweep,
-                100,
-                || Ok(()),
-            )
-            .unwrap();
+            assert_eq!(open(&mut q).as_deref(), Some(id.as_str()));
         }
         assert_eq!(
             q.connection
@@ -1463,20 +1502,7 @@ mod tests {
             q.ordinary_metadata(&id, "b").unwrap()["state"],
             "dead_lettered"
         );
-        for query in [
-            queue_progress::ObservationQuery::FirstDelivery,
-            queue_progress::ObservationQuery::Unacknowledged,
-            queue_progress::ObservationQuery::Recovery,
-        ] {
-            let sweep = q.start_sweep("b", query.clone(), || Ok(())).unwrap();
-            assert!(
-                q.observe_page("b", &query, &sweep, 100, || Ok(()))
-                    .unwrap()
-                    .messages
-                    .iter()
-                    .all(|(_, m)| m.id != id)
-            );
-        }
+        assert_eq!(open(&mut q), None);
         drop(q);
         let q = Queue::open_existing(&path).unwrap();
         assert_eq!(
@@ -1543,6 +1569,62 @@ mod tests {
         }
     }
 
+    /// The caller checks its authority under the write lock and again before the commit.
+    #[test]
+    fn a_reply_that_loses_its_authority_before_the_commit_stores_nothing() {
+        for replay in [false, true] {
+            let mut q = Queue::open(":memory:").unwrap();
+            let request = Envelope {
+                sender: "a".into(),
+                recipient: "b".into(),
+                body: "question".into(),
+                correlation_id: Some("c".into()),
+                in_reply_to: None,
+                idempotency_key: None,
+            };
+            let id = q.send(request).unwrap().message.id;
+            let answer = Envelope {
+                sender: "b".into(),
+                recipient: "a".into(),
+                body: "answer".into(),
+                correlation_id: Some("c".into()),
+                in_reply_to: Some(id.clone()),
+                idempotency_key: Some(format!("gw-reply-{id}")),
+            };
+            if replay {
+                // A linked row that did not acknowledge the original.
+                q.send(answer.clone()).unwrap();
+            }
+            let state = |q: &Queue| -> (i64, i64, i64) {
+                q.connection
+                    .query_row(
+                        "SELECT count(*),count(receipt),count(acknowledged_at_ms) FROM messages",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap()
+            };
+            let before = state(&q);
+            let mut checks = 0;
+            let refused = q.reply_unclaimed_checked("b", &id, answer.clone(), || {
+                checks += 1;
+                if checks == 1 {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid("authorization_changed"))
+                }
+            });
+            assert!(
+                matches!(refused, Err(Error::Invalid("authorization_changed"))),
+                "replay {replay}: {refused:?}"
+            );
+            assert_eq!(checks, 2);
+            assert_eq!(state(&q), before, "replay {replay}");
+            q.reply_unclaimed_checked("b", &id, answer, || Ok(()))
+                .unwrap();
+            assert_eq!(state(&q), (2, 1, 1));
+        }
+    }
     #[test]
     fn invalid_lease_overflow_does_not_consume_message() {
         let mut q = Queue::open(":memory:").unwrap();

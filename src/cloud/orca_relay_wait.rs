@@ -44,9 +44,7 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
         let trace = Queue::trace_message(&path, &options.original_id)
             .map_err(|_| "queue_read_unavailable")?
             .ok_or("original_message_missing")?;
-        if !trace.linked_replies.is_empty()
-            && let Some(answer) = linked_answer(&path, &options.original_id, forward)?
-        {
+        if let Some(answer) = linked_answer(&path, &trace.sender, &options.original_id, forward)? {
             break Some(answer);
         }
         let remaining = timeout.saturating_sub(start.elapsed());
@@ -75,11 +73,13 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
     Ok(if answered { 0 } else { 2 })
 }
 
-/// Accept only the sole linked message, and only as a completed answer: the original
-/// is acknowledged and the mailbox pair, conversation and correlation match it.
-/// Never choose between linked messages. One snapshot covers the check and the body.
+/// The accept rule of `p-999k_wait`. A damaged original is an error. A candidate is a linked message between the same pair
+/// as its acknowledged original. Count the candidates first and never choose between them.
+/// A sole candidate of another conversation or correlation, with a blank body, or that a wait
+/// no longer offers, is not an answer. One snapshot covers the count, the checks and the body.
 fn linked_answer(
     path: &Path,
+    sender: &str,
     original_id: &str,
     with_body: bool,
 ) -> Result<Option<(String, Option<String>)>, &'static str> {
@@ -97,45 +97,53 @@ fn linked_answer(
     .map_err(unavailable)?;
     p_999k::mailbox_generation::scope_connection(&connection).map_err(unavailable)?;
     let snapshot = connection.unchecked_transaction().map_err(unavailable)?;
+    p_999k::open_mail::check_original(&snapshot, sender, original_id)
+        .map_err(|fault| fault.reason())?;
     let replies = snapshot
         .prepare(
-            "SELECT reply.id, COALESCE(
-                 original.in_reply_to IS NULL AND original.acknowledged_at_ms IS NOT NULL
-                 AND reply.sender=original.recipient AND reply.recipient=original.sender
-                 AND reply.conversation_id=original.conversation_id
-                 AND reply.correlation_id=COALESCE(original.correlation_id,original.id)
-                 AND typeof(reply.body)='text'
-                 AND length(CAST(reply.body AS BLOB)) BETWEEN 1 AND 16384
-                 AND NOT EXISTS(SELECT 1 FROM rpc_requests
-                     WHERE message_id IN (original.id,reply.id)), 0)
+            "SELECT reply.id,
+                 COALESCE(reply.conversation_id=original.conversation_id
+                     AND reply.correlation_id=COALESCE(original.correlation_id,original.id), 0),
+                 CASE WHEN typeof(reply.body)='text'
+                     AND length(CAST(reply.body AS BLOB))<=16384 THEN reply.body END,
+                 original.sender, original.recipient
              FROM messages reply JOIN messages original ON original.id=reply.in_reply_to
-             WHERE original.id=?1 LIMIT 2",
+             WHERE original.id=?1 AND original.in_reply_to IS NULL
+             AND original.acknowledged_at_ms IS NOT NULL
+             AND reply.sender=original.recipient AND reply.recipient=original.sender
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests
+                 WHERE message_id IN (original.id,reply.id))
+             LIMIT 2",
         )
         .and_then(|mut statement| {
             statement
                 .query_map([original_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        // No text within the limit, or not UTF-8.
+                        row.get_ref(2)?.as_str().ok().map(str::to_owned),
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(unavailable)?;
-    let id = match replies.as_slice() {
-        [] => return Ok(None),
-        [(id, true)] => id.clone(),
+    let (id, body, mailbox, peer) = match replies.as_slice() {
+        [] | [(_, false, ..)] => return Ok(None),
+        [(id, true, Some(body), mailbox, peer)] => (id, body, mailbox, peer),
         [_] => return Err("invalid_linked_reply"),
         _ => return Err("ambiguous_linked_reply"),
     };
-    let body = if with_body {
-        let body = snapshot
-            .query_row("SELECT body FROM messages WHERE id=?1", [&id], |row| {
-                row.get(0)
-            })
-            .map_err(|_| "linked_reply_unavailable")?;
-        Some(body)
-    } else {
-        None
-    };
-    Ok(Some((id, body)))
+    let peers = std::slice::from_ref(peer);
+    if p_999k::blank(body)
+        || !p_999k::open_mail::has_open_answer(&snapshot, mailbox, peers, original_id)
+            .map_err(|_| "queue_read_unavailable")?
+    {
+        return Ok(None);
+    }
+    Ok(Some((id.clone(), with_body.then(|| body.clone()))))
 }
 
 fn deliver(bin: &Path, question: &str, body: &str, directory: &Path) -> Result<(), &'static str> {

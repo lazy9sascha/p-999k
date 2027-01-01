@@ -3,14 +3,33 @@ use crate::conversation::{
     ThreadMessage, ThreadPage, ThreadRead, ThreadScope, VISIBLE, identifier,
 };
 use crate::{
-    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Error, LinkedReplyTrace,
-    MAX_ORDINARY_REQUEST_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue, Result,
-    nonempty, now_ms, private_file, read_message, runtime_admission, validate_queue_journal,
-    validate_schema,
+    COLUMNS, DeadLetterEntry, DeadLetterInspection, DeadLetterPage, Envelope, Error,
+    LinkedReplyTrace, MAX_BODY_READ_BYTES, Message, MessageTrace, NeverClaimedBacklog, Queue,
+    Result,
+    deferred_mailbox::blank,
+    nonempty, now_ms,
+    open_mail::{is_row_fault, lock_budget},
+    private_file::{self, HeaderFault},
+    py_strip_empty, read_message, runtime_admission, validate_queue_journal, validate_schema,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::{collections::BTreeMap, io::Read, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// A link alone does not complete a request. Check both rows in one snapshot.
+pub(crate) fn has_completed_original(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages a JOIN messages q ON q.id=a.in_reply_to
+         WHERE a.id=?1 AND q.acknowledged_at_ms IS NOT NULL
+         AND q.conversation_id=a.conversation_id)",
+        [id],
+        |row| row.get(0),
+    )
+}
 
 /// Per-recipient backlog and recent acknowledgement summary without reading message bodies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -61,7 +80,85 @@ fn read_dead_letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeadLetterEntry
 
 const PAGE_SIZE: usize = 20;
 
+/// [`Queue::ordinary_sender`] on any connection, also inside a transaction.
+pub(crate) fn sender_of(connection: &Connection, id: &str, recipient: &str) -> Result<String> {
+    connection
+        .query_row(
+            "SELECT sender FROM messages WHERE id=?1 AND recipient=?2
+             AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)",
+            params![id, recipient],
+            |row| row.get(0),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Error::NotFound,
+            error if is_row_fault(&error) => Error::NotFound,
+            error => error.into(),
+        })
+}
+
+/// Whether the queue has a message with the sender, the recipient and the key of this one.
+pub(crate) fn has_key(connection: &Connection, envelope: &Envelope) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages
+         WHERE sender=?1 AND recipient=?2 AND idempotency_key=?3)",
+        params![
+            envelope.sender,
+            envelope.recipient,
+            envelope.idempotency_key
+        ],
+        |row| row.get(0),
+    )
+}
+
+/// The message that an exact read of `recipient` accepts. A row with a damaged delivery state is not available, because no wait
+/// returns it. No read accepts a blank name, so a message with one is not available.
+pub(crate) fn ordinary(
+    connection: &Connection,
+    id: &str,
+    recipient: &str,
+) -> rusqlite::Result<Option<Message>> {
+    if py_strip_empty(id) || py_strip_empty(recipient) {
+        return Ok(None);
+    }
+    connection.query_row(
+        &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
+         AND length(CAST(body AS BLOB)) BETWEEN 1 AND {MAX_BODY_READ_BYTES}
+         AND length(CAST(id AS BLOB))<=128 AND length(CAST(sender AS BLOB))<=128 AND length(CAST(recipient AS BLOB))<=128
+         AND (correlation_id IS NULL OR length(CAST(correlation_id AS BLOB))<=128)
+         AND (in_reply_to IS NULL OR length(CAST(in_reply_to AS BLOB))<=128)
+         AND (idempotency_key IS NULL OR length(CAST(idempotency_key AS BLOB))<=128)
+         AND typeof(attempts)='integer' AND typeof(receipt) IN ('text','null')
+         AND typeof(lease_until_ms) IN ('integer','null')"),
+        params![id, recipient], read_message,
+    ).optional()
+}
+
+/// Whether `mailbox` sent this request to one of `recipients`. It gives one result for an
+/// unknown ID, the request of another mailbox and a request to a revoked peer, so that a
+/// caller cannot learn which one exists. A request with a damaged recipient or link still
+/// counts, because the wait reports that damage.
+pub(crate) fn sent_request_available(
+    connection: &Connection,
+    id: &str,
+    mailbox: &str,
+    recipients: &[String],
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2
+         AND typeof(m.in_reply_to)<>'text'
+         AND (typeof(m.recipient)<>'text'
+             OR m.recipient IN (SELECT value FROM json_each(?3)))
+         AND NOT EXISTS(SELECT 1 FROM rpc_requests r WHERE r.message_id=m.id))",
+        params![id, mailbox, serde_json::json!(recipients).to_string()],
+        |row| row.get(0),
+    )
+}
+
 impl Queue {
+    /// Whether the queue has a message with the sender, the recipient and the key of this one.
+    pub fn has_key_of(&self, envelope: &Envelope) -> Result<bool> {
+        Ok(has_key(&self.connection, envelope)?)
+    }
     pub fn check_pending_limit(
         &self,
         sender: &str,
@@ -86,15 +183,15 @@ impl Queue {
     pub fn observe_ordinary(&self, id: &str, recipient: &str) -> Result<Message> {
         nonempty(id)?;
         nonempty(recipient)?;
-        self.connection.query_row(
-            &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND recipient=?2 AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-             AND length(CAST(body AS BLOB)) BETWEEN 1 AND CASE WHEN in_reply_to IS NULL THEN {MAX_ORDINARY_REQUEST_BYTES} ELSE 16384 END
-             AND length(CAST(id AS BLOB))<=128 AND length(CAST(sender AS BLOB))<=128 AND length(CAST(recipient AS BLOB))<=128
-             AND (correlation_id IS NULL OR length(CAST(correlation_id AS BLOB))<=128)
-             AND (in_reply_to IS NULL OR length(CAST(in_reply_to AS BLOB))<=128)
-             AND (idempotency_key IS NULL OR length(CAST(idempotency_key AS BLOB))<=128)"),
-            params![id, recipient], read_message,
-        ).optional()?.ok_or(Error::NotFound)
+        ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)
+    }
+    /// The sender of an ordinary message, and no other column. A caller checks this sender
+    /// before it reads the row, so that a sender without access does not show what the row
+    /// holds. A sender that is not text is no sender, so the message is not available.
+    pub(crate) fn ordinary_sender(&self, id: &str, recipient: &str) -> Result<String> {
+        nonempty(id)?;
+        nonempty(recipient)?;
+        sender_of(&self.connection, id, recipient)
     }
     pub fn acknowledged_reply_id(&self, id: &str, recipient: &str) -> Result<Option<String>> {
         Ok(self
@@ -121,10 +218,12 @@ impl Queue {
 
     /// Ordinary inbox metadata. Exact envelope bounds and terminal relationships still apply.
     pub fn ordinary_metadata(&self, id: &str, recipient: &str) -> Result<serde_json::Value> {
-        let message = self.observe_ordinary(id, recipient)?;
+        nonempty(id)?;
+        nonempty(recipient)?;
+        let message = ordinary(&self.connection, id, recipient)?.ok_or(Error::NotFound)?;
         runtime_admission::validate_terminal(&self.connection, id, recipient)?;
-        let (acked, attempts, lease_until, reply_id, dead_lettered): (bool, i64, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
-            "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN
+        let (acked, claimed, lease_until, reply_id, dead_lettered): (bool, bool, Option<i64>, Option<String>, Option<i64>) = self.connection.query_row(
+            "SELECT m.acknowledged_at_ms IS NOT NULL,m.attempts<>0 OR m.receipt IS NOT NULL,m.lease_until_ms,CASE WHEN m.acknowledged_at_ms IS NOT NULL THEN
              (SELECT r.id FROM messages r WHERE r.sender=m.recipient AND r.recipient=m.sender AND r.in_reply_to=m.id
               AND r.correlation_id=COALESCE(m.correlation_id,m.id) AND r.idempotency_key='gw-reply-'||m.id
               AND length(CAST(r.id AS BLOB))<=128 AND NOT EXISTS(SELECT 1 FROM rpc_requests p WHERE p.message_id=r.id) LIMIT 1) END,
@@ -133,21 +232,24 @@ impl Queue {
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
         )?;
         let observed_at = now_ms()?;
+        let leased = lease_until.is_some_and(|until| until > observed_at);
         let e = message.envelope;
         let state = if dead_lettered.is_some() {
             "dead_lettered"
         } else if e.in_reply_to.is_some() {
-            "reply_received"
+            if acked || has_completed_original(&self.connection, id)? {
+                "reply_received"
+            } else {
+                "reconciliation_required"
+            }
         } else if reply_id.is_some() {
             "replied"
         } else if acked {
             "acknowledged"
-        } else if attempts > 0 {
-            if lease_until.is_some_and(|until| until > observed_at) {
-                "claimed"
-            } else {
-                "reconciliation_required"
-            }
+        } else if leased {
+            "claimed"
+        } else if claimed || self.has_linked_message(id, &e.sender, recipient)? {
+            "reconciliation_required"
         } else {
             "pending"
         };
@@ -156,92 +258,110 @@ impl Queue {
             "message_id":message.id,"conversation_id":message.conversation_id,"correlation_id":e.correlation_id,"in_reply_to":e.in_reply_to,"state":state,"reply_id":reply_id}),
         )
     }
-    pub const ORDINARY_SCAN_PAGE_SIZE: usize = 100;
-
-    /// Observe requests by default, or answers to one original. Filter before the page limit.
-    /// Keep sequence positions for rows that are not readable by exact observation.
-    /// No claim, ACK or schema changes.
-    pub fn scan_ordinary(
-        &self,
-        recipient: &str,
-        after_seq: i64,
-        in_reply_to: Option<&str>,
-    ) -> Result<Vec<(i64, Option<Message>)>> {
-        nonempty(recipient)?;
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT seq,id FROM messages WHERE recipient=?1 AND seq>?2
-             AND ((?4 IS NULL AND in_reply_to IS NULL) OR (?4 IS NOT NULL AND in_reply_to=?4))
-             AND acknowledged_at_ms IS NULL AND dead_lettered_at_ms IS NULL AND attempts=0
-             AND receipt IS NULL AND (lease_until_ms IS NULL OR lease_until_ms<=?3)
-             AND NOT EXISTS(SELECT 1 FROM rpc_requests WHERE message_id=messages.id)
-             ORDER BY seq LIMIT {}",
-            Self::ORDINARY_SCAN_PAGE_SIZE
-        ))?;
-        let ids = statement
-            .query_map(
-                params![recipient, after_seq, now_ms()?, in_reply_to],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        // Use the same stored-envelope bounds as direct observation.
-        ids.into_iter()
-            .map(|(seq, id)| match self.observe_ordinary(&id, recipient) {
-                Ok(message) => Ok((seq, Some(message))),
-                Err(Error::NotFound) => Ok((seq, None)),
-                Err(error) => Err(error),
-            })
-            .collect()
+    /// Whether the request `id` has one stored answer, and no other linked message.
+    pub(crate) fn has_one_answer(&self, id: &str, recipient: &str) -> Result<bool> {
+        let replied = self.ordinary_metadata(id, recipient)?["state"] == "replied";
+        Ok(replied
+            && self.connection.query_row(
+                "SELECT count(*)=1 FROM messages WHERE in_reply_to=?1",
+                [id],
+                |row| row.get(0),
+            )?)
     }
-
+    /// Whether a message already answers the open request `id`, or has the key of its answer. A
+    /// reply stores the answer with the ACK, so this one came from a different path. Then
+    /// `p-999k_reply` refuses a new answer.
+    fn has_linked_message(&self, id: &str, sender: &str, recipient: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE in_reply_to=?1)
+             OR EXISTS(SELECT 1 FROM messages WHERE sender=?3 AND recipient=?2
+                 AND idempotency_key='gw-reply-'||?1)",
+            params![id, sender, recipient],
+            |row| row.get(0),
+        )?)
+    }
     /// Newest page first; each returned page is in queue order.
     /// Zero visible rows are indistinguishable from an unknown conversation.
+    /// SQL and its lock wait stop at `deadline`. A late result is an interrupt, not a page.
     pub fn read_thread(
         db: &std::path::Path,
         scope: ThreadScope<'_>,
         read: &ThreadRead,
+        deadline: Instant,
     ) -> Result<ThreadPage> {
+        fn ended() -> Error {
+            Error::Database(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                None,
+            ))
+        }
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
         identifier(&read.conversation_id)?;
         let peers = serde_json::to_string(scope.peers)?;
-        let mut c = Self::open_inspection_queue(db)?;
+        let mut c = Self::open_inspection_at(db, Some(deadline))?;
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
+        c.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
         let tx = c.transaction()?;
         let before: Option<i64> = match &read.cursor {
             Some(cursor) => {
                 identifier(cursor)?;
                 Some(tx.query_row(
                     &format!("SELECT m.seq FROM messages m WHERE m.conversation_id=?1 AND {VISIBLE} AND m.id=?5"),
-                    params![read.conversation_id, scope.mailbox, peers, scope.request_bytes, cursor],
+                    params![read.conversation_id, scope.mailbox, peers, MAX_BODY_READ_BYTES as i64, cursor],
                     |r| r.get(0),
                 ).optional()?.ok_or(Error::Invalid("invalid_thread_cursor"))?)
             }
             None => None,
         };
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
+        tx.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
         let mut stmt = tx.prepare(&format!(
             "SELECT m.id,m.conversation_id,m.sender,m.recipient,m.body,m.in_reply_to
              FROM messages m WHERE m.conversation_id=?1 AND {VISIBLE}
-             AND (?5 IS NULL OR m.seq<?5) ORDER BY m.seq DESC LIMIT ?6"
+             AND (?5 IS NULL OR m.seq<?5) ORDER BY m.seq DESC"
         ))?;
-        let mut messages = stmt
-            .query_map(
-                params![
-                    read.conversation_id,
-                    scope.mailbox,
-                    peers,
-                    scope.request_bytes,
-                    before,
-                    PAGE_SIZE as i64 + 1
-                ],
-                |r| {
-                    Ok(ThreadMessage {
-                        message_id: r.get(0)?,
-                        conversation_id: r.get(1)?,
-                        sender: r.get(2)?,
-                        recipient: r.get(3)?,
-                        body: r.get(4)?,
-                        in_reply_to: r.get(5)?,
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map(
+            params![
+                read.conversation_id,
+                scope.mailbox,
+                peers,
+                MAX_BODY_READ_BYTES as i64,
+                before
+            ],
+            |r| {
+                Ok(ThreadMessage {
+                    message_id: r.get(0)?,
+                    conversation_id: r.get(1)?,
+                    sender: r.get(2)?,
+                    recipient: r.get(3)?,
+                    body: r.get(4)?,
+                    in_reply_to: r.get(5)?,
+                })
+            },
+        )?;
+        // A row takes no place on the page if it is damaged, if its body is blank or if the
+        // cursor check refuses its ID. So the page is full, and its cursor names a message that
+        // the client has and that the next call accepts. The read stops after one row more than
+        // a page.
+        let mut messages = Vec::new();
+        for row in rows {
+            match row {
+                Ok(message) if blank(&message.body) || identifier(&message.message_id).is_err() => {
+                }
+                Ok(message) => messages.push(message),
+                Err(error) if is_row_fault(&error) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if messages.len() > PAGE_SIZE {
+                break;
+            }
+        }
         let next_cursor = if messages.len() > PAGE_SIZE {
             messages.pop();
             messages.last().map(|m| m.message_id.clone())
@@ -249,6 +369,9 @@ impl Queue {
             None
         };
         messages.reverse();
+        if Instant::now() >= deadline {
+            return Err(ended());
+        }
         Ok(ThreadPage {
             messages,
             next_cursor,
@@ -607,43 +730,36 @@ impl Queue {
         }))
     }
 
-    fn open_inspection_queue(path: &Path) -> Result<Connection> {
-        use rusqlite::OpenFlags;
+    pub(crate) fn open_inspection_queue(path: &Path) -> Result<Connection> {
+        Self::open_inspection_at(path, None)
+    }
 
-        let mut file = private_file::open_private_file(path)
-            .map_err(|_| Error::Invalid("owner_private_queue_required"))?;
-        let mut header = [0; 20];
-        file.read_exact(&mut header)
-            .map_err(|_| Error::Invalid("queue_header_unavailable"))?;
+    /// The header, the schema, the journal and the mailbox scope. No statement runs before the
+    /// lock wait. With `deadline`, the progress handler uses that same instant. Without it, the
+    /// lock wait stays five seconds and SQL is not stopped by the clock.
+    fn open_inspection_at(path: &Path, deadline: Option<Instant>) -> Result<Connection> {
+        // SQLite can create WAL sidecars even with a read-only connection. Check the header before
+        // the first statement. Bytes 18 and 19 must indicate the rollback journal format.
+        let (mut connection, header) =
+            private_file::open_sqlite_header::<20>(path).map_err(|fault| match fault {
+                HeaderFault::NotPrivate => Error::Invalid("owner_private_queue_required"),
+                HeaderFault::Open(error) => Error::Database(error),
+                HeaderFault::Read => Error::Invalid("queue_header_unavailable"),
+            })?;
         if !header.starts_with(b"SQLite format 3\0") {
             return Err(Error::Invalid("not a SQLite database"));
         }
-        // SQLite can create WAL sidecars even with a read-only connection.
-        // Header bytes 18 and 19 must indicate the rollback journal format.
         if header[18..] != [1, 1] {
             return Err(Error::Invalid("unsupported_queue_journal_mode"));
         }
-        // macOS can report /var rather than /private/var in absolute paths.
-        // The original descriptor already checked the direct parent and file.
-        // Normalize only ancestors so SQLite still refuses a final symlink.
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let path = parent
-            .canonicalize()
-            .map_err(|_| Error::Invalid("owner_private_queue_required"))?
-            .join(
-                path.file_name()
-                    .ok_or(Error::Invalid("owner_private_queue_required"))?,
-            );
-        let connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        let wait = match deadline {
+            Some(deadline) => lock_budget(deadline, crate::LOCK_LIMIT),
+            None => Duration::from_secs(5),
+        };
+        connection.busy_timeout(wait)?;
+        if let Some(deadline) = deadline {
+            connection.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        }
         validate_schema(&connection)?;
         validate_queue_journal(&connection)?;
         crate::mailbox_generation::scope_connection(&connection)?;

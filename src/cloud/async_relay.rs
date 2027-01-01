@@ -5,9 +5,7 @@
 //! answer, once, and it posts under that chat's own identity. Pending stays local.
 use crate::orca_onboard::{LEGACY_SENDER, RELAY_SENDER};
 use crate::{ask, cloud_setup, orca_mail, orca_onboard, stdio_mcp};
-use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file,
-};
+use p_999k::{MAX_REQUEST_WRITE_BYTES, mailbox_tools::common_ordinary_body_is_valid, private_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -102,6 +100,15 @@ impl Entry {
             None => Ok(LEGACY_SENDER),
             Some(RELAY_SENDER) => Ok(RELAY_SENDER),
             Some(_) => Err(fail("relay_sender_unknown")),
+        }
+    }
+
+    /// The phase from which the sweep wakes the chat.
+    fn before_wake(&self) -> Phase {
+        if self.answer_only {
+            Phase::Queued
+        } else {
+            Phase::ReceiptUncertain
         }
     }
 }
@@ -255,6 +262,58 @@ fn mutate_phase(home: &Path, question_id: &str, phase: Phase) -> io::Result<()> 
 }
 
 /// Move an entry to review with a fixed, redacted code in one write.
+/// The hub was busy or it did not complete the check, so the answer is pending.
+fn no_answer_now<T>(found: &io::Result<T>) -> bool {
+    matches!(found, Err(error) if error.kind() == io::ErrorKind::ResourceBusy)
+}
+
+/// The chat stops on `pending`, so the sweep must wake it again. Nothing claimed the answer.
+fn wake_again(home: &Path, question_id: &str, entry: &Entry) -> io::Result<()> {
+    mutate_phase(home, question_id, entry.before_wake())
+}
+
+enum PolledAnswer {
+    Pending,
+    Failed(io::Error),
+    Absent,
+    Ready(Answer),
+}
+
+/// A busy check rearms the wake and stays quiet while an attempt remains. After
+/// the sweep has used every attempt, the entry stays in review and the caller
+/// still gets `pending`. Any other poll fault records the hub cause and still
+/// returns that fault. A wake does not start here.
+fn polled_unclaimed(
+    home: &Path,
+    question_id: &str,
+    entry: &Entry,
+    found: io::Result<Option<Answer>>,
+) -> io::Result<PolledAnswer> {
+    match found {
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            if entry.attempts < MAX_ATTEMPTS {
+                wake_again(home, question_id, entry)?;
+            } else {
+                let code = recorded_code(&error, true);
+                review_with_code(home, question_id, &code)?;
+            }
+            Ok(PolledAnswer::Pending)
+        }
+        Err(error) => {
+            record_error(home, question_id, entry, &error, true)?;
+            if entry.attempts < MAX_ATTEMPTS {
+                wake_again(home, question_id, entry)?;
+            } else {
+                let code = recorded_code(&error, true);
+                review_with_code(home, question_id, &code)?;
+            }
+            Ok(PolledAnswer::Failed(error))
+        }
+        Ok(None) => Ok(PolledAnswer::Absent),
+        Ok(Some(answer)) => Ok(PolledAnswer::Ready(answer)),
+    }
+}
+
 fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()> {
     mutate_journal(home, |journal| {
         let entry = journal
@@ -269,7 +328,7 @@ fn review_with_code(home: &Path, question_id: &str, code: &str) -> io::Result<()
 }
 
 fn check_body(body: &str) -> io::Result<()> {
-    if body.len() > MAX_ORDINARY_REQUEST_BYTES || !common_ordinary_body_is_valid(body) {
+    if body.len() > MAX_REQUEST_WRITE_BYTES || !common_ordinary_body_is_valid(body) {
         return Err(fail("invalid_question_body"));
     }
     Ok(())
@@ -337,18 +396,28 @@ fn ask_with(
         let sender = entry.sender()?;
         let state = match entry.phase {
             Phase::WakeAccepted => {
-                let answer = poll(Pair { sender, peer }, original)?
-                    .ok_or_else(|| fail("linked_answer_unavailable"))?;
-                // The answer stays in the queue. A native command completes
-                // it from this chat, so the raw text never crosses a model
-                // or a shell, and the claim is not taken here.
-                return Ok(json!({
-                    "state":"ready",
-                    "original_id": entry.original_id,
-                    "sender": sender,
-                    "responder": answer.responder,
-                    "complete": completion(home, question_id),
-                }));
+                let found = poll(Pair { sender, peer }, original);
+                match polled_unclaimed(home, question_id, entry, found)? {
+                    PolledAnswer::Pending => {
+                        return Ok(json!({
+                            "state":"pending","original_id":entry.original_id,"sender":sender
+                        }));
+                    }
+                    PolledAnswer::Failed(error) => return Err(error),
+                    PolledAnswer::Absent => return Err(fail("linked_answer_unavailable")),
+                    // The answer stays in the queue. A native command completes
+                    // it from this chat, so the raw text never crosses a model
+                    // or a shell, and the claim is not taken here.
+                    PolledAnswer::Ready(answer) => {
+                        return Ok(json!({
+                            "state":"ready",
+                            "original_id": entry.original_id,
+                            "sender": sender,
+                            "responder": answer.responder,
+                            "complete": completion(home, question_id),
+                        }));
+                    }
+                }
             }
             Phase::Answered => "answered",
             Phase::Waking | Phase::Claimed | Phase::AnswerUncertain | Phase::AnswerPosting => {
@@ -417,6 +486,13 @@ fn ask_with(
     Ok(json!({"state":"pending","original_id":original,"sender":RELAY_SENDER}))
 }
 
+/// A stored hub code uses the hub filter. Anything else uses the Orca filter.
+fn shown_code(code: &str) -> String {
+    stdio_mcp::hub_error_code(code)
+        .map(str::to_owned)
+        .unwrap_or_else(|| orca_mail::safe_code(code).to_owned())
+}
+
 pub(crate) fn diagnostics(home: &Path) -> Value {
     let Ok(journal) = load(&journal_path(home)) else {
         return json!({"error":"journal_unavailable"});
@@ -425,7 +501,7 @@ pub(crate) fn diagnostics(home: &Path) -> Value {
     let mut review = 0;
     for entry in journal.requests.values() {
         if let Some(code) = &entry.error {
-            *codes.entry(orca_mail::safe_code(code)).or_insert(0usize) += 1;
+            *codes.entry(shown_code(code)).or_insert(0usize) += 1;
         }
         if matches!(
             entry.phase,
@@ -437,13 +513,48 @@ pub(crate) fn diagnostics(home: &Path) -> Value {
     json!({"errors":codes,"unconfirmed":review})
 }
 
-// Keep read-only Orca failures visible without rewriting the journal every tick.
-fn record_error(home: &Path, id: &str, entry: &Entry, error: &io::Error) -> io::Result<()> {
-    let code = orca_mail::safe_code(&error.to_string()).to_owned();
+#[cfg(test)]
+thread_local! {
+    static LOOKUP_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The text that `record_error` prints. A hub fault names the hub. An Orca fault names Orca.
+fn lookup_failure_line(code: &str, hub: bool) -> String {
+    if hub {
+        format!("999K hub lookup failed ({code}).")
+    } else {
+        format!("999K Orca lookup failed ({code}). Requires Orca 1.4.314 or compatible.")
+    }
+}
+
+fn recorded_code(error: &io::Error, hub: bool) -> String {
+    let text = error.to_string();
+    if hub {
+        return stdio_mcp::hub_error_code(&text)
+            .unwrap_or("hub_lookup_failed")
+            .to_owned();
+    }
+    orca_mail::safe_code(&text).to_owned()
+}
+
+// Keep read-only failures visible without rewriting the journal every tick.
+// `hub` is true for every fault of a poll. The error kind does not decide it.
+fn record_error(
+    home: &Path,
+    id: &str,
+    entry: &Entry,
+    error: &io::Error,
+    hub: bool,
+) -> io::Result<()> {
+    let code = recorded_code(error, hub);
     if entry.error.as_ref() == Some(&code) {
         return Ok(());
     }
-    eprintln!("999K Orca lookup failed ({code}). Requires Orca 1.4.314 or compatible.");
+    let line = lookup_failure_line(&code, hub);
+    eprintln!("{line}");
+    #[cfg(test)]
+    LOOKUP_LINES.with(|lines| lines.borrow_mut().push(line));
     mutate_journal(home, |journal| {
         journal
             .requests
@@ -452,6 +563,33 @@ fn record_error(home: &Path, id: &str, entry: &Entry, error: &io::Error) -> io::
             .error = Some(code);
         Ok(())
     })
+}
+
+fn clear_error(home: &Path, id: &str, entry: &Entry) -> io::Result<()> {
+    if entry.error.is_none() {
+        return Ok(());
+    }
+    mutate_journal(home, |journal| {
+        journal
+            .requests
+            .get_mut(id)
+            .ok_or_else(|| fail("missing_journal_entry"))?
+            .error = None;
+        Ok(())
+    })
+}
+
+fn clear_recorded(home: &Path, id: &str, entry: &mut Entry) -> io::Result<()> {
+    clear_error(home, id, entry)?;
+    entry.error = None;
+    Ok(())
+}
+
+/// The journal does not say which check stored a code. The Orca filter only keeps a code with an
+/// underscore, and only a hub poll writes a `hub_` code. Any other code with an underscore can
+/// be an Orca delivery error.
+fn only_a_hub_poll_stores(code: &str) -> bool {
+    code.starts_with("hub_") || orca_mail::safe_code(code) != code
 }
 
 fn sweep_with_ready(
@@ -479,7 +617,7 @@ fn sweep_with_ready(
             skipped += 1;
             continue;
         };
-        let Some(entry) = load(&path)?.requests.remove(&id) else {
+        let Some(mut entry) = load(&path)?.requests.remove(&id) else {
             continue;
         };
         let Ok(sender) = entry.sender() else {
@@ -513,10 +651,29 @@ fn sweep_with_ready(
             Phase::Claimed => {
                 // A completion command claimed the answer. Only the run
                 // inbox decides the outcome; a duplicate always goes to review.
-                let answer = entry
+                let found = entry
                     .original_id
                     .as_deref()
-                    .and_then(|original| poll(pair, original).ok().flatten())
+                    .map(|original| poll(pair, original));
+                if found.as_ref().is_some_and(no_answer_now) {
+                    pending += 1;
+                    continue;
+                }
+                // A hub fault keeps the claim, including after the review age.
+                // A later sweep only verifies delivery. It does not post again.
+                if let Some(Err(error)) = &found {
+                    record_error(home, &id, &entry, error, true)?;
+                    uncertain += 1;
+                    continue;
+                }
+                // The hub poll succeeded without an answer. An older hub code is stale.
+                if matches!(found, Some(Ok(None)))
+                    && entry.error.as_deref().is_some_and(only_a_hub_poll_stores)
+                {
+                    clear_recorded(home, &id, &mut entry)?;
+                }
+                let answer = found
+                    .and_then(|found| found.ok().flatten())
                     .map(|answer| answer.body);
                 // An answer with the acceptance's exact text cannot be told
                 // apart from it in the run inbox.
@@ -547,13 +704,15 @@ fn sweep_with_ready(
                         uncertain += 1;
                     }
                     Some(Ok(orca_mail::Delivery::Pending)) => {
+                        // The hub poll succeeded. The cause from the failed poll is stale.
+                        clear_recorded(home, &id, &mut entry)?;
                         if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
                             mutate_phase(home, &id, Phase::AnswerUncertain)?;
                         }
                         uncertain += 1;
                     }
                     Some(Err(error)) => {
-                        record_error(home, &id, &entry, &error)?;
+                        record_error(home, &id, &entry, &error, false)?;
                         if now().saturating_sub(entry.updated_at) > REVIEW_AFTER_SECS {
                             mutate_phase(home, &id, Phase::AnswerUncertain)?;
                         }
@@ -586,18 +745,44 @@ fn sweep_with_ready(
             .original_id
             .as_deref()
             .ok_or_else(|| fail("relay original not found"))?;
-        if !matches!(poll(pair, original), Ok(Some(_))) {
-            pending += 1;
-            continue;
-        }
-        match destination_ready(&entry.peer, &entry.handle) {
-            Ok(true) => {}
-            Ok(false) => {
+        // A busy or incomplete check can succeed later. Record nothing for it.
+        // Any other fault stays pending in the same phase, so a later sweep can deliver.
+        // Clear a recovered fault only. A destination fault must still see the
+        // recorded code, so the same Orca error prints once.
+        match poll(pair, original) {
+            Ok(None) => {
+                clear_recorded(home, &id, &mut entry)?;
+                pending += 1;
+                continue;
+            }
+            Ok(Some(_)) => {}
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
                 pending += 1;
                 continue;
             }
             Err(error) => {
-                record_error(home, &id, &entry, &error)?;
+                record_error(home, &id, &entry, &error, true)?;
+                pending += 1;
+                continue;
+            }
+        }
+        // A journal from an earlier build can hold a queued entry that used every wake.
+        if entry.attempts >= MAX_ATTEMPTS {
+            let code = entry.error.as_deref().unwrap_or("hub_lookup_failed");
+            review_with_code(home, &id, code)?;
+            uncertain += 1;
+            continue;
+        }
+        match destination_ready(&entry.peer, &entry.handle) {
+            Ok(ready) => {
+                clear_recorded(home, &id, &mut entry)?;
+                if !ready {
+                    pending += 1;
+                    continue;
+                }
+            }
+            Err(error) => {
+                record_error(home, &id, &entry, &error, false)?;
                 pending += 1;
                 continue;
             }
@@ -799,11 +984,7 @@ fn confirm_undelivered(home: &Path, id: &str) -> io::Result<Value> {
         ) {
             return Err(fail("relay answer is not uncertain"));
         }
-        entry.phase = if entry.answer_only {
-            Phase::Queued
-        } else {
-            Phase::ReceiptUncertain
-        };
+        entry.phase = entry.before_wake();
         entry.attempts = 0;
         entry.updated_at = now();
         Ok(summary(0, 1, 0, 0, 0))
@@ -888,7 +1069,13 @@ fn complete_with(
         peer: &entry.peer,
     };
     // Read-only: safe to repeat while nothing has been claimed.
-    let answer = poll(pair, &original)?.ok_or_else(|| fail("linked_answer_unavailable"))?;
+    let found = poll(pair, &original);
+    let answer = match polled_unclaimed(&home, question_id, &entry, found)? {
+        PolledAnswer::Pending => return Ok(json!({"state":"pending","sender":sender})),
+        PolledAnswer::Failed(error) => return Err(error),
+        PolledAnswer::Absent => return Err(fail("linked_answer_unavailable")),
+        PolledAnswer::Ready(answer) => answer,
+    };
     // One write-ahead claim under the lock, before the post attempt. A
     // crash from here on can never silently post a second answer.
     mutate_phase(&home, question_id, Phase::Claimed)?;
@@ -1017,6 +1204,18 @@ mod tests {
             .expect("journal entry")
     }
 
+    fn take_lookup_lines() -> Vec<String> {
+        LOOKUP_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()))
+    }
+
+    fn stored_error(path: &Path, question_id: &str) -> Option<String> {
+        load(&journal_path(path))
+            .unwrap()
+            .requests
+            .get(question_id)
+            .and_then(|entry| entry.error.clone())
+    }
+
     #[test]
     fn question_ids_are_orca_message_ids_only() {
         for id in ["msg_0123456789ab", "msg_1", "msg_ABCDEF123456"] {
@@ -1129,7 +1328,7 @@ mod tests {
     #[test]
     fn invalid_question_body_is_rejected_before_anything_is_recorded() {
         let (guard, path) = home();
-        let big = "x".repeat(MAX_ORDINARY_REQUEST_BYTES + 1);
+        let big = "x".repeat(MAX_REQUEST_WRITE_BYTES + 1);
         let fetch = |_: &str, _: &str| {
             Ok(orca_mail::Question {
                 handle: HANDLE.to_owned(),
@@ -1439,6 +1638,221 @@ mod tests {
         .unwrap();
         assert_eq!(result["pending"], 1);
         assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(stored_error(&path, ID).as_deref(), Some("offline"));
+    }
+
+    #[test]
+    fn a_refused_connection_on_a_poll_is_a_hub_fault() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Err(io::ErrorKind::ConnectionRefused.into()),
+            |_, _| panic!("a refused poll must not wake"),
+            |_, _| panic!("a refused poll must not wake"),
+            |_, _, _, _, _| panic!("a refused poll must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(result["pending"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(
+            stored_error(&path, ID).as_deref(),
+            Some("hub_lookup_failed")
+        );
+    }
+
+    #[test]
+    fn a_busy_or_incomplete_poll_stays_pending_and_records_no_error() {
+        let (_guard, path) = home();
+        let mut waiting = entry(Phase::Queued, "original");
+        waiting.error = Some("reconciliation_required".to_owned());
+        seed(&path, ID, waiting);
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Err(io::ErrorKind::ResourceBusy.into()),
+            |_, _| panic!("a busy check must not wake"),
+            |_, _| panic!("a busy check must not wake"),
+            |_, _, _, _, _| panic!("a busy check must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(
+            (&result["pending"], &result["uncertain"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        // The busy result records nothing. An older fault stays until a later poll succeeds.
+        assert_eq!(
+            stored_error(&path, ID).as_deref(),
+            Some("reconciliation_required")
+        );
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Err(io::ErrorKind::ResourceBusy.into()),
+            |_, _| panic!("a busy check must not wake"),
+            |_, _| panic!("a busy check must not wake"),
+            |_, _, _, _, _| panic!("a busy check must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(result["pending"], 1);
+        assert_eq!(stored_error(&path, ID), None);
+    }
+
+    #[test]
+    fn a_hub_error_on_a_queued_poll_stays_pending_and_records_its_name() {
+        for (phase, name) in [
+            (Phase::Queued, "reconciliation_required"),
+            (Phase::ReceiptPosted, "message_not_available"),
+            (Phase::ReceiptUncertain, "storage_unavailable"),
+            (Phase::ReceiptPosting, "forbidden"),
+        ] {
+            let (_guard, path) = home();
+            seed(&path, ID, entry(phase, "original"));
+            let result = sweep_with_ready(
+                &path,
+                |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, name)),
+                |_, _| panic!("a hub fault must not wake"),
+                |_, _| panic!("a hub fault must not wake"),
+                |_, _, _, _, _| panic!("a hub fault must not deliver"),
+            )
+            .unwrap();
+            assert_eq!(result["pending"], 1, "{name}");
+            assert_eq!(phase_of(&path, ID), phase, "{name}");
+            assert_eq!(stored_error(&path, ID).as_deref(), Some(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_hub_error_does_not_keep_a_body_an_id_or_a_token() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        let leaked = "see body msg_0123456789ab bearer-token";
+        sweep_with_ready(
+            &path,
+            |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, leaked)),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _, _, _, _| panic!("a hub fault must not deliver"),
+        )
+        .unwrap();
+        let code = stored_error(&path, ID).unwrap();
+        assert_eq!(code, "hub_lookup_failed");
+        assert!(!code.contains("body"));
+        assert!(!code.contains("msg_"));
+        assert!(!code.contains("token"));
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+    }
+
+    #[test]
+    fn a_question_id_is_not_a_hub_error_name() {
+        let error = io::Error::new(io::ErrorKind::InvalidData, "msg_abcdefghijkl");
+        let code = recorded_code(&error, true);
+        assert_eq!(code, "hub_lookup_failed");
+        assert!(!lookup_failure_line(&code, true).contains("msg_"));
+    }
+
+    #[test]
+    fn a_later_poll_clears_the_recorded_hub_error() {
+        let (_guard, path) = home();
+        let mut waiting = entry(Phase::Queued, "original");
+        waiting.error = Some("reconciliation_required".to_owned());
+        seed(&path, ID, waiting.clone());
+        let result = sweep_with_ready(
+            &path,
+            |_, _| Ok(None),
+            |_, _| panic!("no answer must not wake"),
+            |_, _| panic!("no answer must not check the destination"),
+            |_, _, _, _, _| panic!("no answer must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(result["pending"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(stored_error(&path, ID), None);
+
+        waiting.error = Some("storage_unavailable".to_owned());
+        seed(&path, ID, waiting);
+        let result = sweep_with_ready(
+            &path,
+            |_, _| answer("the linked answer"),
+            |_, _| panic!("a chat that is not ready must not wake"),
+            |_, _| Ok(false),
+            |_, _, _, _, _| panic!("a chat that is not ready must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(result["pending"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::Queued);
+        assert_eq!(stored_error(&path, ID), None);
+    }
+
+    #[test]
+    fn the_same_orca_error_prints_once_across_two_sweeps() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::ReceiptPosted, "original-1"));
+        let _ = take_lookup_lines();
+        let sweep = || {
+            sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("a destination fault must not wake"),
+                |_, _| Err(io::Error::other("orca_cli_unavailable")),
+                |_, _, _, _, _| panic!("a destination fault must not deliver"),
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let swept = sweep();
+            assert_eq!(swept["pending"], 1);
+            assert_eq!(phase_of(&path, ID), Phase::ReceiptPosted);
+            assert_eq!(
+                stored_error(&path, ID).as_deref(),
+                Some("orca_cli_unavailable")
+            );
+        }
+        let lines = take_lookup_lines();
+        assert_eq!(
+            lines,
+            vec![lookup_failure_line("orca_cli_unavailable", false)]
+        );
+    }
+
+    #[test]
+    fn diagnostics_shows_each_recorded_hub_code() {
+        let (_guard, path) = home();
+        seed(&path, ID, entry(Phase::Queued, "original"));
+        sweep_with_ready(
+            &path,
+            |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _| panic!("a hub fault must not wake"),
+            |_, _, _, _, _| panic!("a hub fault must not deliver"),
+        )
+        .unwrap();
+        assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+        let report = diagnostics(&path);
+        assert_eq!(report["errors"]["forbidden"], 1);
+        assert!(report["errors"].get("orca_unknown_outcome").is_none());
+
+        let mut orca = entry(Phase::Queued, "original-2");
+        orca.error = Some("orca_cli_unavailable".to_owned());
+        seed(&path, "msg_diagnostics01", orca);
+        let mut junk = entry(Phase::ReceiptPosted, "original-3");
+        junk.error = Some("Not a code".to_owned());
+        seed(&path, "msg_diagnostics02", junk);
+        let report = diagnostics(&path);
+        assert_eq!(report["errors"]["forbidden"], 1);
+        assert_eq!(report["errors"]["orca_cli_unavailable"], 1);
+        assert_eq!(report["errors"]["orca_unknown_outcome"], 1);
+    }
+
+    #[test]
+    fn a_hub_fault_names_the_hub_and_an_orca_fault_names_orca() {
+        let hub = lookup_failure_line("reconciliation_required", true);
+        assert!(hub.contains("hub"), "{hub}");
+        assert!(!hub.contains("Orca"), "{hub}");
+        assert!(!hub.contains("1.4.314"), "{hub}");
+        let orca = lookup_failure_line("orca_cli_unavailable", false);
+        assert!(orca.contains("Orca"), "{orca}");
+        assert!(orca.contains("1.4.314"), "{orca}");
     }
 
     #[test]
@@ -1483,6 +1897,467 @@ mod tests {
         assert_eq!(error.to_string(), "linked_answer_unavailable");
         assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
         drop(guard);
+    }
+
+    /// The chat stops on `pending`. The entry goes back to the sweep, which wakes the chat again.
+    #[test]
+    fn a_busy_hub_leaves_the_answer_pending_and_the_chat_gets_a_new_wake() {
+        let busy = |_: Pair<'_>, _: &str| Err(io::ErrorKind::ResourceBusy.into());
+        for (answer_only, wanted) in [(true, Phase::Queued), (false, Phase::ReceiptUncertain)] {
+            for completes in [false, true] {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::WakeAccepted, "original-1");
+                waiting.answer_only = answer_only;
+                seed(&path, ID, waiting);
+                let receipt = if completes {
+                    complete(&path, Some("fakechat"), busy, |_, _| {
+                        panic!("nothing to post")
+                    })
+                } else {
+                    let resend = |_: &str, _: &str| panic!("an ask with an original sends nothing");
+                    ask_with(&path, "grok-bot", ID, fetch_ok, resend, busy)
+                }
+                .unwrap();
+                assert_eq!(receipt["state"], "pending");
+                assert_eq!(phase_of(&path, ID), wanted);
+                let woken = RefCell::new(0);
+                let swept = sweep_with_ready(
+                    &path,
+                    |_, _| answer("the linked answer"),
+                    |_, _| {
+                        *woken.borrow_mut() += 1;
+                        Ok(())
+                    },
+                    |_, _| Ok(true),
+                    |_, _, _, _, _| panic!("nothing was posted"),
+                )
+                .unwrap();
+                assert_eq!((woken.into_inner(), &swept["pending"]), (1, &json!(1)));
+                assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+            }
+        }
+    }
+
+    /// A hub fault is not a missing answer. The caller still receives it.
+    #[test]
+    fn a_hub_fault_after_a_wake_rearms_the_chat_and_keeps_the_cause() {
+        let forbidden =
+            |_: Pair<'_>, _: &str| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden"));
+        for (answer_only, wanted) in [(true, Phase::Queued), (false, Phase::ReceiptUncertain)] {
+            for completes in [false, true] {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::WakeAccepted, "original-1");
+                waiting.answer_only = answer_only;
+                seed(&path, ID, waiting);
+                let error = if completes {
+                    complete(&path, Some("fakechat"), forbidden, |_, _| {
+                        panic!("a hub fault must not post")
+                    })
+                } else {
+                    ask_with(
+                        &path,
+                        "grok-bot",
+                        ID,
+                        fetch_ok,
+                        |_, _| panic!("a hub fault must not send"),
+                        forbidden,
+                    )
+                }
+                .unwrap_err();
+                assert_eq!(error.to_string(), "forbidden");
+                assert_eq!(phase_of(&path, ID), wanted);
+                assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+
+                let mut aged = load(&journal_path(&path))
+                    .unwrap()
+                    .requests
+                    .remove(ID)
+                    .unwrap();
+                aged.updated_at = 0;
+                seed(&path, ID, aged);
+                let polls = AtomicUsize::new(0);
+                let wakes = AtomicUsize::new(0);
+                for _ in 0..2 {
+                    let swept = sweep_with_ready(
+                        &path,
+                        |_, _| {
+                            polls.fetch_add(1, Ordering::SeqCst);
+                            answer("the linked answer")
+                        },
+                        |_, _| {
+                            wakes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_, _| Ok(true),
+                        |_, _, _, _, _| panic!("an unclaimed answer must not be posted"),
+                    )
+                    .unwrap();
+                    assert_eq!(swept["uncertain"], 0);
+                }
+                assert_eq!(polls.load(Ordering::SeqCst), 1);
+                assert_eq!(wakes.load(Ordering::SeqCst), 1);
+                assert_eq!(phase_of(&path, ID), Phase::WakeAccepted);
+                assert_eq!(stored_error(&path, ID), None);
+            }
+        }
+    }
+
+    /// The sweep can read the answer. The bot process cannot. Wakes must stop.
+    #[test]
+    fn a_hub_fault_in_the_bot_stops_wakes_at_max_attempts() {
+        let (_guard, path) = home();
+        let mut waiting = entry(Phase::Queued, "original-1");
+        waiting.answer_only = true;
+        seed(&path, ID, waiting);
+        let wakes = AtomicUsize::new(0);
+        let mut faults = 0usize;
+        for _ in 0..10 {
+            sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                |_, _| Ok(true),
+                |_, _, _, _, _| panic!("a wake must not post the answer"),
+            )
+            .unwrap();
+            match complete(
+                &path,
+                Some("fakechat"),
+                |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+                |_, _| panic!("a hub fault must not post"),
+            ) {
+                Err(error) if error.to_string() == "forbidden" => faults += 1,
+                Err(error) => assert_eq!(error.to_string(), "relay_answer_not_ready"),
+                Ok(receipt) => panic!("the bot accepted a failed poll: {receipt}"),
+            }
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+        assert_eq!(faults, usize::from(MAX_ATTEMPTS));
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        assert_eq!(diagnostics(&path)["errors"]["forbidden"], 1);
+    }
+
+    /// Busy counts toward the same cap. The caller still receives `pending`.
+    #[test]
+    fn a_busy_bot_poll_stops_wakes_at_max_attempts() {
+        fn forbidden() -> io::Error {
+            io::Error::new(io::ErrorKind::InvalidData, "forbidden")
+        }
+        fn busy() -> io::Error {
+            io::ErrorKind::ResourceBusy.into()
+        }
+        let sequences: [&[fn() -> io::Error]; 2] = [
+            &[forbidden, forbidden, busy, forbidden],
+            &[busy, busy, busy, busy, busy, busy],
+        ];
+        for completes in [false, true] {
+            for sequence in sequences {
+                let (_guard, path) = home();
+                let mut waiting = entry(Phase::Queued, "original-1");
+                waiting.answer_only = true;
+                seed(&path, ID, waiting);
+                let wakes = AtomicUsize::new(0);
+                let polls = AtomicUsize::new(0);
+                let mut capped = false;
+                for _ in 0..10 {
+                    sweep_with_ready(
+                        &path,
+                        |_, _| answer("the linked answer"),
+                        |_, _| {
+                            wakes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_, _| Ok(true),
+                        |_, _, _, _, _| panic!("an unclaimed answer must not be posted"),
+                    )
+                    .unwrap();
+                    let before = polls.load(Ordering::SeqCst);
+                    let poll = |_: Pair<'_>, _: &str| {
+                        let index = polls.fetch_add(1, Ordering::SeqCst);
+                        assert!(
+                            index < sequence.len(),
+                            "the bot polled past the given results"
+                        );
+                        Err(sequence[index]())
+                    };
+                    let outcome = if completes {
+                        complete(&path, Some("fakechat"), poll, |_, _| {
+                            panic!("a failed poll must not post")
+                        })
+                    } else {
+                        ask_with(
+                            &path,
+                            "grok-bot",
+                            ID,
+                            fetch_ok,
+                            |_, _| panic!("a recorded original must not send"),
+                            poll,
+                        )
+                    };
+                    if polls.load(Ordering::SeqCst) == usize::from(MAX_ATTEMPTS)
+                        && before < usize::from(MAX_ATTEMPTS)
+                    {
+                        let receipt = outcome.expect("a busy poll at the cap stays pending");
+                        assert_eq!(receipt["state"], "pending");
+                        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+                        capped = true;
+                    }
+                }
+                assert!(capped, "the cap poll did not run");
+                assert_eq!(wakes.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+                assert_eq!(polls.load(Ordering::SeqCst), usize::from(MAX_ATTEMPTS));
+                assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+                let code = recorded_code(&busy(), true);
+                assert_eq!(stored_error(&path, ID).as_deref(), Some(code.as_str()));
+                assert_eq!(diagnostics(&path)["errors"][&code], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_queued_entry_that_used_every_wake_goes_to_review() {
+        for (stored, wanted) in [
+            (None, "hub_lookup_failed"),
+            (Some("check_incomplete"), "check_incomplete"),
+        ] {
+            let (_guard, path) = home();
+            let mut spent = entry(Phase::Queued, "original-1");
+            spent.answer_only = true;
+            spent.attempts = MAX_ATTEMPTS;
+            spent.error = stored.map(str::to_owned);
+            seed(&path, ID, spent);
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("no wake is left"),
+                |_, _| panic!("no wake is left to check a destination for"),
+                |_, _, _, _, _| panic!("nothing was posted"),
+            )
+            .unwrap();
+            assert_eq!(
+                (&swept["pending"], &swept["uncertain"]),
+                (&json!(0), &json!(1))
+            );
+            assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+            assert_eq!(stored_error(&path, ID).as_deref(), Some(wanted));
+        }
+    }
+
+    #[test]
+    fn a_busy_wait_name_becomes_the_review_code() {
+        for name in [
+            "check_incomplete",
+            "wait_busy",
+            "observation_budget_exhausted",
+            "wait_already_active",
+        ] {
+            let (_guard, path) = home();
+            let mut waiting = entry(Phase::WakeAccepted, "original-1");
+            waiting.attempts = MAX_ATTEMPTS;
+            seed(&path, ID, waiting);
+            let reply = json!({"result":{"isError":true,
+                "content":[{"type":"text","text":json!({"error":name}).to_string()}]}});
+            let receipt = complete(
+                &path,
+                Some("fakechat"),
+                |_, _| Err(stdio_mcp::tool_call_error("p-999k_wait", &reply).unwrap()),
+                |_, _| panic!("nothing to post"),
+            )
+            .unwrap();
+            assert_eq!(receipt["state"], "pending", "{name}");
+            assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain, "{name}");
+            assert_eq!(diagnostics(&path)["errors"][name], 1, "{name}");
+        }
+    }
+
+    /// An Orca delivery code and a hub code share one field. Only a code that Orca cannot have
+    /// stored goes away.
+    #[test]
+    fn an_empty_poll_clears_a_claimed_hub_error_and_a_busy_poll_keeps_it() {
+        for (code, cleared) in [
+            ("forbidden", true),
+            ("hub_lookup_failed", true),
+            ("orca_cli_unavailable", false),
+            ("runtime_unavailable", false),
+        ] {
+            for (updated_at, wanted) in [(now(), Phase::Claimed), (0, Phase::AnswerUncertain)] {
+                let (_guard, path) = home();
+                let mut claimed = entry(Phase::Claimed, "original-1");
+                claimed.error = Some(code.to_owned());
+                claimed.updated_at = updated_at;
+                seed(&path, ID, claimed);
+                let sweep = |busy: bool| {
+                    sweep_with_ready(
+                        &path,
+                        |_, _| {
+                            if busy {
+                                Err(io::ErrorKind::ResourceBusy.into())
+                            } else {
+                                Ok(None)
+                            }
+                        },
+                        |_, _| panic!("a claimed answer needs no wake"),
+                        |_, _| panic!("a claimed answer needs no destination"),
+                        |_, _, _, _, _| panic!("no answer to compare"),
+                    )
+                    .unwrap()
+                };
+                assert_eq!(sweep(true)["pending"], 1, "{code}");
+                assert_eq!(phase_of(&path, ID), Phase::Claimed, "{code}");
+                assert_eq!(stored_error(&path, ID).as_deref(), Some(code));
+                assert_eq!(sweep(false)["uncertain"], 1, "{code}");
+                assert_eq!(phase_of(&path, ID), wanted, "{code}");
+                assert_eq!(
+                    stored_error(&path, ID).as_deref(),
+                    (!cleared).then_some(code),
+                    "{code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_hub_does_not_send_a_claimed_answer_to_review() {
+        let (_guard, path) = home();
+        let sweep = |error: io::ErrorKind| {
+            let mut claimed = entry(Phase::Claimed, "original-1");
+            claimed.updated_at = 0;
+            seed(&path, ID, claimed);
+            let result = sweep_with_ready(
+                &path,
+                |_, _| Err(error.into()),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _, _, _, _| panic!("no answer to compare"),
+            )
+            .unwrap();
+            (result, phase_of(&path, ID))
+        };
+        let (result, phase) = sweep(io::ErrorKind::ResourceBusy);
+        assert_eq!((&result["pending"], phase), (&json!(1), Phase::Claimed));
+        let (result, phase) = sweep(io::ErrorKind::Other);
+        assert_eq!((&result["uncertain"], phase), (&json!(1), Phase::Claimed));
+        assert_eq!(
+            stored_error(&path, ID).as_deref(),
+            Some("hub_lookup_failed")
+        );
+    }
+
+    #[test]
+    fn a_hub_fault_after_a_claim_keeps_the_claim_and_verifies_once() {
+        let (_guard, path) = home();
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.updated_at = 0;
+        seed(&path, ID, claimed);
+        let fault = || {
+            sweep_with_ready(
+                &path,
+                |_, _| Err(io::Error::new(io::ErrorKind::InvalidData, "forbidden")),
+                |_, _| panic!("a claimed answer needs no wake"),
+                |_, _| panic!("a claimed answer needs no destination"),
+                |_, _, _, _, _| panic!("a hub fault must not verify a delivery"),
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let swept = fault();
+            assert_eq!(
+                (&swept["pending"], &swept["uncertain"]),
+                (&json!(0), &json!(1))
+            );
+            assert_eq!(phase_of(&path, ID), Phase::Claimed);
+            assert_eq!(stored_error(&path, ID).as_deref(), Some("forbidden"));
+            assert_eq!(
+                load(&journal_path(&path)).unwrap().requests[ID].updated_at,
+                0
+            );
+        }
+        let polls = AtomicUsize::new(0);
+        let verifies = AtomicUsize::new(0);
+        for round in 0..2 {
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    answer("the linked answer")
+                },
+                |_, _| panic!("verification must not wake"),
+                |_, _| panic!("verification must not check a destination"),
+                |_, _, _, _, body| {
+                    verifies.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(body, "the linked answer");
+                    Ok(orca_mail::Delivery::Confirmed)
+                },
+            )
+            .unwrap();
+            let delivered = if round == 0 { 1 } else { 0 };
+            assert_eq!(swept["delivered"], delivered);
+        }
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert_eq!(verifies.load(Ordering::SeqCst), 1);
+        assert_eq!(phase_of(&path, ID), Phase::Answered);
+        assert_eq!(stored_error(&path, ID), None);
+    }
+
+    /// A good poll retires the hub cause. A failed delivery check still prints once.
+    #[test]
+    fn a_good_poll_clears_a_claimed_hub_error_and_an_orca_fault_prints_once() {
+        let (_guard, path) = home();
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.error = Some("forbidden".to_owned());
+        claimed.updated_at = 0;
+        seed(&path, ID, claimed);
+        let swept = sweep_with_ready(
+            &path,
+            |_, _| answer("the linked answer"),
+            |_, _| panic!("verification must not wake"),
+            |_, _| panic!("verification must not check a destination"),
+            |_, _, _, _, body| {
+                assert_eq!(body, "the linked answer");
+                Ok(orca_mail::Delivery::Pending)
+            },
+        )
+        .unwrap();
+        assert_eq!(swept["uncertain"], 1);
+        assert_eq!(phase_of(&path, ID), Phase::AnswerUncertain);
+        assert_eq!(stored_error(&path, ID), None);
+        assert!(diagnostics(&path)["errors"].get("forbidden").is_none());
+
+        let mut claimed = entry(Phase::Claimed, "original-1");
+        claimed.error = Some("forbidden".to_owned());
+        claimed.updated_at = now();
+        seed(&path, ID, claimed);
+        let _ = take_lookup_lines();
+        let checks = AtomicUsize::new(0);
+        for _ in 0..2 {
+            let swept = sweep_with_ready(
+                &path,
+                |_, _| answer("the linked answer"),
+                |_, _| panic!("verification must not wake"),
+                |_, _| panic!("verification must not check a destination"),
+                |_, _, _, _, _| {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Err(io::Error::other("orca_cli_unavailable"))
+                },
+            )
+            .unwrap();
+            assert_eq!(swept["uncertain"], 1);
+            assert_eq!(phase_of(&path, ID), Phase::Claimed);
+            assert_eq!(
+                stored_error(&path, ID).as_deref(),
+                Some("orca_cli_unavailable")
+            );
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            take_lookup_lines(),
+            vec![lookup_failure_line("orca_cli_unavailable", false)]
+        );
+        assert!(diagnostics(&path)["errors"].get("forbidden").is_none());
+        assert_eq!(diagnostics(&path)["errors"]["orca_cli_unavailable"], 1);
     }
 
     fn complete(

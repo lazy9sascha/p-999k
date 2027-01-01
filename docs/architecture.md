@@ -244,6 +244,7 @@ linked answer and the original ACK in one transaction. [Configure the A2A receiv
 | Local MCP client | Connect an authorized session to the hub's private Unix socket and apply the optional peer filter. | `src/cloud/stdio_mcp.rs`, `src/cloud/stdio_peer.rs` |
 | Hub | Serve authenticated profiles over loopback HTTP and optional private Unix sockets. | `src/local_http.rs` |
 | Queue | Store messages, leases, replies, and acknowledgments in SQLite. | `src/lib.rs` |
+| Mailbox engine | Run the eight mailbox tools for the shared mailbox routes, Muse, Grok Bot and Dot. | `src/mailbox/engine.rs` |
 | Adapters | Apply profile-specific MCP, Events, and receiver behavior. | `src/adapters/`, `src/events/`, `src/receiver/` |
 | Runner | Supervise the hub and its selected tunnel or private companions. | `src/cloud/cloud_service.rs` |
 | Registrar | Reserve hosted addresses and provision Cloudflare routes and tunnels. | `src/bin/999k-registration.rs` |
@@ -273,13 +274,116 @@ adapter's mailbox policy, registration, and limits.
 A route whose policy is missing returns `404 profile_disabled`.
 `run` loads the configured profiles. `serve-hub` accepts explicit policy
 and registration paths. The older generic routes (`/mcp`, `/rpc/*`,
-and `/messages/send`) require `--auth-policy`.
+and `/messages/send`) require `--auth-policy`. A new message through
+`/messages/send` or the `p-999k_send` tool of `/mcp` obeys the body and
+`correlation_id` and `idempotency_key` limits of the mailbox tools. A linked message has the limit of
+an answer. A message above a limit gives `invalid_input`. The limits do not
+apply to a repeat with the idempotency key of a stored message.
 
 For sandbox use, named local profiles are registered from a dedicated private home and share the same mailbox handler. They are not in the built-in catalog and are never loaded by the runner. The explicit bounded loopback listener keeps them separate from built-in roles. See [local mailbox setup](configuration.md#stage-local-mailboxes).
+
+### Mailbox engine
+
+`src/mailbox/engine.rs` runs the eight mailbox tools for Codex Cloud, Cue, Instinct, `project-cli`, `orca-relay`, the named local mailboxes, Muse, Grok Bot and Dot. Each route gives the engine two things:
+
+| Part | Content |
+| --- | --- |
+| Adapter | `authorize(operations)` checks the credential and returns the mailbox, the peers that it can read and the peers that it can send to. `check_open()` fails when the caller cancelled the request or when the request ended. `waits()` gives the one count of blocking waits that all the routes of the hub share. |
+| Profile | Data only: the permitted tools, the reply table, the largest request for each recipient, the largest reply, whether `p-999k_wait` accepts `cursor`, whether `p-999k_send` accepts `conversation`, and the flags for old clients. The `envelope` flag keeps the nested `envelope` in the message of `p-999k_read` and `p-999k_wait`, and `sent_envelope` keeps it in the message of `p-999k_send`. |
+
+The hub does not start with a queue file that other users can read. The engine also checks the file at each call and during a wait, and gives HTTP 503 `auth_unavailable`. This check does not open the file. A process that closes a descriptor of a SQLite file loses its locks on that file. So the hub reads the queue file only through SQLite.
+
+The engine calls `authorize` at the start, before it returns a message, and after the write lock immediately before each commit. If a credential, a grant or a peer is revoked in that time, the engine stores nothing.
+
+For a profile with a reply table, `src/mailbox/deferred.rs` stores the reply, the ACK and the table row in one transaction, and reads the state from that table. If the table is absent, the tools that use it give `storage_unavailable`, and `999k doctor` gives `mailbox_not_prepared`.
+
+The Dot host keeps the work of its transport: the credential, the owner, strict JSON and Events. Its adapter reads the policy again at each check. A tool failure has the [common form](#error-names). A refusal of the policy during a call and a cancelled request keep a JSON-RPC `error`. A cancelled request always has the code `-32021`.
+
+The generic routes, `/receiver` and `/a2a` stay outside the engine.
+
+### Error names
+
+The mailbox tools give one name for each fault on every route:
+
+| Name | Fault |
+| --- | --- |
+| `invalid_fields` | An argument is unknown, missing or of a wrong type. An ID, a key or a mailbox name is blank, has a control character or is longer than 128 bytes. |
+| `invalid_body` | The body is blank or above the limit. |
+| `invalid_timeout` | `timeout_ms` is not a whole number from 0 through 10000. |
+| `forbidden` | The credential does not permit the operation, or the recipient is unknown or revoked. |
+| `message_not_available` | The caller cannot see the message. The error does not tell the reason. |
+| `reply_conflict` | The request already has a different answer. |
+| `reply_is_terminal` | The message is an answer, so it cannot have a reply. |
+| `terminal_answer_required` | `p-999k_confirm_terminal` accepts only an answer. |
+| `reconciliation_required` | The stored values do not agree. For a request, `p-999k_reply` refuses it, for example because it has an answer without an ACK, and a plain wait does not return it. For an unconfirmed linked message, the original has no ACK or a different conversation ID, and `p-999k_confirm_terminal` refuses it. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+| `conflict` | A different message already used the idempotency key. |
+| `wait_busy` | The mailbox or the hub has its maximum of blocking waits. |
+| `check_incomplete` | The request ended before the check was complete. |
+| `storage_unavailable` | The hub cannot use the queue now, or a stored value is damaged. |
+
+A tool failure is HTTP 200 with `result.isError: true`. The first text item is `{"error":"<name>"}`. `invalid_fields` is a JSON-RPC `error` with the code `-32602` and the name in `message`.
+
+`p-999k_inbox`, `p-999k_read_thread`, `cursor`, `conversation` and a send to a list have more names for their own arguments, for example `invalid_continuation`.
+
+### Tool failure counts
+
+The hub counts the failed calls of each mailbox and tool in memory, also for Muse, Grok Bot and Dot. A restart sets the counts to zero. `POST /status/tool-failures` with the body `{}` returns them:
+
+```json
+{"tool_failures":{"cue":{"p-999k_read":{"failures":4,"consecutive":3}}}}
+```
+
+- `failures` is the number of failed calls since the hub started.
+- `consecutive` is the number of failed calls after the last call that succeeded.
+- `unknown` replaces a tool name that is not one of the eight tools.
+
+A call without a valid credential, a cancelled call and a `wait_busy` do not count. They do not change `consecutive`. The counts contain no message, ID, token or path. Only the private Unix socket serves this path, and only to a process of the same user. All other listeners return `404 route_not_found`. `999k doctor` reads the counts when the hub has that socket.
 
 ### MCP tools
 
 The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999k_wait`, `p-999k_inbox`, `p-999k_reply`, `p-999k_recipients`, and `p-999k_confirm_terminal` (`src/mcp/mailbox_tools.rs`). `p-999k_send` also accepts `continue_from_message_id`. The policy decides which calls succeed.
+
+The results have one shape on every route:
+
+| Tool | Result |
+| --- | --- |
+| `p-999k_wait` | `state` is `message` or `timeout`. `message` is the message or null. |
+| `p-999k_read` | The message. |
+| `p-999k_reply` | `state` is `replied`. `reply_id` is the ID of the answer. `duplicate` is true for a repeat of the same call. |
+| `p-999k_send` to one recipient | `state` is `queued`. The other fields are `message_id`, `conversation_id`, `duplicate` and `message`. |
+
+A message has the fields `id`, `message_id`, `conversation_id`, `sender`, `recipient`, `body`, `correlation_id`, `in_reply_to`, `state`, `reply_id` and `created_at_ms`. An absent value is null. The shared routes also give the older nested `envelope` on `p-999k_send`, `p-999k_read` and `p-999k_wait`. Muse and Grok Bot give it on `p-999k_send` only. Dot does not give it. New clients do not need it.
+
+`state` in a message or an inbox entry has one meaning on every route:
+
+| `state` | Meaning |
+| --- | --- |
+| `pending` | An open request. `p-999k_wait` can return it, and `p-999k_reply` can accept an answer. |
+| `claimed` | A different worker holds the request. |
+| `acknowledged` | The request is complete without a stored answer. |
+| `replied` | The answer is stored. `reply_id` is its ID. |
+| `reply_received` | An answer to a request of this mailbox. The request has an ACK and both messages have the same conversation ID. A confirmed answer keeps this state. |
+| `reconciliation_required` | The stored values do not agree. For a request, `p-999k_reply` refuses it, for example because it has an answer without an ACK, and a plain wait does not return it. For an unconfirmed linked message, the original has no ACK or a different conversation ID, and `p-999k_confirm_terminal` refuses it. For Muse and Grok Bot, this state also replaces `claimed` and `acknowledged`. |
+
+On Dot, a request keeps the state `claimed` after its claim ends. On the shared routes, a request with an ended claim has the state `reconciliation_required`.
+
+`p-999k_wait` uses one check on every route (`src/open_mail.rs`). Open mail is not acknowledged, not claimed, not a dead letter, has no stored reply and has a permitted sender. A request with a linked answer without an ACK is not open mail.
+
+- With `in_reply_to`, it returns only the answer to that question. The question
+  has the same limits as for `p-999k_read`. `in_reply_to: null` is the same as
+  no `in_reply_to`. If the question has a blank body, a body above the
+  read limit or a damaged value that the route uses, the error is
+  `storage_unavailable`.
+- The error is `message_not_available` for a question that is unknown, that another mailbox sent, or that went to a revoked peer. `p-999k_read` gives the same error for such a message and for a dead letter. The error does not show which case applies.
+- On the engine routes, `p-999k_read`, `p-999k_reply` and `p-999k_confirm_terminal` check the sender of a message before they read its other values. A sender without access gives `message_not_available` for a request, an answer, a dead letter and a damaged message. `continue_from_message_id` gives the same error for a message that this mailbox cannot read.
+- Without it, it returns the oldest open request and never an answer. A client that sends a question must keep its message ID.
+- Dot accepts `cursor`, the ID of a received answer. It has an effect only with `in_reply_to`.
+- An answer has one rule on every route. The recipient of the question sent it, the question has an ACK, and the conversation and the correlation match. `p-999k_reply` stores all of this in one transaction. A linked message without the ACK or the conversation is not an answer. The wait ends with a timeout, `p-999k_read` and `p-999k_inbox` show `reconciliation_required`, and `p-999k_confirm_terminal` refuses it.
+- If the recipient linked two messages to a question that has an ACK, the error is `reconciliation_required`. The wait does not select one of them. A confirmed message counts too.
+- An empty result means that the check read all open mail, also with `timeout_ms: 0`. If the request ends first, the error is `check_incomplete`.
+- A wait with a `timeout_ms` above 0 is a blocking wait. One mailbox can have one blocking wait without `in_reply_to`. All blocking waits of the hub together can use 8 of its 16 HTTP workers, so the other calls always have a worker. A wait above one of these limits immediately gives `wait_busy`. The end of a call gives its place back, also after a cancellation. If a writer holds an exclusive lock on the queue at that time, the place can stay in use until the lock ends, for a maximum of about 5 seconds. No other wait can read the queue during that lock.
+- A check with `timeout_ms: 0` is not a blocking wait. It never gives `wait_busy`, and it operates during the blocking waits.
+- Without `in_reply_to`, it skips a request with a damaged value. With `in_reply_to`, a damaged question or answer gives an error. Muse, Grok Bot and Dot do not use the creation time or the idempotency key, so a damaged value there does not hide a row. A Dot conversation message is the exception for the key. `999k doctor` counts the skipped rows that have a permitted sender.
 
 `p-999k_inbox` defaults to received mail (`scope: inbox`) in newest-first queue order. Use `scope: all` for sent and received mail together, or `order: oldest` to reverse the order. Optional `query` matches a literal substring of 1–256 characters in the message body, ignoring ASCII letter case. Results contain metadata. Use `p-999k_read` with a received message ID or `p-999k_read_thread` with its `conversation_id` to read bodies.
 
@@ -292,25 +396,37 @@ The mailbox tools are `p-999k_send`, `p-999k_read`, `p-999k_read_thread`, `p-999
 
 `limit` defaults to 20 and accepts 1–50. Pass `next_continuation` as `continuation` with the same scope, query, and order until it is null. A page can be short or empty while older or newer matches remain. Start from the first page after changing a filter or upgrading from an older release. Listing and search leave delivery state untouched.
 
+On the engine routes, an inbox page skips a received message with a damaged value or a blank body. For Muse, Grok Bot and Dot, this includes a damaged `reply_id` in the reply table. A fault of the table itself is an error.
+
+`p-999k_read_thread` does not read the reply table. It skips a message with a damaged value, a blank body or an ID that it cannot use as a cursor. The page stays full. `continue_from_message_id` refuses a message with a blank body, but a repeat of an accepted send still succeeds, unless the stored body has no bytes.
+
+A page waits for a short write of another mailbox. The wait for a lock ends after 5 seconds or with the request. If the lock stays, the page gives a storage error, never an empty list.
+
 The tool list grows between versions. Clients check `tools/list` at runtime for the tools they need, never a fixed count.
 
-Muse and Grok use `result.isError: true` for tool failures. Parse the first text item as JSON and read its `error` reason.
+Every mailbox route uses `result.isError: true` for tool failures. Parse the first text item as JSON and read its `error` reason.
 HTTP authentication and framing failures remain separate.
 
 Muse, Grok, Dot, Codex, and shared local mailbox routes use the rmcp Streamable HTTP transport.
 Muse and Grok clients must send `Accept: application/json, text/event-stream` and use string or signed 64-bit integer request IDs.
-Muse and Grok apply an authenticated cancellation only after rmcp accepts the notification.
+Muse and Grok apply an authenticated cancellation only after rmcp accepts the notification. A closed connection also ends the call.
 Dot serves its mailbox tools and configured Events on the same route.
 The opt-in generic MCP routes use rmcp core dispatch behind a separate HTTP adapter.
 
 ### Mailbox body limits
 
-The Muse and GrokBot adapters accept decoded request and reply bodies up
-to 16 KiB (16384 UTF-8 bytes). They apply this limit during mailbox
-observation and reply. The HTTP envelope allows extra bytes for fields
-and JSON escaping. These limits apply to the 999K adapters.
+The limits are in UTF-8 bytes of the decoded body. The HTTP envelope allows
+extra bytes for fields and JSON escaping.
 
-The Codex MCP send tool accepts up to 8 KiB (8192 UTF-8 bytes) per request. The shared Codex request reader uses the same bound. Terminal replies can hold up to 16 KiB.
+| Limit | Bytes | Where |
+| --- | --- | --- |
+| Read a request or an answer | 16384 | Every mailbox tool, `999k doctor` and the Events delivery (`MAX_BODY_READ_BYTES`) |
+| Send a request to Muse or GrokBot, from Muse or GrokBot | 16384 | `p-999k_send` |
+| Send any other request | 8192 | `p-999k_send`, `999k ask` and the relay (`MAX_REQUEST_WRITE_BYTES`) |
+| Store a reply | 16384, or 8192 for Dot | `p-999k_reply` |
+
+`/receiver` has no read limit of its own.
+A send has a smaller limit than a read, because the readers of 0.3.19 refuse a larger request. After a rollback to 0.3.19, they could not show it.
 
 ### Queue schema essentials
 
@@ -355,8 +471,9 @@ and inbox tools leave delivery state unchanged. A reply stores the answer and
 acknowledges the original in one SQLite transaction. The sender can
 acknowledge the answer separately with `p-999k_confirm_terminal`.
 Delivery to an Orca project chat happens after the relay reads the linked
-reply. A permitted send to the caller's own mailbox uses the same delivery
-rules. Recipient discovery can omit the caller or require a grant.
+reply. `p-999k_send` refuses the caller's own mailbox with `forbidden`, and
+`p-999k_recipients` never lists it. The generic routes accept a permitted send
+to the caller's own mailbox with the same delivery rules.
 
 For leased requests, the next claim moves an ordinary request to
 `dead_lettered` after five expired attempts. The queue keeps the stored request and its metadata. [Inspect dead-lettered requests](configuration.md#dead-letter-inspection)
@@ -398,6 +515,8 @@ can be hosted or under your control. [HTTPS ingress and TLS](tunnels.md#use-your
 | --- | --- |
 | Same reply sent again for the same original | The queue returns the existing reply. |
 | Different reply for an already answered original | The hub returns `reply_conflict`. |
+| Reply to a request that a worker holds, or that has an answer from a different path | The hub returns `reconciliation_required` and stores nothing. |
+| Different message with a used idempotency key | The hub returns `conflict`. |
 | Transaction fails mid-way | Nothing is stored. Retry is safe. |
 | Hub restarts | Replies and ACKs survive. Delivery skips answered requests. |
 | Send repeated with the same idempotency key | Stored once. |
@@ -496,6 +615,7 @@ A valid triage record is not proof of a connection. For example, the [Vooy candi
 | SQLite persistence | `tests/queue_journal.rs` |
 | Muse read, reply, ACK, rollback, mailbox scope | `tests/muse_mailbox.rs` |
 | Grok Bot UTF-8 body boundaries and reply replay | `tests/grok_mailbox.rs` |
+| The results of the eight tools on each route | `tests/mailbox_contract.rs` |
 | Bearer and policy checks | unit tests in `src/auth.rs` and `src/local_http.rs` |
 | Grok Bot wake | `src/adapters/grok_bot/grok_wake_tests.rs` |
 

@@ -102,6 +102,25 @@ exit "${FAKE_EXIT:-0}"
         assert!(!self.home.path().join("args").exists(), "{case}");
     }
 
+    /// Both paths must stay pending, without an Orca reply.
+    fn check_pending(&self, case: &str) {
+        for forward in [false, true] {
+            let mut cmd = self.command(&self.id);
+            if forward {
+                cmd.args(["--orca-question-id", "question"]);
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{case}");
+            assert!(out.stderr.is_empty(), "{case}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+                json!({"state":"pending","original_id":self.id,"linked_reply_id":null,"orca_replied":false}),
+                "{case}"
+            );
+        }
+        assert!(!self.home.path().join("args").exists(), "{case}");
+    }
+
     fn check_call(&self) {
         let args = fs::read_to_string(self.home.path().join("args")).unwrap();
         let args: Vec<_> = args.lines().collect();
@@ -225,6 +244,23 @@ fn poll_observes_a_later_reply() {
 #[test]
 fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
     for (case, sql) in [
+        (
+            "binary body",
+            "UPDATE messages SET body=x'00ff' WHERE id=?1",
+        ),
+        (
+            "oversized body",
+            "UPDATE messages SET body=printf('%.*c',16385,'a') WHERE id=?1",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let reply = f.answer();
+        f.corrupt(sql, &reply);
+        f.check_refused(case, "invalid_linked_reply");
+    }
+    for (case, sql) in [
+        ("empty body", "UPDATE messages SET body='' WHERE id=?1"),
+        ("only spaces", "UPDATE messages SET body='   ' WHERE id=?1"),
         ("wrong peer", "UPDATE messages SET sender='cue' WHERE id=?1"),
         (
             "wrong recipient",
@@ -242,15 +278,6 @@ fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
             "other conversation",
             "UPDATE messages SET conversation_id='other' WHERE id=?1",
         ),
-        ("empty body", "UPDATE messages SET body='' WHERE id=?1"),
-        (
-            "binary body",
-            "UPDATE messages SET body=x'00ff' WHERE id=?1",
-        ),
-        (
-            "oversized body",
-            "UPDATE messages SET body=printf('%.*c',16385,'a') WHERE id=?1",
-        ),
         (
             "rpc reply",
             "INSERT INTO rpc_requests(message_id) VALUES (?1)",
@@ -259,7 +286,7 @@ fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
         let mut f = Fixture::new();
         let reply = f.answer();
         f.corrupt(sql, &reply);
-        f.check_refused(case, "invalid_linked_reply");
+        f.check_pending(case);
     }
     for (case, sql) in [
         (
@@ -278,34 +305,38 @@ fn recovery_loop_relay_wait_refuses_an_invalid_linked_reply() {
         let mut f = Fixture::new();
         f.answer();
         f.corrupt(sql, &f.id);
-        f.check_refused(case, "invalid_linked_reply");
+        f.check_pending(case);
     }
 }
 
 #[test]
 fn recovery_loop_relay_wait_never_picks_among_several_linked_replies() {
-    // A wrong peer arrives first and the expected peer answers later.
+    // A row from another sender is not a candidate and does not add to the count.
     let mut f = Fixture::new();
-    for sender in ["cue", "dot"] {
-        f.queue
-            .send(envelope(sender, "codex-cloud", BODY, Some(f.id.clone())))
-            .unwrap();
-    }
-    let lease = f
-        .queue
-        .receive("dot", Duration::from_secs(30))
-        .unwrap()
-        .unwrap();
-    f.queue.ack("dot", &f.id, &lease.receipt).unwrap();
-    f.check_refused("wrong reply first", "ambiguous_linked_reply");
-
-    // A valid atomic answer does not hide a second linked message.
-    let mut f = Fixture::new();
-    f.answer();
+    let reply = f.answer();
     f.queue
         .send(envelope("cue", "codex-cloud", BODY, Some(f.id.clone())))
         .unwrap();
-    f.check_refused("valid reply first", "ambiguous_linked_reply");
+    let out = f
+        .command(&f.id)
+        .args(["--orca-question-id", "question"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        json!({"state":"answered","original_id":f.id,"linked_reply_id":reply,"orca_replied":true})
+    );
+    f.check_call();
+
+    // A valid atomic answer does not hide a second row from the original recipient.
+    let mut f = Fixture::new();
+    f.answer();
+    f.queue
+        .send(envelope("dot", "codex-cloud", BODY, Some(f.id.clone())))
+        .unwrap();
+    f.check_refused("two candidates", "ambiguous_linked_reply");
 }
 
 #[test]
@@ -340,4 +371,49 @@ fn accepts_an_atomic_answer_with_the_original_correlation() {
         json!({"state":"answered","original_id":f.id,"linked_reply_id":reply,"orca_replied":true})
     );
     f.check_call();
+}
+
+/// An answer that the mailbox no longer offers to `999k ask` is not relayed.
+#[test]
+fn an_answer_that_is_no_longer_open_stays_pending() {
+    for (case, sql) in [
+        (
+            "confirmed answer",
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1",
+        ),
+        (
+            "dead-lettered answer",
+            "UPDATE messages SET dead_lettered_at_ms=1 WHERE id=?1",
+        ),
+        (
+            "claimed answer",
+            "UPDATE messages SET attempts=1 WHERE id=?1",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let reply = f.answer();
+        f.corrupt(sql, &reply);
+        f.check_pending(case);
+    }
+}
+
+/// A targeted `p-999k_wait` refuses a damaged original, also before an answer exists.
+#[test]
+fn a_damaged_original_is_an_error() {
+    for (case, sql) in [
+        ("blank original", "UPDATE messages SET body=' ' WHERE id=?1"),
+        (
+            "oversized original",
+            "UPDATE messages SET body=printf('%.*c',16385,'a') WHERE id=?1",
+        ),
+    ] {
+        for answered in [true, false] {
+            let mut f = Fixture::new();
+            if answered {
+                f.answer();
+            }
+            f.corrupt(sql, &f.id);
+            f.check_refused(case, "storage_unavailable");
+        }
+    }
 }

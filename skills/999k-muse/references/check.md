@@ -34,7 +34,7 @@ Success:
   - read-only inbox check: `p-999k_inbox`
   - send, if the policy allows `send`: `p-999k_send`, `p-999k_recipients`
 
-Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `403` when the policy does not allow it. Report missing tools by name. Do not guess.
+Extra tools such as `p-999k_read_thread` are normal. A listed tool can still return `forbidden` when the policy does not allow it. Report missing tools by name. Do not guess.
 
 ## 3. Loopback vs public
 
@@ -46,12 +46,12 @@ Run the same two calls against `http://127.0.0.1:<port>/muse/mcp` on the hub mac
 | ok | fails | Tunnel or public URL problem, not the app. The tunnel URL may have changed: ask the owner for the current one. |
 | fails | fails | Hub problem. See the table below. |
 
-Authentication and tool errors contain JSON. rmcp can also return plain text for invalid HTTP or malformed input. An HTML page came from a tunnel or proxy.
+Tool failures return HTTP 200 and `result.isError: true`. Parse the first text item as JSON for the reason. Authentication errors contain JSON. rmcp can also return plain text for invalid HTTP or malformed input. An HTML page came from a tunnel or proxy.
 
 | Response | Meaning |
 | --- | --- |
 | `401` | Missing, wrong, or revoked token. |
-| `403` JSON | Token is valid, but the operation, sender, or mailbox is not allowed. `p-999k_recipients` needs `send`. |
+| `result.isError: true` with `forbidden` | HTTP status is 200. The policy blocks the operation or peer. `p-999k_recipients` needs `send`. |
 | `404 profile_disabled` | The hub did not load this agent's policy. Owner restarts `run`. |
 | `404 route_not_found` | Wrong path. Use `/muse/mcp`. |
 | `405 post_required` | Only POST works. |

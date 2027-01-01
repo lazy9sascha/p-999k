@@ -4,24 +4,28 @@ use crate::mcp_sdk;
 use catalog::Adapter;
 
 use crate::auth::{self, Operation, Principal};
+use p_999k::mailbox_waits::{MAX_BLOCKING_WAITS, WaitRooms};
 use p_999k::{
     DeadLetterInspection, Envelope, Error, Outcome, Queue, mailbox_catalog as catalog,
     mailbox_generation,
 };
-use p_999k::{mcp_request::check_streamable_mailbox_body, muse_mailbox};
-use serde::{Deserialize, de::DeserializeOwned};
+use p_999k::{
+    mailbox_tools::generic_message_is_writable, mcp_request::check_streamable_mailbox_body,
+    muse_mailbox,
+};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{File, OpenOptions},
     io::{self, Write},
     net::{Ipv4Addr, TcpListener},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 pub mod a2a_inbound;
@@ -32,7 +36,7 @@ mod dot_wire;
 mod muse;
 #[cfg(test)]
 mod tests;
-use muse::{MuseState, dispatch_muse, send_registered};
+use muse::{MuseState, dispatch_muse};
 pub use muse::{check_muse, prepare_muse};
 pub(crate) mod demo;
 mod transport;
@@ -44,7 +48,8 @@ use transport::{
     Fault, Input, MAX_HEADERS, ProfileHandler, ProfileListener, ProfileStream, WireResponse,
     serve_profile_listeners,
 };
-const MAX_HTTP_CONNECTION_WORKERS: usize = 8;
+const MAX_HTTP_CONNECTION_WORKERS: usize = 16;
+const _: () = assert!(MAX_BLOCKING_WAITS * 2 == MAX_HTTP_CONNECTION_WORKERS);
 const MAX_BODY: usize = 16384;
 // The managed hub ticks the Orca relay drain on its own thread.
 const RELAY_DRAIN_INTERVAL: Duration = Duration::from_secs(5);
@@ -55,7 +60,6 @@ const MAX_MUSE_ENVELOPE: usize = catalog::default_body_limit(MAX_HEADERS);
 mod grok_bot;
 pub(crate) use grok_bot::validate_grok_setup_policy;
 pub use grok_bot::{check_grok, prepare_grok};
-use p_999k::inbox_page;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestBody {
@@ -135,26 +139,6 @@ fn mapped(error: Error) -> Fault {
         Error::StaleReceipt => (409, "stale_receipt"),
         Error::Database(_) => (503, "storage_unavailable"),
         Error::Json(_) | Error::Schema(_) => (500, "internal_error"),
-    }
-}
-// Keep the same hidden/not-found response as each adapter's existing boundary.
-pub(crate) fn terminal_confirmation_fault(error: Error, mapped: fn(Error) -> Fault) -> Fault {
-    match error {
-        Error::Invalid("terminal_answer_required") => (400, "terminal_answer_required"),
-        Error::Invalid("existing_claim_requires_reconciliation") => {
-            (409, "existing_claim_requires_reconciliation")
-        }
-        Error::Invalid("invalid_terminal_relationship") => mapped(Error::NotFound),
-        other => mapped(other),
-    }
-}
-
-// Deferred adapters have their own exact-read body and field limits. Confirm
-// must not expose an ID that exact read would conceal.
-pub(crate) fn terminal_observation_fault(error: Fault) -> Fault {
-    match error.1 {
-        "message_not_available" | "invalid_identifier" | "invalid_body" => (404, "not_found"),
-        _ => error,
     }
 }
 
@@ -245,19 +229,19 @@ fn send_message(
     principal.operation(Operation::Send)?;
     principal.identity(&body.sender)?;
     principal.target(&body.recipient)?;
-    serde_json::to_value(
-        queue
-            .send(Envelope {
-                sender: body.sender,
-                recipient: body.recipient,
-                body: body.body,
-                correlation_id: body.correlation_id,
-                in_reply_to: body.in_reply_to,
-                idempotency_key: body.idempotency_key,
-            })
-            .map_err(mapped)?,
-    )
-    .map_err(|_| (500, "internal_error"))
+    let envelope = Envelope {
+        sender: body.sender,
+        recipient: body.recipient,
+        body: body.body,
+        correlation_id: body.correlation_id,
+        in_reply_to: body.in_reply_to,
+        idempotency_key: body.idempotency_key,
+    };
+    // The limits are for new messages. The queue decides about the repeat of a stored one.
+    if !generic_message_is_writable(&envelope) && !queue.has_key_of(&envelope).map_err(mapped)? {
+        return Err((400, "invalid_input"));
+    }
+    serde_json::to_value(queue.send(envelope).map_err(mapped)?).map_err(|_| (500, "internal_error"))
 }
 
 fn dispatch(
@@ -326,24 +310,18 @@ struct ReceiverProfile {
 }
 impl ReceiverProfile {
     fn new(db: &std::path::Path, policy: PathBuf, registration: PathBuf) -> Result<Self, Fault> {
-        use std::os::unix::fs::MetadataExt;
         auth::validate_private(&policy)?;
         auth::require_private_file(&registration)?;
-        let metadata = p_999k::private_file::open_private_file(db)?
-            .metadata()
-            .map_err(|_| (503, "storage_unavailable"))?;
+        let queue = p_999k::private_file::check_private_file_without_open(db)?;
         Ok(Self {
             policy,
             registration,
-            identity: (metadata.dev(), metadata.ino()),
+            identity: (queue.dev, queue.ino),
         })
     }
     fn check_queue(&self, db: &std::path::Path) -> Result<(), Fault> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = p_999k::private_file::open_private_file(db)?
-            .metadata()
-            .map_err(|_| (503, "storage_unavailable"))?;
-        if self.identity != (metadata.dev(), metadata.ino()) {
+        let queue = p_999k::private_file::check_private_file_without_open(db)?;
+        if self.identity != (queue.dev, queue.ino) {
             return Err((503, "queue_identity_changed"));
         }
         Ok(())
@@ -398,7 +376,11 @@ impl BoundGeneration {
     }
 
     fn check(&self, db: &Path) -> Result<(), Fault> {
-        let active = mailbox_generation::active_storage(db, self.mailbox)
+        self.check_until(db, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn check_until(&self, db: &Path, deadline: Instant) -> Result<(), Fault> {
+        let active = mailbox_generation::active_storage_until(db, self.mailbox, deadline)
             .map_err(|_| (503, "mailbox_generation_unavailable"))?;
         if active.as_deref() != Some(self.storage.as_str()) {
             return Err((403, "mailbox_generation_retired"));
@@ -410,6 +392,14 @@ impl BoundGeneration {
         let lock = mailbox_generation::lock_dispatch(db)
             .map_err(|_| (503, "mailbox_generation_unavailable"))?;
         self.check(db)?;
+        Ok(lock)
+    }
+
+    /// [`Self::enter`] for one request: the lock waits end at its `deadline`.
+    fn enter_until(&self, db: &Path, deadline: Instant) -> Result<Option<std::fs::File>, Fault> {
+        let lock = mailbox_generation::lock_dispatch_until(db, deadline)
+            .map_err(|_| (503, "mailbox_generation_unavailable"))?;
+        self.check_until(db, deadline)?;
         Ok(lock)
     }
 }
@@ -434,10 +424,179 @@ struct HubRoute {
     access: Option<access::MailboxAccess>,
     /// Served on the private socket only; TCP and hosted listeners answer 404.
     private_only: bool,
+    tool_failures: Mutex<BTreeMap<&'static str, ToolFailures>>,
+}
+
+/// The failed calls of one tool since this hub started. Counts only: no message, ID, token,
+/// path or caller text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolFailures {
+    pub(crate) failures: u64,
+    /// The failures after the last call that succeeded.
+    pub(crate) consecutive: u64,
+}
+/// The failures of each tool of each mailbox.
+pub(crate) type FailureSummary = BTreeMap<String, BTreeMap<String, ToolFailures>>;
+
+/// The private socket serves [`FailureSummary`] on this path to a process of the same user.
+pub(crate) const TOOL_FAILURES_PATH: &str = "/status/tool-failures";
+
+impl HubRoute {
+    /// The mailbox whose tools this route serves. The generic routes have no fixed mailbox.
+    fn mailbox(&self) -> Option<&str> {
+        match &self.handler {
+            RouteHandler::Muse(_) => Some("muse"),
+            RouteHandler::Grok(_) => Some("grok-bot"),
+            RouteHandler::Dot(_) => Some("dot"),
+            RouteHandler::Mailbox(profile, _) => Some(profile.mailbox()),
+            RouteHandler::A2a(_)
+            | RouteHandler::Disabled
+            | RouteHandler::Generic(_)
+            | RouteHandler::Receiver(_) => None,
+        }
+    }
+
+    /// Count the result of a tool call. Each handler checks the credential first. A caller
+    /// without one must not change the counts. A cancelled call and a hub without room for a
+    /// blocking wait are not failures of the tool.
+    fn count_tool_call(&self, body: &[u8], result: &Result<http::Response<Vec<u8>>, Fault>) {
+        #[derive(Deserialize)]
+        struct Request {
+            method: String,
+            params: Params,
+        }
+        #[derive(Deserialize)]
+        struct Params {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            result: Option<Outcome>,
+            error: Option<IgnoredAny>,
+        }
+        #[derive(Deserialize)]
+        struct Outcome {
+            #[serde(default, rename = "isError")]
+            is_error: bool,
+        }
+        #[derive(Deserialize)]
+        struct Reason {
+            error: String,
+        }
+        /// The hub had no room for a blocking wait. Only the name of the error is read.
+        fn busy(body: &[u8]) -> bool {
+            serde_json::from_slice::<Value>(body).is_ok_and(|response| {
+                let text = response["result"]["content"][0]["text"].as_str();
+                text.and_then(|text| serde_json::from_str::<Reason>(text).ok())
+                    .is_some_and(|reason| reason.error == "wait_busy")
+            })
+        }
+        /// Only the code of an error. Its message and data are never kept.
+        #[derive(Deserialize)]
+        struct Refused {
+            error: Code,
+        }
+        #[derive(Deserialize)]
+        struct Code {
+            code: i64,
+        }
+        /// Dot gives this code with status 200 when the caller cancelled.
+        const CANCELLED: i64 = -32021;
+        let status = match result {
+            Ok(response) => response.status().as_u16(),
+            Err((status, _)) => *status,
+        };
+        if matches!(status, 401 | 499) {
+            return;
+        }
+        let Ok(request) = serde_json::from_slice::<Request>(body) else {
+            return;
+        };
+        if request.method != "tools/call" {
+            return;
+        }
+        let failed = match result {
+            Ok(response) if response.status().is_success() => {
+                if serde_json::from_slice::<Refused>(response.body())
+                    .is_ok_and(|refused| refused.error.code == CANCELLED)
+                {
+                    return;
+                }
+                let failed = serde_json::from_slice::<Response>(response.body()).is_ok_and(|r| {
+                    r.error.is_some() || r.result.is_some_and(|outcome| outcome.is_error)
+                });
+                if failed && busy(response.body()) {
+                    return;
+                }
+                failed
+            }
+            _ => true,
+        };
+        // The caller selects the name, so only a known one is a key.
+        let name = p_999k::mailbox_tools::canonical_tool_name(&request.params.name);
+        let tool = p_999k::mailbox_engine::TOOLS
+            .into_iter()
+            .find(|tool| *tool == name)
+            .unwrap_or("unknown");
+        let mut counts = self
+            .tool_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if failed {
+            let count = counts.entry(tool).or_default();
+            count.failures = count.failures.saturating_add(1);
+            count.consecutive = count.consecutive.saturating_add(1);
+        } else if let Some(count) = counts.get_mut(tool) {
+            count.consecutive = 0;
+        }
+    }
+}
+
+/// The kernel tells which user opened this Unix socket.
+fn same_user(socket: &impl AsRawFd) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: The descriptor is open and both results are live. geteuid cannot fail.
+        unsafe {
+            libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut length = std::mem::size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: The kernel writes only into the live buffer of the declared length.
+        unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut length,
+            ) == 0
+                && length as usize == std::mem::size_of_val(&peer)
+                && peer.uid == libc::geteuid()
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = socket;
+        false
+    }
 }
 
 #[derive(Default)]
-struct HubRoutes(HashMap<String, HubRoute>);
+struct HubRoutes {
+    by_path: HashMap<String, HubRoute>,
+    /// The one count of the blocking waits, for all the routes.
+    waits: Arc<WaitRooms>,
+}
 
 impl HubRoutes {
     fn mount(&mut self, path: &str, body_limit: usize, handler: RouteHandler) -> io::Result<()> {
@@ -452,7 +611,7 @@ impl HubRoutes {
         generation: Option<BoundGeneration>,
     ) -> io::Result<()> {
         use std::collections::hash_map::Entry;
-        let Entry::Vacant(route) = self.0.entry(path.into()) else {
+        let Entry::Vacant(route) = self.by_path.entry(path.into()) else {
             return Err(io::Error::other("duplicate hub route"));
         };
         route.insert(HubRoute {
@@ -461,18 +620,19 @@ impl HubRoutes {
             generation,
             access: None,
             private_only: false,
+            tool_failures: Mutex::default(),
         });
         Ok(())
     }
 
     fn restrict_to_private_socket(&mut self, path: &str) {
-        if let Some(route) = self.0.get_mut(path) {
+        if let Some(route) = self.by_path.get_mut(path) {
             route.private_only = true;
         }
     }
 
     fn disable(&mut self, path: &str) {
-        if let Some(route) = self.0.get_mut(path) {
+        if let Some(route) = self.by_path.get_mut(path) {
             tracing::warn!(
                 route = path,
                 "mailbox configuration unavailable; disabling route"
@@ -491,7 +651,28 @@ impl HubRoutes {
     }
 
     fn get(&self, path: &str) -> Result<&HubRoute, Fault> {
-        self.0.get(path).ok_or((404, "route_not_found"))
+        self.by_path.get(path).ok_or((404, "route_not_found"))
+    }
+
+    fn failure_summary(&self) -> FailureSummary {
+        let mut summary = FailureSummary::new();
+        for route in self.by_path.values() {
+            let counts = route
+                .tool_failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(mailbox) = route.mailbox().filter(|_| !counts.is_empty()) else {
+                continue;
+            };
+            // More than one route can serve a mailbox.
+            let tools = summary.entry(mailbox.into()).or_default();
+            for (tool, count) in counts.iter() {
+                let total = tools.entry((*tool).into()).or_default();
+                total.failures = total.failures.saturating_add(count.failures);
+                total.consecutive = total.consecutive.max(count.consecutive);
+            }
+        }
+        summary
     }
 }
 
@@ -540,7 +721,7 @@ fn dispatch_generic_hub(
     }
     // Generic policy snapshots retain their existing in-flight revocation semantics.
     // They never authorize a Muse deferred operation or a different profile.
-    auth::require_private_file(&state.db)?;
+    auth::require_private_queue(&state.db)?;
     let mut queue = Queue::open_existing(&state.db).map_err(mapped)?;
     if state.deadline.is_some_and(|end| Instant::now() >= end) {
         return Err((499, "request_cancelled"));
@@ -743,7 +924,7 @@ fn dispatch_hub_request(
     // Retire and activate take the exclusive side of this lock. The current
     // binding remains stable for the request, including deferred waits.
     let _generation = match &route.generation {
-        Some(generation) => match generation.enter(&state.db) {
+        Some(generation) => match generation.enter_until(&state.db, deadline) {
             Ok(lock) => lock,
             Err(fault) => return (Err(fault), 200).into(),
         },
@@ -758,7 +939,7 @@ fn dispatch_hub_request(
             };
             return (Ok(Some(value)), status).into();
         }
-        RouteHandler::Disabled => Err((404, "profile_disabled")),
+        RouteHandler::Disabled => return (Err((404, "profile_disabled")), 200).into(),
         RouteHandler::Generic(policy) => {
             return dispatch_generic_hub(
                 state,
@@ -771,25 +952,17 @@ fn dispatch_hub_request(
             .unwrap_or_else(|fault| (Err(fault), 200).into());
         }
         RouteHandler::Receiver(receiver) => {
-            dispatch_receiver(state, receiver, input, body, &context).map(Some)
+            let result = dispatch_receiver(state, receiver, input, body, &context);
+            return (result.map(Some), 200).into();
         }
         RouteHandler::Muse(muse) => {
-            return match dispatch_muse(muse, authority, input, body, (route.body_limit, deadline)) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            dispatch_muse(muse, authority, input, body, (route.body_limit, &context))
         }
         RouteHandler::Grok(grok) => {
-            return match grok_bot::dispatch_grok(grok, authority, input, body, route.body_limit) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            grok_bot::dispatch_grok(grok, authority, input, body, (route.body_limit, &context))
         }
         RouteHandler::Dot(host) => {
-            return match dispatch_dot(host, authority, input, authorization, body, &context) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+            dispatch_dot(host, authority, input, authorization, body, &context)
         }
         RouteHandler::Mailbox(profile, events) => {
             let scoped_profile;
@@ -802,20 +975,21 @@ fn dispatch_hub_request(
             } else {
                 (profile, events.as_deref())
             };
-            return match profile.dispatch_streamable_http(
+            profile.dispatch_streamable_http(
                 (authority, &input.path),
                 &input.sdk_headers,
                 authorization,
                 body,
                 events,
-                (route.body_limit, &context),
-            ) {
-                Ok(response) => transport::WireResponse::Sdk(response),
-                Err(error) => (Err(error), 200).into(),
-            };
+                (route.body_limit, &context, &state.routes.waits),
+            )
         }
     };
-    (result, 200).into()
+    route.count_tool_call(body, &result);
+    match result {
+        Ok(response) => transport::WireResponse::Sdk(response),
+        Err(error) => (Err(error), 200).into(),
+    }
 }
 
 fn dispatch_dot(
@@ -865,11 +1039,16 @@ fn handle_hub_routes(
 ) {
     let dot_oauth_only =
         |path: &str| path == DOT_MCP_PATH && hosted.is_some_and(|ingress| ingress.dot_oauth_only);
+    // The permission of the owner-private socket and this check are the credential.
+    let reads_status = private_socket && same_user(&stream);
     transport::handle_connection(
         stream,
         authority,
         hosted.map(|ingress| ingress.authority),
         |path| {
+            if path == TOOL_FAILURES_PATH && reads_status {
+                return Ok("{}".len());
+            }
             let pairing = crate::pairing::by_path(path);
             let mcp = pairing.map_or(path, |(_, mcp)| mcp);
             if (private_socket && pairing.is_some())
@@ -889,6 +1068,10 @@ fn handle_hub_routes(
             })
         },
         |input, body, peer_closed| {
+            if input.path == TOOL_FAILURES_PATH && reads_status {
+                let summary = json!({"tool_failures":state.routes.failure_summary()});
+                return (Ok(Some(summary)), 200).into();
+            }
             let hosted = hosted.map(|ingress| ingress.installation);
             if dot_oauth_only(&input.path) {
                 if input.access_assertions.is_empty() {
@@ -993,11 +1176,12 @@ pub(crate) fn hub_queue_lock_path(db: &Path) -> PathBuf {
 
 // Keep the sibling file. Unlinking a live lock lets another hub lock a new file.
 pub(crate) fn lock_hub_queue(db: &Path) -> io::Result<(File, PathBuf)> {
-    use p_999k::private_file::open_private_file;
+    use p_999k::private_file::{check_private_file_without_open, open_private_file};
     let private_db = |path: &Path| {
-        open_private_file(path).map_err(|_| io::Error::other("private database required"))
+        check_private_file_without_open(path)
+            .map_err(|_| io::Error::other("private database required"))
     };
-    let before = private_db(db)?.metadata()?;
+    let before = private_db(db)?;
     let db = db.canonicalize()?;
     let lock = hub_queue_lock_path(&db);
     match OpenOptions::new()
@@ -1021,8 +1205,8 @@ pub(crate) fn lock_hub_queue(db: &Path) -> io::Result<(File, PathBuf)> {
             io::Error::other("hub_queue_lock_unavailable")
         });
     }
-    let current = private_db(&db)?.metadata()?;
-    if (current.dev(), current.ino()) != (before.dev(), before.ino()) {
+    let current = private_db(&db)?;
+    if (current.dev, current.ino) != (before.dev, before.ino) {
         return Err(io::Error::other("queue_identity_changed"));
     }
     Ok((owner, db))
@@ -1078,6 +1262,7 @@ pub(crate) fn serve_managed_hosted_hub(
 
 #[derive(Default)]
 struct ProfileWorkers {
+    waits: Arc<WaitRooms>,
     dot: Option<(String, Arc<p_999k::dot_profile::events::Runtime>)>,
     codex: Option<(String, Arc<crate::codex_events::Runtime>)>,
     grok: Option<(PathBuf, Option<PathBuf>, Option<BoundGeneration>)>,
@@ -1106,6 +1291,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     deadline,
+                    self.waits.clone(),
                 )))
             }
             Adapter::Dot => {
@@ -1121,6 +1307,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     events,
+                    self.waits.clone(),
                 ))
             }
             Adapter::Grok => {
@@ -1136,6 +1323,7 @@ impl ProfileWorkers {
                     db.to_owned(),
                     binding.policy.clone(),
                     deadline,
+                    self.waits.clone(),
                 ))
             }
             Adapter::SharedMailbox => {
@@ -1191,7 +1379,10 @@ fn start_profile_events<R, W>(
     let Some((path, runtime)) = pending else {
         return Ok(None);
     };
-    let route = routes.0.get(&path).expect("prepared route is mounted");
+    let route = routes
+        .by_path
+        .get(&path)
+        .expect("prepared route is mounted");
     if matches!(route.handler, RouteHandler::Disabled) {
         return Ok(None);
     }
@@ -1284,7 +1475,10 @@ fn serve_hub_on(
             )?;
         }
     }
-    let mut workers = ProfileWorkers::default();
+    let mut workers = ProfileWorkers {
+        waits: routes.waits.clone(),
+        ..ProfileWorkers::default()
+    };
     for binding in &bindings {
         let (handler, generation) = match workers.prepare(binding, &db, deadline) {
             Ok(route) => route,
@@ -1383,7 +1577,7 @@ fn serve_hub_on(
             .map_err(|e| io::Error::other(e.reason))
     })?;
     let stdio_routes: Vec<String> = routes
-        .0
+        .by_path
         .iter()
         .filter(|(path, route)| {
             crate::stdio_mcp::named_route(path) && !matches!(route.handler, RouteHandler::Disabled)
@@ -1599,4 +1793,145 @@ fn serve_hub_on(
             next_refresh = Instant::now() + Duration::from_secs(3600);
         }
     })
+}
+
+#[cfg(test)]
+mod tool_failure_tests {
+    use super::*;
+
+    fn route(tools: &[(&'static str, u64, u64)]) -> HubRoute {
+        HubRoute {
+            body_limit: 0,
+            handler: RouteHandler::Disabled,
+            generation: None,
+            access: None,
+            private_only: false,
+            tool_failures: Mutex::new(
+                tools
+                    .iter()
+                    .map(|&(tool, failures, consecutive)| {
+                        (
+                            tool,
+                            ToolFailures {
+                                failures,
+                                consecutive,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn answer(status: u16, body: Value) -> Result<http::Response<Vec<u8>>, Fault> {
+        Ok(http::Response::builder()
+            .status(status)
+            .body(body.to_string().into_bytes())
+            .unwrap())
+    }
+
+    #[test]
+    fn only_the_result_of_an_authenticated_tool_call_changes_a_count() {
+        let route = route(&[]);
+        let request = |method: &str, name: &str| {
+            json!({"jsonrpc":"2.0","id":1,"method":method,
+                "params":{"name":name,"arguments":{"body":"private-text"}}})
+            .to_string()
+        };
+        let read = request("tools/call", "p-999k_read");
+        let refused = || {
+            answer(
+                200,
+                json!({"result":{"isError":true,"content":["private-text"]}}),
+            )
+        };
+        for (body, result) in [
+            (read.as_str(), Err((401, "unauthorized"))),
+            (&read, Err((499, "request_cancelled"))),
+            (&read, answer(401, json!({}))),
+            (&read, answer(200, json!({"result":{"content":[]}}))),
+            (&request("tools/list", "p-999k_read"), refused()),
+            ("private-text", refused()),
+        ] {
+            route.count_tool_call(body.as_bytes(), &result);
+        }
+        assert!(route.tool_failures.lock().unwrap().is_empty());
+
+        for result in [
+            refused(),
+            answer(
+                200,
+                json!({"error":{"code":-32602,"message":"private-text"}}),
+            ),
+            answer(400, json!({"error":"private-text"})),
+            Err((503, "auth_unavailable")),
+        ] {
+            route.count_tool_call(read.as_bytes(), &result);
+        }
+        // The old name of a tool counts for the tool. The text of a caller is never a key.
+        for name in ["pigeonmq_read", "private-text", "/private/path"] {
+            route.count_tool_call(request("tools/call", name).as_bytes(), &refused());
+        }
+        let count = |failures, consecutive| ToolFailures {
+            failures,
+            consecutive,
+        };
+        let counts = || route.tool_failures.lock().unwrap().clone();
+        assert_eq!(
+            counts(),
+            BTreeMap::from([("p-999k_read", count(5, 5)), ("unknown", count(2, 2))])
+        );
+        // Dot reports a cancellation in an answer with status 200. It is not a failure, and it
+        // does not end a run of failures.
+        let failed = |code: i64| {
+            answer(
+                200,
+                json!({"error":{"code":code,"message":"private-text","data":{"x":1}}}),
+            )
+        };
+        route.count_tool_call(read.as_bytes(), &failed(-32021));
+        assert_eq!(counts()["p-999k_read"], count(5, 5));
+        route.count_tool_call(read.as_bytes(), &failed(-32603));
+        assert_eq!(counts()["p-999k_read"], count(6, 6));
+        // A hub without room for the wait does not start, continue or end a run of failures.
+        let wait = request("tools/call", "p-999k_wait");
+        let busy = |is_error: bool, text: &str| {
+            answer(
+                200,
+                json!({"result":{"isError":is_error,"content":[{"type":"text","text":text}]}}),
+            )
+        };
+        let name = r#"{"error":"wait_busy"}"#;
+        for body in [&read, &wait] {
+            route.count_tool_call(body.as_bytes(), &busy(true, name));
+        }
+        assert_eq!(counts()["p-999k_read"], count(6, 6));
+        assert!(!counts().contains_key("p-999k_wait"));
+        // The other names are failures, also when the text contains the name.
+        for text in [r#"{"error":"check_incomplete"}"#, "wait_busy", ""] {
+            route.count_tool_call(wait.as_bytes(), &busy(true, text));
+        }
+        assert_eq!(counts()["p-999k_wait"], count(3, 3));
+        route.count_tool_call(wait.as_bytes(), &busy(true, name));
+        assert_eq!(counts()["p-999k_wait"], count(3, 3));
+        route.count_tool_call(read.as_bytes(), &answer(200, json!({"result":{}})));
+        assert_eq!(counts()["p-999k_read"], count(6, 0));
+        assert_eq!(counts()["unknown"], count(2, 2));
+    }
+
+    #[test]
+    fn the_summary_leaves_out_a_route_without_a_fixed_mailbox() {
+        let routes = HubRoutes {
+            by_path: HashMap::from([("/mcp".to_owned(), route(&[("p-999k_read", 1, 1)]))]),
+            ..HubRoutes::default()
+        };
+        assert!(routes.failure_summary().is_empty());
+    }
+
+    #[test]
+    fn the_kernel_names_the_user_of_a_socket() {
+        let (ours, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(same_user(&ours));
+        assert!(!same_user(&File::open("/dev/null").unwrap()));
+    }
 }

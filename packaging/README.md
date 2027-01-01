@@ -34,6 +34,9 @@ The release needs three native archives: macOS on Apple Silicon, Linux on x86-64
 
 ## Upgrade an existing installation
 
+If you upgrade a hub from 0.3.19 or earlier to a later release, first read
+[Update the peers with the hub](../docs/quickstart.md#update-the-peers-with-the-hub).
+
 Run `sh ./install.sh --upgrade` to upgrade the pair in `$HOME/.local/bin`.
 The installer prints the backup path for each binary it replaces.
 To select another tagged release, set `P999K_VERSION` to a version such as `0.3.19` or `v0.3.19`. The installer

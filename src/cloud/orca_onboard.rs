@@ -597,6 +597,24 @@ impl OnboardOptions<'_> {
     }
 }
 
+/// What the check for a linked reply tells the owner.
+fn proof(peer: &str, found: io::Result<bool>) -> Result<String> {
+    let state = match found {
+        Ok(true) => {
+            return Ok(format!(
+                "Linked reply from {peer}: verified in the hub. Check the originating project chat for the answer."
+            ));
+        }
+        Ok(false) => "pending for the selected original request",
+        // The hub was busy or did not complete the check. That is not the same as no answer.
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            "not verified because the hub is busy or did not finish the check"
+        }
+        Err(_) => "could not verify the selected original request",
+    };
+    Err(format!("Linked reply from {peer}: {state}.").into())
+}
+
 pub(crate) fn onboard(
     home: &Path,
     sender: &str,
@@ -736,29 +754,9 @@ pub(crate) fn onboard(
         }
     };
     if let Some(original) = proof_original {
-        match stdio_mcp::orca_linked_reply(&home, sender, bearer_file, peer.0, original) {
-            Ok(true) => {
-                println!(
-                    "Linked reply from {}: verified in the hub. Check the originating project chat for the answer.",
-                    peer.0
-                );
-                return Ok(());
-            }
-            Ok(false) => {
-                return Err(format!(
-                    "Linked reply from {}: pending for the selected original request.",
-                    peer.0
-                )
-                .into());
-            }
-            Err(_) => {
-                return Err(format!(
-                    "Linked reply from {}: could not verify the selected original request.",
-                    peer.0
-                )
-                .into());
-            }
-        }
+        let found = stdio_mcp::orca_linked_reply(&home, sender, bearer_file, peer.0, original);
+        println!("{}", proof(peer.0, found)?);
+        return Ok(());
     }
     if !provisioned && may_provision && (manual_wake || email_recipient.is_some()) {
         configure(peer.0)?;
@@ -844,6 +842,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_busy_hub_is_not_the_same_as_a_missing_answer() {
+        assert!(proof("dot", Ok(true)).unwrap().contains("verified"));
+        let missing = proof("dot", Ok(false)).unwrap_err().to_string();
+        let busy = proof("dot", Err(io::ErrorKind::ResourceBusy.into()))
+            .unwrap_err()
+            .to_string();
+        let refused = proof("dot", Err(io::Error::other("refused")))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("pending"), "{missing}");
+        assert!(busy.contains("busy"), "{busy}");
+        assert!(!busy.contains("pending"), "{busy}");
+        assert_ne!(missing, busy);
+        assert!(refused.contains("could not verify"), "{refused}");
     }
 
     #[test]

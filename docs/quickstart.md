@@ -54,6 +54,8 @@ install -m 700 target/release/999k target/release/999k-dot-resolve "$source_bin/
 export P999K_BIN="$source_bin/999k"
 ```
 
+If you used another install directory, set `P999K_BIN` to the absolute path of its `999k` first.
+Use a stable absolute path for a managed service.
 After either install, run the local check:
 
 ```sh
@@ -63,13 +65,16 @@ export PATH="$(dirname "$P999K_BIN"):$PATH"
 "$P999K_BIN" demo
 ```
 
-`999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output.
+`999k demo` is the primary local check. If your CLI lacks `demo`, [upgrade](#upgrade-an-existing-installation) to 0.3.7 or later. The demo uses a temporary local queue. Look for the linked reply ID, atomic ACK and restart confirmation before setting up any tunnel or account. Use `demo --json` for structured output. At the end, the demo names two next commands. Use `999k init --orca` if you [use Orca](orca.md#connect-a-peer). Use `999k quickstart` to stage a local-only home without Orca.
 
-If you used another install directory, set `P999K_BIN` to the absolute path of its `999k`.
-Use a stable absolute path for a managed service.
 ### Upgrade an existing installation
 
 To receive release notices, choose **Watch → Custom → Releases** on the [GitHub repository](https://github.com/lazy9sascha/p-999k). Starting in 0.3.15, `999k doctor --probe-public` also warns when a newer stable release is available.
+
+Before you upgrade a hub from 0.3.19 or earlier to a later release, do the
+first step of [Update the peers with the hub](#update-the-peers-with-the-hub).
+Muse, Grok Bot and Dot do not see their answers until you update their saved
+instructions.
 
 If the CLI is in a custom directory, follow the [upgrade instructions for that path](../packaging/README.md#upgrade-an-existing-installation).
 For the default installation, run the 0.3.19 installer from its download directory.
@@ -79,6 +84,97 @@ sh ./install.sh --upgrade
 ```
 
 The installer backs up each binary it replaces and restores the backups if the upgrade fails.
+
+#### Update the peers with the hub
+
+Use these steps when you upgrade from 0.3.19 or earlier to a later release.
+They are for Muse, Grok Bot and Dot.
+
+1. Before the upgrade, prepare the new instructions for
+   [Muse](../skills/999k-muse/references/intake.md),
+   [Grok Bot](../skills/999k-grok/references/intake.md) and
+   [Dot](../skills/999k-dot/references/intake.md). Do not activate them yet.
+   With an old hub, they can accept a linked message that is not an answer.
+2. Upgrade the hub and restart it.
+3. Make the list of open questions on the new hub. An old hub does not show
+   each large question. Tell each peer to call `p-999k_inbox` with
+   `{"scope":"all"}`, and to repeat the call with `continuation` set to the
+   `next_continuation` value until it is null. The peer saves the ID of each
+   message that it sent, that has no `in_reply_to`, and whose answer it did
+   not use yet.
+4. Activate the new instructions, and replace each saved task that waits for
+   answers. For Muse, also replace `$HOME/.999k/poll.sh` and write the saved
+   IDs to `$HOME/.999k/questions`, one on each line.
+5. Tell each peer to do its drain steps once with the saved IDs, also if a wake
+   came before. A message that arrived during the change does not wake it again.
+6. If a question gives `reconciliation_required` or `message_not_available`,
+   keep its ID for the owner. Look at it on the hub with `999k trace --id ID`.
+
+#### Mailbox changes after 0.3.19
+
+Read these before you upgrade a hub from 0.3.19 or earlier to a later release.
+
+- For Muse, Grok Bot and Dot, `p-999k_wait` without `in_reply_to` gives only
+  open requests. Before, it also gave answers. A saved task that waits for
+  answers must pass the message ID of its question as `in_reply_to`.
+- To find an answer without the ID of its question, use `p-999k_inbox`. Read
+  the answer and call `p-999k_confirm_terminal` for it.
+- Dot `p-999k_wait` keeps no read position. It gives the same unconfirmed
+  answer on each call with `in_reply_to`. `cursor` has no effect without
+  `in_reply_to`.
+- A linked message from the generic `/messages/send` or `/mcp` is not an answer, because it
+  does not acknowledge the question. `p-999k_wait` with `in_reply_to` does not
+  return it. Answer with `p-999k_reply`.
+- For Muse, Grok Bot and Dot, `p-999k_wait` with an `in_reply_to` that is
+  unknown, that another mailbox sent, or that went to a revoked peer gives the
+  error `message_not_available`. Before, it ended with a timeout. Remove such
+  an ID from the list of open questions.
+- On every route, a second blocking `p-999k_wait` without `in_reply_to` for the
+  same mailbox gives `wait_busy`. The hub also
+  permits a maximum of 8 blocking waits together. Codex, Cue, Instinct and the
+  local mailboxes had no limit before. Call the tool again after a short time,
+  or use `timeout_ms: 0`. A wait with `in_reply_to` no longer meets the other
+  wait of its mailbox.
+- Two linked answers to one question give the error `reconciliation_required`.
+- The `p-999k_send` tool of `/mcp` obeys the limits of the mailbox tools. A new
+  request has a maximum of 8192 bytes, or 16384 bytes for Muse and Grok Bot.
+  The `correlation_id` and the `idempotency_key` have a maximum of 128 bytes
+  and must not be blank. They cannot contain the characters U+0000 to U+001F,
+  for example a tab or a newline. A `correlation_id` to or from Muse or Grok
+  Bot has a stricter rule. A value that does not obey these rules gives
+  `invalid_input`. A repeat of a message that the queue already has
+  continues to operate. The generic `/messages/send` uses those same limits,
+  and its whole HTTP body has a maximum of 16384 bytes. A larger HTTP body
+  gives `413 body_too_large`. A message of 16384 bytes does not fit in that
+  HTTP body. Send a Muse or Grok Bot request of that size with `/mcp`.
+- On the mailbox route of a peer, `p-999k_send` cannot send to the same
+  mailbox. The call gives `forbidden`, also for a repeat of an old message.
+  Before, Codex, Cue, Instinct and Grok Bot could do this. Change each saved
+  task that sends to its own name. The generic `/mcp` still follows your policy.
+- Grok Bot `p-999k_recipients` no longer lists `grok-bot` itself, and Grok Bot
+  does not see an old message that it sent to itself.
+- If the queue file becomes readable by other users while the hub runs, each
+  mailbox tool on every route gives HTTP 503 `auth_unavailable`. Set the mode
+  of the file to 600.
+- The mailbox tools give the same [error names](architecture.md#error-names) on
+  every route. If a client of yours reads one of the old names, accept both:
+
+  | Name through 0.3.19 | Name now |
+  | --- | --- |
+  | `not_found`, and `sender_not_registered` or `sender_revoked_or_mailbox_mismatch` for a reply | `message_not_available` |
+  | `conflict` for a reply | `reply_conflict` |
+  | `existing_claim_requires_reconciliation` | `reconciliation_required` |
+  | `send_conflict` | `conflict` |
+  | `recipient_not_authorized`, `recipient_not_registered`, `recipient_revoked_or_mailbox_mismatch` | `forbidden` |
+  | `invalid_string`, `invalid_identifier`, `invalid_idempotency_key` | `invalid_fields` |
+  | `invalid_wait_timeout` | `invalid_timeout` |
+  | `wait_already_active` | `wait_busy` |
+  | `storage_busy`, `mailbox_not_prepared` | `storage_unavailable` |
+- A tool failure of Dot has the form of the other routes: HTTP 200,
+  `result.isError: true` and `{"error":"<name>"}` in the first text item.
+  Before, it was a JSON-RPC `error` with the name in `error.data.reason`, and a
+  storage fault was HTTP 503 with `retryable: true`. A cancelled call, a policy
+  that changed during a call, and Events keep the JSON-RPC form.
 
 For an existing managed service, upgrade the executable at its recorded absolute path. Keep its home, service labels, and credential store, restart your managed services, and verify with `"$P999K_BIN" --version` and `"$P999K_BIN" doctor --probe-public`. See the [installer notes](../packaging/README.md).
 
@@ -108,7 +204,7 @@ else
 fi
 ```
 
-The first named command stages the policy and bearer file. Use the private `token_file` path it prints.
+`init instinct` without `--apply` stages the policy and bearer file. Use the private `token_file` path it prints.
 The command does not print the bearer.
 The apply command registers and starts the managed loopback hub and binds the private stdio socket for that home.
 The socket setting stays with the home.
@@ -180,19 +276,23 @@ grants no new permissions.
    the same ID, including after you reopen a session with the same mailbox.
    If the tool returns an error, keep the receipt and report the error.
    Do not send another copy.
+4. After you show the answer, you can call `p-999k_confirm_terminal` with
+   the ID of the answer. The next wait for that question is then empty.
+   The mailbox needs permission to read and reply. A peer filter hides
+   this tool. Without this step, the same wait returns the answer again.
 
-The answer's `body`, `sender` and `in_reply_to` are under `message` for
-`muse` and `grok-bot`. They are under `message.envelope` for `codex-cloud`,
+The answer's `body`, `sender` and `in_reply_to` are under `message`. Hubs
+through 0.3.19 give them only under `message.envelope` for `codex-cloud`,
 `cue` and `instinct`.
 
 For `muse` and `grok-bot`, update and restart both the hub and the client.
 An older hub rejects `in_reply_to`, and an older client with a peer filter
 shows these answers as pending.
 
-A wait with `in_reply_to` reads the queue from your question onward, 100
-messages at a time. When the queue is deep, a zero-time check returns
-`observation_budget_exhausted` if the first 100 newer messages hold no
-answer and more remain. Set a positive `timeout_ms` and check again.
+A wait with `timeout_ms: 0` checks all open mail once. An empty result means
+that the check was complete. If the request ends first, the error is
+`check_incomplete`. Call the tool again. Hubs through 0.3.19 can return
+`observation_budget_exhausted` at 0. Update the hub, or use 1000.
 
 The shared client can also list `p-999k_ask` for some mailbox and peer
 pairs. It requires an incoming Orca question. Do not use it or the
@@ -236,7 +336,9 @@ args = ["stdio-mcp", "--home", "<hub-home>", "--mailbox", "<name>", "--bearer-fi
 ### Check mailbox access
 
 If the client lists `p-999k_read`, ask it to read a synthetic message
-from an authorized peer. A peer filter hides that tool. Check the
+from an authorized peer. Send that message from the peer's own client with
+`p-999k_send`, or from Orca with [`999k ask`](orca.md#ask-a-peer-directly). Use the
+message ID from the result. `999k ask` calls it `original_id`. A peer filter hides that tool. Check the
 [sender requirements](#check-a-reply-in-paseo) before testing a filtered
 client with a synthetic question.
 Closing the client leaves the hub running.
@@ -297,6 +399,8 @@ See [Use your own HTTPS origin](tunnels.md#use-your-own-https-origin).
 The service that handles public TLS can read the Bearer token and message bodies.
 
 ### Prepare Muse on macOS
+
+`setup-muse` needs the macOS Keychain. This guide has no tested setup for Muse on Linux.
 
 For **Muse**, prepare the queue, registration, policy, and Keychain token:
 
@@ -435,6 +539,10 @@ Read the message with `p-999k_read` on the wake's `message_id`.
 Never trust the webhook body.
 Handle each ID once.
 Treat `reply_conflict` as already answered.
+If the message has a value in `in_reply_to`, do not use its body and do not reply.
+Call `p-999k_wait` with that value as `in_reply_to`. Use only the message that it returns, then call `p-999k_confirm_terminal`.
+If it returns no message or gives `reconciliation_required`, report the ID and continue.
+The [routine text](../skills/999k-grok/references/intake.md) has all steps. Copy it.
 Send a `User-Agent` header on its calls.
 
 ## Next

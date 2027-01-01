@@ -220,7 +220,12 @@ fn dot_inbox_pages_exact_read_metadata_without_claiming_or_acknowledging() {
 fn dot_event_auth_discovery_and_exact_recipient_are_fail_closed() {
     let f = Fixture::new();
     let r = Arc::new(f.prepared());
-    let host = DotBackend::host_with_events(f.db.clone(), f.policy.clone(), Some(r.clone()));
+    let host = DotBackend::host_with_events(
+        f.db.clone(),
+        f.policy.clone(),
+        Some(r.clone()),
+        Arc::default(),
+    );
     assert_eq!(rpc(&host, "wrong", "events/list", json!({})).0, 401);
     let (status, d) = rpc(
         &host,
@@ -435,8 +440,43 @@ fn ordinary_and_terminal_wakes_keep_signed_metadata_and_the_existing_subscriptio
         json!({"name":"p-999k_reply","arguments":{"message_id":reply,"body":"must not auto reply"}}),
     );
     assert_eq!(status, 200);
-    assert_eq!(result["error"]["data"]["reason"], "reply_is_terminal");
+    assert_eq!(result["result"]["isError"], true);
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        r#"{"error":"reply_is_terminal"}"#
+    );
     assert_eq!(f.state(&reply), (0, None));
+}
+/// A wake covers each request that Dot can read, and no other one.
+#[test]
+fn a_wake_covers_each_request_that_dot_can_read() {
+    let f = Fixture::new();
+    let r = f.prepared();
+    r.event_with(TOKEN, "events/subscribe", &grant("dot"), &context(), echo)
+        .unwrap();
+    let ids = [8192, 8193, 16384, 16385].map(|bytes| {
+        let id = f.send("muse", "dot");
+        f.conn()
+            .execute(
+                "UPDATE messages SET body=printf('%.*c',?1,'x') WHERE id=?2",
+                rusqlite::params![bytes, id],
+            )
+            .unwrap();
+        id
+    });
+    let mut woken = Vec::new();
+    for _ in &ids {
+        r.tick_with(&context(), |_, req| {
+            let body: Value = serde_json::from_slice(req.body).unwrap();
+            woken.push(body["data"]["message_id"].as_str().unwrap().to_owned());
+            Ok(CallbackResponse {
+                status: 200,
+                body: vec![],
+            })
+        })
+        .unwrap();
+    }
+    assert_eq!(woken, ids[..3]);
 }
 #[test]
 fn events_are_opt_in_expiring_and_use_a_separate_dot_lock() {

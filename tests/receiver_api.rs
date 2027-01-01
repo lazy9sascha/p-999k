@@ -214,6 +214,26 @@ fn ordinary_lifecycle_keeps_owner_cas_reply_and_ack_atomic_and_replayable() {
     );
 }
 
+/// The receiver leases a request of each size that the other readers show.
+#[test]
+fn a_large_request_is_claimed_and_completed() {
+    for bytes in [8193_i64, 16384] {
+        let f = Fixture::new();
+        let id = f.send(false).id;
+        rusqlite::Connection::open(&f.db)
+            .unwrap()
+            .execute(
+                "UPDATE messages SET body=printf('%.*c',?1,'x') WHERE id=?2",
+                rusqlite::params![bytes, id],
+            )
+            .unwrap();
+        let d = f.claim();
+        assert_eq!(d.message.envelope.body.len() as i64, bytes);
+        f.completed(&d, "answer");
+        f.complete(&d, Some("answer"), false).unwrap();
+        assert_eq!(f.state(&d), json!({"acknowledged":true}));
+    }
+}
 #[test]
 fn receipt_identity_and_namespace_cannot_be_spoofed() {
     let f = Fixture::new();

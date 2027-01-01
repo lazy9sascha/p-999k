@@ -36,7 +36,7 @@ Run `999k <command> --help` for exact flags.
 | `dot-tunnel-status --home DIR` | Show the local Dot tunnel state. |
 | `quickstart --home DIR` | Stage Instinct in a new local-only demo home. The command prints the loopback URL, the token file path, and how to start the hub. Use a new directory. |
 | `health --home DIR` | Check whether the supervised loopback hub answers. |
-| `doctor [--home DIR] [--probe-public]` | Report hub, private MCP socket, queue backlog, tunnel and saved registration as JSON. Exit 0 if the checks pass. Add `--probe-public` to check configured public routes. |
+| `doctor [--home DIR] [--profiles-file PATH] [--probe-public]` | Report hub, private MCP socket, queue backlog, stored mail, tunnel and saved registration as JSON. Exit 0 if the checks pass. Add `--profiles-file` when the hub uses a [profile manifest](#select-existing-hub-profiles). Add `--probe-public` to check configured public routes. |
 | `migrate-names --home DIR [--reverse] [--apply]` | List the changes that move a stopped home to the current names, or back. Add `--apply` to make them. [Details](#move-a-home-to-the-current-names). |
 | `dlq-inspect --queue PATH --id ID` | Inspect one quarantined request without writing. See [dead-letter inspection](#dead-letter-inspection). |
 | `trace [--home DIR \| --queue PATH] --id ID` | Trace one message ID's lease attempts, ACK state, and linked replies without reading message bodies. |
@@ -159,6 +159,8 @@ across profiles.
 The hub uses each mounted route exactly as written. The manifest mounts only the listed profiles. A renamed route does not leave an alias at the default route. A missing or invalid policy stops startup instead of falling back to a conventional file. The running supervisor pins the manifest contents when it starts. Restart the supervisor to apply a deliberate change. Use the existing Bearer policy and registration rules. The file cannot set credentials, grant access, add a new adapter, or start the hub by itself.
 
 Only the selected Grok Bot profile can set optional `wake_files_dir`. Use an absolute, owner-private directory with no symlink at that path. It must contain regular, owner-owned `grok-webhook-url` and `grok-webhook-auth` files with mode 600, one hard link each, and no more than 4 KiB each. Do not put either value in the manifest. Startup rejects an invalid source or a `grok-webhook-keychain` marker in the Cloud home. It does not fall back. The notifier reopens the selected files for each send. The queue, wake status, state, and lock stay in the Cloud home. Omit the field to keep conventional Keychain or home-file discovery.
+
+Give the same absolute path to `999k doctor --home DIR --profiles-file PATH`. Its [storage checks](troubleshooting.md#read-the-storage-checks) then use the mounted profiles. The other parts of the report do not use the manifest.
 
 The low-level `serve-hub` command can also take `--profiles-file PATH` with the absolute queue path. Do not combine it with explicit per-profile policy or registration flags. Setup and credential commands still use conventional filenames. Set a remapped connector route manually after checking it with its own bearer.
 

@@ -1,23 +1,30 @@
-use super::{QUEUE, report, tunnel_health};
+use super::{QUEUE, RUNTIME_STATE_LIMIT, STATE_FILE, report, state_file, tunnel_health};
+use crate::local_http::{FailureSummary, TOOL_FAILURES_PATH};
+use crate::mailbox_startup::{Manifest, selected_policy};
 use crate::{cloud_setup, hosted_enrollment, lifecycle, stdio_mcp};
 use p_999k::old_names::{self, file};
 use p_999k::{
     DotEventsSnapshot, PeerQueueSnapshot, Queue, arrival_notify::RelayConfig, grok_wake,
-    mailbox_generation, mcp_request, private_file, registration,
+    mailbox_catalog, mailbox_engine, mailbox_generation, mcp_request, open_mail, private_file,
+    registration,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read},
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const KNOWN_PEERS: &[&str] = &["dot", "muse", "grok-bot", "cue", "instinct"];
 const STALE_UNCLAIMED_SECS: i64 = 300;
+const STORAGE_CHECK_BUDGET: Duration = Duration::from_secs(5);
+/// This number of failed calls in sequence is more than one mistake of a client.
+const REPEATED_TOOL_FAILURES: u64 = 3;
 const LATEST_RELEASE_URL: &str = "https://github.com/lazy9sascha/p-999k/releases/latest";
-const RELEASE_CHECK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+const RELEASE_CHECK_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,11 +198,14 @@ fn relay_warning(relay: &Value) -> Option<PeerWarning> {
 }
 
 fn load_mailboxes(home: &Path) -> Result<Option<registration::Registrations>, ()> {
-    let path = file(home, crate::mailbox_startup::REGISTRATION);
-    if !present(&path)? {
+    load_registration(&file(home, crate::mailbox_startup::REGISTRATION))
+}
+
+fn load_registration(path: &Path) -> Result<Option<registration::Registrations>, ()> {
+    if !present(path)? {
         return Ok(None);
     }
-    registration::load_registrations(&path)
+    registration::load_registrations(path)
         .map(Some)
         .map_err(|_| ())
 }
@@ -291,7 +301,7 @@ fn evaluate_peer(
                     ),
                 )
             } else if events.active_subscriptions > 0 && stale_unclaimed {
-                (PeerLiveness::Attention, Some("Dot has unclaimed messages waiting longer than 5 minutes. Check ChatGPT Watch status and Dot delivery.".into()))
+                (PeerLiveness::Attention, Some("Dot has unclaimed messages waiting longer than 5 minutes. Ask Dot to drain its inbox once, then check ChatGPT Watch status and Dot delivery.".into()))
             } else if events.active_subscriptions > 0 {
                 (PeerLiveness::Ready, None)
             } else if events.inactive_subscriptions > 0 {
@@ -515,6 +525,275 @@ fn evaluate_peers(home: &Path) -> (BTreeMap<String, PeerReport>, Vec<PeerWarning
     (by_peer, warnings)
 }
 
+/// Where doctor reads which mailboxes the hub serves, the most exact source first.
+enum Enabled {
+    Manifest(Manifest),
+    Managed(lifecycle::ActiveMailboxes),
+    /// The managed state exists, but doctor cannot read it. Each mailbox can be in use.
+    Unknown,
+    /// The last state of a foreground hub. The conventional policy files also count.
+    Foreground(Value),
+}
+impl Enabled {
+    fn load(home: &Path, profiles_file: Option<&Path>) -> io::Result<Self> {
+        if let Some(path) = profiles_file {
+            return Manifest::load(path, home).map(Self::Manifest);
+        }
+        Ok(match lifecycle::active_mailboxes(home) {
+            Ok(Some(active)) => Self::Managed(active),
+            Err(_) => Self::Unknown,
+            Ok(None) => Self::Foreground(
+                state_file(&file(home, STATE_FILE), RUNTIME_STATE_LIMIT).unwrap_or(Value::Null),
+            ),
+        })
+    }
+    fn contains(&self, home: &Path, profile: &mailbox_catalog::HttpProfile) -> bool {
+        let served = match self {
+            Self::Manifest(_) | Self::Managed(_) => false,
+            Self::Unknown => true,
+            Self::Foreground(state) => state["delivery_enabled"][profile.enabled_key] == true,
+        };
+        served || self.policy(home, profile).is_some()
+    }
+    fn policy(&self, home: &Path, profile: &mailbox_catalog::HttpProfile) -> Option<PathBuf> {
+        match self {
+            Self::Manifest(manifest) => selected_policy(home, Some(manifest), profile),
+            Self::Managed(active) => active.policies.get(profile.id).cloned(),
+            Self::Unknown => None,
+            Self::Foreground(_) => selected_policy(home, None, profile),
+        }
+    }
+    /// The registration of each route whose policy does not name one.
+    fn registration(&self, home: &Path) -> PathBuf {
+        match self {
+            Self::Manifest(manifest) => manifest.registration().into(),
+            Self::Managed(active) => active.registration.clone(),
+            Self::Unknown | Self::Foreground(_) => file(home, crate::mailbox_startup::REGISTRATION),
+        }
+    }
+    /// The registration that the policy of Muse, GrokBot or Dot names. The routes refuse a
+    /// relative path, so this does too. A policy that cannot be read hides the path.
+    fn own_registration(
+        &self,
+        home: &Path,
+        profile: &mailbox_catalog::HttpProfile,
+    ) -> Result<Option<PathBuf>, ()> {
+        use mailbox_catalog::Adapter::{Dot, Grok, Muse};
+        let Some(policy) = self
+            .policy(home, profile)
+            .filter(|_| matches!(profile.adapter, Muse | Grok | Dot))
+        else {
+            return Ok(None);
+        };
+        match read_private_json_value(&policy)?
+            .ok_or(())?
+            .as_object()
+            .ok_or(())?
+            .get("registration")
+        {
+            None | Some(Value::Null) => Ok(None),
+            Some(path) => path
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(Some)
+                .ok_or(()),
+        }
+    }
+}
+
+/// The mailboxes that can be checked with one registration. None means that it is absent.
+fn load_active(path: &Path) -> Result<Option<Vec<String>>, ()> {
+    Ok(load_registration(path)?.as_ref().map(active_ids))
+}
+
+/// The active mailboxes of one registration, which are also its permitted senders.
+fn active_ids(registry: &registration::Registrations) -> Vec<String> {
+    registry
+        .0
+        .iter()
+        .filter(|(id, entry)| !entry.revoked && **id == entry.mailbox)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Run the check behind `p-999k_wait` for each registered mailbox, read-only. It proves
+/// that the stored mail can be read. It does not prove that a peer can call the hub.
+fn storage_checks(home: &Path, profiles_file: Option<&Path>) -> (Value, Vec<PeerWarning>) {
+    let db = file(home, QUEUE);
+    let mut warnings = Vec::new();
+    let Ok(enabled) = Enabled::load(home, profiles_file) else {
+        warnings.push(PeerWarning {
+            peer: "hub".to_owned(),
+            state: PeerLiveness::Degraded,
+            hint: "Cannot use the manifest of --profiles-file, so the storage checks did not run. Give the absolute path of the manifest that the hub uses. Check that the manifest, its policy files and its registration are private and valid.".to_owned(),
+        });
+        return (json!({"state":"unavailable"}), warnings);
+    };
+    if matches!(enabled, Enabled::Unknown) {
+        warnings.push(file_warning("hub", "the managed profiles.json"));
+    }
+    let shared = load_active(&enabled.registration(home));
+    // Without the managed state, only the conventional file tells which mailboxes exist.
+    if matches!(enabled, Enabled::Unknown) && !matches!(shared, Ok(Some(_)))
+        || Queue::check_readable(&db).is_err()
+    {
+        return (json!({"state":"unavailable"}), warnings);
+    }
+    let mut by_mailbox = BTreeMap::new();
+    for profile in mailbox_catalog::http_profiles() {
+        if profile.adapter == mailbox_catalog::Adapter::Receiver {
+            continue;
+        }
+        let served = enabled.contains(home, profile);
+        let active = match enabled.own_registration(home, profile) {
+            Ok(None) => shared.clone(),
+            Ok(Some(path)) => load_active(&path),
+            Err(()) => Err(()),
+        };
+        let Ok(Some(active)) = active else {
+            if served {
+                warnings.push(PeerWarning {
+                    peer: profile.id.to_owned(),
+                    state: PeerLiveness::Degraded,
+                    hint: "Cannot read the registration that this mailbox uses, so its storage check did not run. Check that its policy and its registration exist, are private and are valid.".to_owned(),
+                });
+                by_mailbox.insert(
+                    profile.id,
+                    json!({"state":"failed","error":"registration_unavailable"}),
+                );
+            }
+            continue;
+        };
+        if !active.iter().any(|id| id == profile.id) {
+            continue;
+        }
+        let mut warn = |state, hint| {
+            warnings.push(PeerWarning {
+                peer: profile.id.to_owned(),
+                state,
+                hint,
+            });
+        };
+        let checked = open_mail::inspect(
+            &db,
+            profile.id,
+            &active,
+            Duration::from_secs(STALE_UNCLAIMED_SECS as u64),
+            Instant::now() + STORAGE_CHECK_BUDGET,
+        );
+        let entry = match checked {
+            Err(open_mail::Fault::NotPrepared) if !served => json!({"state":"not_prepared"}),
+            Ok(found) => {
+                if found.damaged > 0 {
+                    warn(
+                        PeerLiveness::Degraded,
+                        format!(
+                            "The storage check found {} open messages that cannot be read. A wait skips them. Ask the senders to send them again.",
+                            found.damaged
+                        ),
+                    );
+                }
+                if let Some(count @ 1..) = found.unconfirmed_answers {
+                    warn(
+                        PeerLiveness::Attention,
+                        format!(
+                            "{count} answers have waited more than 5 minutes for a confirmation. A wait returns an answer only for the ID of its question. Ask this peer to find each answer with p-999k_inbox, to read it and to call p-999k_confirm_terminal for it."
+                        ),
+                    );
+                }
+                let mut entry = json!(found);
+                entry["state"] = json!("complete");
+                entry
+            }
+            Err(fault) => {
+                warn(
+                    PeerLiveness::Degraded,
+                    format!(
+                        "The storage check failed with {}. A wait of this peer can fail in the same way. Check the queue database and run doctor again.",
+                        fault.reason()
+                    ),
+                );
+                json!({"state":"failed","error":fault.reason()})
+            }
+        };
+        by_mailbox.insert(profile.id, entry);
+    }
+    if by_mailbox.is_empty() && shared.is_err() {
+        warnings.push(PeerWarning {
+            peer: "hub".to_owned(),
+            state: PeerLiveness::Degraded,
+            hint: "Cannot read the mailbox registration, so the storage checks did not run. Check that it is private and valid.".to_owned(),
+        });
+        return (json!({"state":"unavailable"}), warnings);
+    }
+    (json!({"state":"checked","by_mailbox":by_mailbox}), warnings)
+}
+
+/// The failed tool calls that a running hub counted. An earlier hub does not serve them, and
+/// without the private socket nobody can ask, so their absence is not a warning.
+fn tool_failures(home: &Path) -> (Value, Vec<PeerWarning>) {
+    let Some(summary) = read_tool_failures(&stdio_mcp::socket_path(home)) else {
+        return (json!({"state":"unavailable"}), vec![]);
+    };
+    let warnings = summary
+        .iter()
+        .flat_map(|(mailbox, tools)| tools.iter().map(move |(tool, count)| (mailbox, tool, count)))
+        .filter(|(_, _, count)| count.consecutive >= REPEATED_TOOL_FAILURES)
+        .map(|(mailbox, tool, count)| PeerWarning {
+            peer: mailbox.clone(),
+            state: PeerLiveness::Attention,
+            hint: format!(
+                "The last {} calls of {tool} failed. Read the error that this client got. Then check its arguments, its permitted operations and the queue database.",
+                count.consecutive
+            ),
+        })
+        .collect();
+    (json!({"state":"checked","by_mailbox":summary}), warnings)
+}
+
+fn read_tool_failures(socket: &Path) -> Option<FailureSummary> {
+    const LIMIT: u64 = 64 * 1024;
+    #[derive(Deserialize)]
+    struct Status {
+        tool_failures: FailureSummary,
+    }
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let limit = Some(Duration::from_secs(2));
+    stream.set_read_timeout(limit).ok()?;
+    stream.set_write_timeout(limit).ok()?;
+    let request = format!(
+        "POST {TOOL_FAILURES_PATH} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}",
+        stdio_mcp::AUTHORITY
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    stream.take(LIMIT).read_to_string(&mut response).ok()?;
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    if head.split(' ').nth(1) != Some("200") {
+        return None;
+    }
+    let status: Status = serde_json::from_str(body).ok()?;
+    Some(status.tool_failures)
+}
+
+/// An answer whose request has no ACK. A plain wait skips that request.
+fn unacknowledged_links(home: &Path) -> (Value, Option<PeerWarning>) {
+    let deadline = Instant::now() + STORAGE_CHECK_BUDGET;
+    // Other checks warn about a queue that cannot be read.
+    let Ok(count) = mailbox_engine::unacknowledged_links(&file(home, QUEUE), deadline) else {
+        return (json!({"state":"unavailable"}), None);
+    };
+    let warning = (count > 0).then(|| PeerWarning {
+        peer: "queue".to_owned(),
+        state: PeerLiveness::Attention,
+        hint: format!(
+            "{count} answers did not acknowledge their request. A plain p-999k_wait skips that request, and p-999k_reply refuses it with reconciliation_required."
+        ),
+    });
+    (json!({"state":"checked","count":count}), warning)
+}
+
 const RETIRED_LEGACY_FILES: &[&str] = &[
     "dot-secure-tunnel",
     "email-relay",
@@ -545,12 +824,7 @@ fn mailboxes(home: &Path) -> Result<Value, ()> {
     let Some(registry) = load_mailboxes(home)? else {
         return Ok(json!({"state":"absent"}));
     };
-    let active = registry
-        .0
-        .iter()
-        .filter(|(id, entry)| !entry.revoked && **id == entry.mailbox)
-        .count();
-    Ok(json!({"state":"configured","active_count":active}))
+    Ok(json!({"state":"configured","active_count":active_ids(&registry).len()}))
 }
 
 fn grok_config(home: &Path) -> Result<Value, ()> {
@@ -724,7 +998,7 @@ fn names(home: &Path) -> Value {
     })
 }
 
-pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
+pub(crate) fn doctor(home: &Path, profiles_file: Option<&Path>, probe_public: bool) -> i32 {
     let mut result = json!({
         "healthy":false,
         "cli":{"version":env!("CARGO_PKG_VERSION"),"latest_check":"not_checked"},
@@ -749,6 +1023,20 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
         result["peers"] = peer_diagnostics(&home);
         let (by_peer, mut warnings) = evaluate_peers(&home);
         result["peers"]["by_peer"] = json!(by_peer);
+        let (checks, found) = storage_checks(&home, profiles_file);
+        result["peers"]["storage_checks"] = checks;
+        warnings.extend(found);
+        let (links, found) = unacknowledged_links(&home);
+        result["peers"]["unacknowledged_links"] = links;
+        warnings.extend(found);
+        let socket = runtime.block_on(stdio_mcp::socket_state(&home));
+        let (tool_failures, found) = if socket == "ready" {
+            tool_failures(&home)
+        } else {
+            (json!({"state":"unavailable"}), vec![])
+        };
+        warnings.extend(found);
+        warnings.sort_by(|a, b| a.peer.cmp(&b.peer));
         if let Some(warning) = relay_warning(&result["orca_relay"]) {
             warnings.push(warning);
         }
@@ -806,7 +1094,6 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
                 Err(_) => hub = "managed_config_unavailable",
             }
         }
-        let socket = runtime.block_on(stdio_mcp::socket_state(&home));
         let hosted_state = match hosted_enrollment::staged_unix(&home) {
             Ok(None) => None,
             Err(_) => Some("invalid"),
@@ -848,7 +1135,7 @@ pub(crate) fn doctor(home: &Path, probe_public: bool) -> i32 {
                     Some("auth_stage_reached" | "skipped")
                 ));
         result["healthy"] = Value::Bool(healthy);
-        result["hub"]["state"] = json!(hub);
+        result["hub"] = json!({"state":hub,"tool_failures":tool_failures});
         result["tunnel"] = tunnel;
         result["socket"]["state"] = json!(socket);
         result["hosted_registration"]["state"] = json!(registration);
@@ -1243,6 +1530,445 @@ mod tests {
         assert!(muse.oldest_unclaimed_age_s.unwrap() >= STALE_UNCLAIMED_SECS);
         assert_eq!(muse.state, PeerLiveness::Attention);
         assert!(warnings.iter().any(|w| w.peer == "muse"));
+    }
+
+    #[test]
+    fn storage_checks_count_damaged_mail_and_old_answers_without_message_data() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = |mailbox: &str| {
+            let (checks, warnings) = storage_checks(home, None);
+            let text = format!("{checks}{}", json!(warnings));
+            for private in ["orca", "synthetic", "fixture-id"] {
+                assert!(!text.contains(private), "message data in {text}");
+            }
+            (checks["by_mailbox"][mailbox].clone(), warnings)
+        };
+        p_999k::muse_mailbox::prepare(home.join(QUEUE)).unwrap();
+        // A pending request is normal work.
+        send_old(home, "muse");
+        assert_eq!(
+            state("muse"),
+            (
+                json!({"state":"complete","damaged":0,"unconfirmed_answers":0}),
+                vec![]
+            )
+        );
+
+        let db = rusqlite::Connection::open(home.join(QUEUE)).unwrap();
+        let insert = |id: &str, from: &str, to: &str, parent: Option<&str>, at: i64, body: &str| {
+            db.execute(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,in_reply_to,created_at_ms)
+                 VALUES(?1,'fixture-id',?2,?3,CAST(?4 AS BLOB),?5,?5,?6)",
+                rusqlite::params![id, from, to, body, parent, at],
+            )
+            .unwrap();
+        };
+        // Each new body is binary. The answers become text below.
+        insert("fixture-id-1", "muse", "orca", None, 1, "q");
+        db.execute(
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id='fixture-id-1'",
+            [],
+        )
+        .unwrap();
+        insert("fixture-id-2", "orca", "muse", Some("fixture-id-1"), 1, "a");
+        insert(
+            "fixture-id-3",
+            "orca",
+            "muse",
+            Some("fixture-id-1"),
+            i64::MAX,
+            "a",
+        );
+        db.execute(
+            "UPDATE messages SET body='a' WHERE in_reply_to IS NOT NULL",
+            [],
+        )
+        .unwrap();
+        insert("fixture-id-4", "orca", "muse", None, 1, "damaged");
+        let (checked, warnings) = state("muse");
+        assert_eq!(
+            checked,
+            json!({"state":"complete","damaged":1,"unconfirmed_answers":1})
+        );
+        assert_eq!(
+            warnings.iter().map(|w| w.state).collect::<Vec<_>>(),
+            [PeerLiveness::Degraded, PeerLiveness::Attention]
+        );
+
+        db.execute_batch(
+            "DROP TABLE muse_mailbox_replies; CREATE TABLE muse_mailbox_replies(wrong TEXT)",
+        )
+        .unwrap();
+        let (checked, warnings) = state("muse");
+        assert_eq!(
+            checked,
+            json!({"state":"failed","error":"storage_unavailable"})
+        );
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn storage_checks_need_the_reply_table_of_an_enabled_mailbox() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = || {
+            let (checks, warnings) = storage_checks(home, None);
+            (checks["by_mailbox"]["muse"].clone(), warnings.len())
+        };
+        // A registration alone does not enable the route.
+        assert_eq!(state(), (json!({"state":"not_prepared"}), 0));
+        let policy = home.join(mailbox_catalog::http_by_id("muse").unwrap().policy_file);
+        private_file::replace_private(&policy, b"{}").unwrap();
+        assert_eq!(
+            state(),
+            (json!({"state":"failed","error":"mailbox_not_prepared"}), 1)
+        );
+        let db = rusqlite::Connection::open(home.join(QUEUE)).unwrap();
+        db.execute_batch("CREATE TABLE muse_mailbox_replies(message_id TEXT PRIMARY KEY)")
+            .unwrap();
+        assert_eq!(
+            state(),
+            (json!({"state":"failed","error":"storage_unavailable"}), 1)
+        );
+    }
+
+    /// A Muse home without the reply table, and what the check says about it.
+    fn unprepared(home: &Path, profiles_file: Option<&Path>) -> (Value, usize) {
+        let (checks, warnings) = storage_checks(home, profiles_file);
+        let muse = &checks["by_mailbox"]["muse"];
+        assert!(!json!(warnings).to_string().contains(home.to_str().unwrap()));
+        (
+            if muse.is_null() { checks } else { muse.clone() },
+            warnings.len(),
+        )
+    }
+
+    fn failed() -> Value {
+        json!({"state":"failed","error":"mailbox_not_prepared"})
+    }
+
+    #[test]
+    fn storage_checks_use_the_routes_of_the_selected_manifest() {
+        let dir = peer_home("muse");
+        let home = &dir.path().canonicalize().unwrap();
+        let (file, custom) = (home.join("profiles.json"), home.join("custom.json"));
+        let manifest = |entry: Value| {
+            let text = json!({ "profiles": [entry] }).to_string();
+            private_file::replace_private(&file, text.as_bytes()).unwrap();
+        };
+        private_file::replace_private(&custom, b"{}").unwrap();
+        // The route has a policy file with a name of its own.
+        manifest(json!({"adapter":"muse","route":"/team-muse/mcp","policy":custom}));
+        assert_eq!(unprepared(home, Some(&file)), (failed(), 1));
+
+        // The conventional policy file stays, but the manifest does not mount the route.
+        let conventional = mailbox_catalog::http_by_id("muse").unwrap().policy_file;
+        private_file::replace_private(&home.join(conventional), b"{}").unwrap();
+        manifest(json!({"adapter":"cue","route":"/cue/mcp","policy":custom}));
+        assert_eq!(
+            unprepared(home, Some(&file)),
+            (json!({"state":"not_prepared"}), 0)
+        );
+        assert_eq!(unprepared(home, None), (failed(), 1));
+
+        for wrong in [home.join("absent.json"), "profiles.json".into(), custom] {
+            let (checks, warnings) = storage_checks(home, Some(&wrong));
+            assert_eq!(checks, json!({"state":"unavailable"}));
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].state, PeerLiveness::Degraded);
+        }
+    }
+
+    #[test]
+    fn storage_checks_use_the_active_profiles_of_a_managed_home() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let state = home.join(".999k-lifecycle/profiles.json");
+        let registration = home.join(crate::mailbox_startup::REGISTRATION);
+        private_file::replace_private(&home.join("custom.json"), b"{}").unwrap();
+        let managed = |phase: &str| {
+            let policy = home.join("custom.json");
+            let text = json!({"port":54321,"registration":registration,
+                "relay_command":null,"profiles":{"muse":{"phase":phase,"policy":policy,
+                "source":{"policy":policy,"route":"/muse/mcp"}}}})
+            .to_string();
+            private_file::replace_private(&state, text.as_bytes()).unwrap();
+        };
+        managed("active");
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        // A managed home does not mount a route for its conventional policy file.
+        let conventional = mailbox_catalog::http_by_id("muse").unwrap().policy_file;
+        private_file::replace_private(&home.join(conventional), b"{}").unwrap();
+        for phase in ["staged", "retired"] {
+            managed(phase);
+            assert_eq!(
+                unprepared(home, None),
+                (json!({"state":"not_prepared"}), 0),
+                "{phase}"
+            );
+        }
+        std::fs::remove_file(home.join(conventional)).unwrap();
+        // One warning for the file, and one for the table that can be necessary.
+        private_file::replace_private(&state, b"{").unwrap();
+        assert_eq!(unprepared(home, None), (failed(), 2));
+    }
+
+    /// Move the registration of `peer_home` to a path that only the hub setup names.
+    fn custom_registration(home: &Path) -> std::path::PathBuf {
+        let custom = home.join("custom-registry.json");
+        std::fs::rename(home.join(crate::mailbox_startup::REGISTRATION), &custom).unwrap();
+        custom
+    }
+
+    fn unavailable() -> Value {
+        json!({"state":"failed","error":"registration_unavailable"})
+    }
+
+    #[test]
+    fn storage_checks_use_the_registration_of_the_selected_manifest() {
+        let dir = peer_home("cue");
+        let home = &dir.path().canonicalize().unwrap();
+        let write = |name: &str, value: Value| {
+            private_file::replace_private(&home.join(name), value.to_string().as_bytes()).unwrap();
+            home.join(name)
+        };
+        send_old(home, "cue");
+        rusqlite::Connection::open(home.join(QUEUE))
+            .unwrap()
+            .execute("UPDATE messages SET body=X'ff00'", [])
+            .unwrap();
+        let entry = |name: &str, revoked: bool| json!({"mailbox":name,"revoked":revoked});
+        let registry = custom_registration(home);
+        // Muse reads the path in its own policy, not the path in the manifest.
+        let muse = write(
+            "muse-registry.json",
+            json!({"muse":entry("muse", false),"orca":entry("orca", false)}),
+        );
+        let muse = write("muse.json", json!({ "registration": muse }));
+        let cue = write("cue.json", json!({}));
+        let manifest = write(
+            "profiles.json",
+            json!({"registration":registry,"profiles":[
+                {"adapter":"cue","route":"/cue/mcp","policy":cue},
+                {"adapter":"muse","route":"/muse/mcp","policy":muse}]}),
+        );
+        let expected = json!({"state":"checked","by_mailbox":{
+            "cue":{"state":"complete","damaged":1},"muse":failed()}});
+        let check = || {
+            let (checks, warnings) = storage_checks(home, Some(&manifest));
+            assert!(!json!(warnings).to_string().contains(home.to_str().unwrap()));
+            let mut peers: Vec<_> = warnings.into_iter().map(|w| w.peer).collect();
+            peers.sort();
+            (checks, peers)
+        };
+        assert_eq!(
+            check(),
+            (expected.clone(), vec!["cue".into(), "muse".into()])
+        );
+        // An old conventional file changes nothing.
+        write(
+            crate::mailbox_startup::REGISTRATION,
+            json!({"cue":entry("cue", false),"muse":entry("muse", true),"orca":entry("orca", true)}),
+        );
+        assert_eq!(check(), (expected, vec!["cue".into(), "muse".into()]));
+
+        // The file of the shared routes is bad. Muse does not use it.
+        write("custom-registry.json", json!(["private-fixture"]));
+        assert_eq!(
+            check(),
+            (
+                json!({"state":"checked","by_mailbox":{"cue":unavailable(),"muse":failed()}}),
+                vec!["cue".into(), "muse".into()]
+            )
+        );
+    }
+
+    #[test]
+    fn storage_checks_use_the_registration_of_a_managed_home() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let registry = custom_registration(home);
+        let policy = home.join("custom.json");
+        let write = |path: &Path, value: Value| {
+            private_file::replace_private(path, value.to_string().as_bytes()).unwrap();
+        };
+        let managed = |registration: &Path| {
+            write(
+                &home.join(".999k-lifecycle/profiles.json"),
+                json!({"port":54321,"registration":registration,"relay_command":null,
+                    "profiles":{"muse":{"phase":"active","policy":policy,
+                    "source":{"policy":policy,"route":"/muse/mcp"}}}}),
+            );
+        };
+        let absent = home.join("absent-registry.json");
+        // The policy has no path of its own, so the managed path applies.
+        write(&policy, json!({}));
+        managed(&registry);
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        managed(&absent);
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+        // The path in the policy applies before the managed path.
+        write(&policy, json!({ "registration": registry }));
+        assert_eq!(unprepared(home, None), (failed(), 1));
+    }
+
+    #[test]
+    fn storage_checks_report_a_registration_that_cannot_be_read() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let conventional = home.join(crate::mailbox_startup::REGISTRATION);
+        let policy = home.join(mailbox_catalog::http_by_id("muse").unwrap().policy_file);
+        let bad = home.join("bad-registry.json");
+        private_file::replace_private(&bad, b"{").unwrap();
+        let set = |value: Value| {
+            private_file::replace_private(&policy, value.to_string().as_bytes()).unwrap();
+        };
+        // The conventional file is good, but the policy selects a different one.
+        for registration in [
+            json!(home.join("absent-registry.json")),
+            json!(bad),
+            json!(crate::mailbox_startup::REGISTRATION),
+            json!(1),
+        ] {
+            set(json!({ "registration": registration }));
+            let (checks, warnings) = storage_checks(home, None);
+            assert_eq!(
+                checks["by_mailbox"]["muse"],
+                unavailable(),
+                "{registration}"
+            );
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].state, PeerLiveness::Degraded);
+            let hint = &warnings[0].hint;
+            assert!(!hint.contains(home.to_str().unwrap()) && !hint.contains(".json"));
+        }
+        // Doctor cannot know which registration a policy selects that it cannot read.
+        private_file::replace_private(&policy, b"{").unwrap();
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+
+        set(json!({}));
+        assert_eq!(unprepared(home, None), (failed(), 1));
+        std::fs::remove_file(&conventional).unwrap();
+        assert_eq!(unprepared(home, None), (unavailable(), 1));
+        // Without an enabled mailbox, no registration is necessary.
+        std::fs::remove_file(&policy).unwrap();
+        assert_eq!(
+            storage_checks(home, None),
+            (json!({"state":"checked","by_mailbox":{}}), vec![])
+        );
+        private_file::replace_private(&conventional, b"{").unwrap();
+        let (checks, warnings) = storage_checks(home, None);
+        assert_eq!(checks, json!({"state":"unavailable"}));
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn storage_checks_use_the_last_state_of_a_foreground_hub() {
+        let dir = peer_home("muse");
+        let home = dir.path();
+        let key = mailbox_catalog::http_by_id("muse").unwrap().enabled_key;
+        for (enabled, expected) in [
+            (true, (failed(), 1)),
+            (false, (json!({"state":"not_prepared"}), 0)),
+        ] {
+            // The supervisor saves this value from the ready line of the host.
+            let readiness = json!({(key):enabled,"grok_wake_enabled":false});
+            let written = crate::cloud_service::delivery_enabled(&readiness);
+            assert_eq!(written["grok_wake"], false);
+            let state = json!({ "delivery_enabled": written }).to_string();
+            let path = home.join(STATE_FILE);
+            private_file::replace_private(&path, state.as_bytes()).unwrap();
+            assert_eq!(unprepared(home, None), expected);
+        }
+    }
+
+    #[test]
+    fn storage_checks_do_not_ask_the_shared_routes_to_confirm() {
+        let dir = peer_home("codex-cloud");
+        let home = dir.path();
+        rusqlite::Connection::open(home.join(QUEUE))
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+                 VALUES('q','q','codex-cloud','orca','q',1);
+                 INSERT INTO messages(id,conversation_id,sender,recipient,body,correlation_id,in_reply_to,created_at_ms)
+                 VALUES('a','q','orca','codex-cloud','a','q','q',1);",
+            )
+            .unwrap();
+        let (checks, warnings) = storage_checks(home, None);
+        assert_eq!(
+            checks["by_mailbox"],
+            json!({"codex-cloud":{"state":"complete","damaged":0}})
+        );
+        assert!(warnings.is_empty());
+    }
+
+    /// Doctor counts a request as damaged only when no wait returns it.
+    #[test]
+    fn storage_checks_use_the_read_limit_of_the_waits() {
+        for peer in ["codex-cloud", "dot", "muse"] {
+            let dir = peer_home(peer);
+            let db = rusqlite::Connection::open(dir.path().join(QUEUE)).unwrap();
+            db.execute_batch(
+                "CREATE TABLE muse_mailbox_replies(message_id TEXT,reply_id TEXT);
+                 CREATE TABLE dot_event_replies(message_id TEXT,reply_id TEXT);",
+            )
+            .unwrap();
+            for (bytes, damaged) in [(8193, 0), (16384, 0), (16385, 1)] {
+                db.execute(
+                    "INSERT INTO messages(id,conversation_id,sender,recipient,body,created_at_ms)
+                     VALUES('q'||?2,'q','orca',?1,printf('%.*c',?2,'x'),1)",
+                    rusqlite::params![peer, bytes],
+                )
+                .unwrap();
+                let (checks, _) = storage_checks(dir.path(), None);
+                assert_eq!(
+                    checks["by_mailbox"][peer]["damaged"], damaged,
+                    "{peer} {bytes}: {checks}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_repeated_tool_failures_become_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |answer: &'static str| {
+            let socket = stdio_mcp::socket_path(dir.path());
+            let _ = std::fs::remove_file(&socket);
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let hub = std::thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let mut request = [0; 512];
+                let read = stream.read(&mut request).unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+                String::from_utf8(request[..read].to_vec()).unwrap()
+            });
+            let found = tool_failures(dir.path());
+            let request = hub.join().unwrap();
+            assert!(request.starts_with("POST /status/tool-failures HTTP/1.1\r\n"));
+            found
+        };
+        let (report, warnings) = ask(
+            "HTTP/1.1 200 OK\r\n\r\n{\"tool_failures\":{\"cue\":{\"p-999k_read\":{\"failures\":9,\"consecutive\":2},\"p-999k_wait\":{\"failures\":3,\"consecutive\":3}}}}",
+        );
+        assert_eq!(
+            report["by_mailbox"]["cue"]["p-999k_read"],
+            json!({"failures":9,"consecutive":2})
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].peer, "cue");
+        assert_eq!(warnings[0].state, PeerLiveness::Attention);
+        assert!(warnings[0].hint.contains("last 3 calls of p-999k_wait"));
+
+        // An earlier hub has no such path. Doctor also passes on no field that it does not know.
+        for answer in [
+            "HTTP/1.1 404 Not Found\r\n\r\n{\"error\":\"route_not_found\"}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"tool_failures\":{\"cue\":{\"p-999k_read\":{\"failures\":9,\"consecutive\":9,\"body\":\"private-fixture\"}}}}",
+        ] {
+            assert_eq!(ask(answer), (json!({"state":"unavailable"}), vec![]));
+        }
     }
 
     #[test]

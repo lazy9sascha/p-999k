@@ -1,12 +1,13 @@
 //! Read-only metadata traversal. Continuation is not handoff, admission, claim or ACK.
-use crate::{Error, Queue, conversation::VISIBLE, mailbox_tools::ordinary_request_limit};
+use crate::{
+    Error, LOCK_LIMIT, MAX_BODY_READ_BYTES, Queue,
+    conversation::VISIBLE,
+    open_mail::{is_row_fault, lock_budget},
+};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Instant};
 
 type Fault = (u16, &'static str);
 const MAX_CANDIDATES: usize = 100;
@@ -108,7 +109,7 @@ fn read_sent(
     // predicate for sent rows and project the same bounded metadata as inbox.
     let visible: bool = queue.connection.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.sender=?2 AND {VISIBLE})"),
-        params![id, mailbox, permitted, ordinary_request_limit(recipient) as i64],
+        params![id, mailbox, permitted, MAX_BODY_READ_BYTES as i64],
         |r| r.get(0),
     ).map_err(storage)?;
     if !visible {
@@ -117,6 +118,7 @@ fn read_sent(
     match queue.ordinary_metadata(id, recipient) {
         Ok(value) => Ok((value["state"] != "dead_lettered").then(|| metadata_fields(&value))),
         Err(Error::NotFound | Error::Invalid(_)) => Ok(None),
+        Err(Error::Database(error)) if is_row_fault(&error) => Ok(None),
         Err(Error::Database(error)) => Err(storage(error)),
         Err(_) => Err((503, "storage_unavailable")),
     }
@@ -143,8 +145,10 @@ fn check_deadline(deadline: Instant) -> Result<(), Fault> {
 }
 fn sql_deadline(c: &mut Connection, deadline: Instant) -> Result<(), Fault> {
     check_deadline(deadline)?;
-    // No lock retry can outlive the budget. SQL execution checks the same absolute deadline.
-    c.busy_timeout(Duration::ZERO).map_err(storage)?;
+    // A short write of another peer is not a fault. No lock wait can outlive the request.
+    // SQL execution checks the same absolute deadline.
+    c.busy_timeout(lock_budget(deadline, LOCK_LIMIT))
+        .map_err(storage)?;
     c.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(storage)
 }
@@ -157,67 +161,8 @@ pub fn metadata_fields(value: &Value) -> Value {
         "state": value["state"], "reply_id": value["reply_id"],
     })
 }
-fn muse_metadata(
-    db: &Path,
-    mailbox: &str,
-    id: &str,
-    allowed: &[String],
-) -> Result<Option<Value>, Fault> {
-    if allowed.is_empty() {
-        return Ok(None);
-    }
-    // Reuse exact-read eligibility, terminal relationship checks and state projection.
-    // The bounded body is discarded here and never enters the page response.
-    let observed = match mailbox {
-        "muse" => crate::muse_mailbox::read(
-            db,
-            id,
-            &crate::muse_mailbox::MuseScope {
-                allowed_senders: allowed.to_vec(),
-            },
-        )
-        .map_err(|e| e.reason)
-        .and_then(|m| serde_json::to_value(m).map_err(|_| "serialization_failed")),
-
-        _ => return Err((403, "forbidden")),
-    };
-    match observed {
-        Ok(value) => Ok(Some(metadata_fields(&value))),
-        Err("message_not_available" | "invalid_body" | "invalid_identifier") => Ok(None),
-        Err("forbidden") => Err((403, "forbidden")),
-        Err(reason) => Err((503, reason)),
-    }
-}
-
-pub fn list_muse(
-    db: &Path,
-    mailbox: &str,
-    arguments: &Value,
-    deadline: Instant,
-    authorize: impl FnMut() -> Result<Vec<String>, Fault>,
-) -> Result<Value, Fault> {
-    list_with(
-        db,
-        mailbox,
-        arguments,
-        deadline,
-        authorize,
-        || {
-            let prepared = match mailbox {
-                "muse" => crate::muse_mailbox::is_prepared(db).map_err(|e| (503, e.reason))?,
-
-                _ => return Err((403, "forbidden")),
-            };
-            if prepared {
-                Ok(())
-            } else {
-                Err((503, "mailbox_not_prepared"))
-            }
-        },
-        |id, allowed| muse_metadata(db, mailbox, id, allowed),
-    )
-}
-
+/// One page. `ready` runs one time after the first authorization, and `read` gives the
+/// metadata of a received message, or none for a message that the page does not show.
 pub fn list_with(
     db: &Path,
     mailbox: &str,
@@ -327,11 +272,15 @@ pub fn list_with(
                 offset
             ],
             |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
+                let address = r
+                    .get::<_, Option<String>>(0)
+                    .and_then(|id| Ok(id.zip(Some(r.get::<_, String>(1)?))));
+                // A row without a readable address keeps its position on the page.
+                let address = match address {
+                    Err(error) if is_row_fault(&error) => None,
+                    address => address?,
+                };
+                Ok((address, r.get::<_, bool>(2)?))
             },
         )
         .map_err(storage)?
@@ -343,16 +292,19 @@ pub fn list_with(
     let mut messages = Vec::new();
     // Search must not let unreadable rows affect pagination based on their
     // bodies. Apply the match only after the row passes current observation.
-    for (id, recipient, matches_query) in candidates {
+    for (address, matches_query) in candidates {
         check_deadline(deadline)?;
         if senders(authorize()?) != allowed {
             return Err((403, "scope_changed"));
         }
         position.after += 1;
-        if let Some(id) = id {
+        if let Some((id, recipient)) = address {
             let message = if recipient == mailbox {
                 read(&id, &allowed)?
             } else {
+                queue
+                    .wait_for_locks_until(deadline)
+                    .map_err(|_| (503, "storage_unavailable"))?;
                 read_sent(&queue, &id, mailbox, &recipient, &permitted)?
             };
             if let Some(message) = message

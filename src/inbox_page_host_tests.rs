@@ -1,7 +1,10 @@
 //! Synthetic Muse MCP requests through the production SDK handler.
+use super::super::tests::{Changing, revoke_during_a_reply};
 use super::*;
+use p_999k::{Queue, mcp_request::Context};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::PermissionsExt;
+use std::{cell::Cell, os::unix::fs::PermissionsExt, thread, time::Duration};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -19,6 +22,7 @@ impl Fixture {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = dir.path().join("queue.db");
         let mut q = Queue::open(&db).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
         for sender in ["dot", "blocked", "dot"] {
             q.send(Envelope {
                 sender: sender.into(),
@@ -57,7 +61,7 @@ impl Fixture {
             db: self.db.clone(),
             policy: self.policy.clone(),
             deadline: None,
-            waiting: AtomicBool::new(false),
+            waits: Arc::default(),
             active: Mutex::new(HashMap::new()),
         }
     }
@@ -129,14 +133,19 @@ fn request(
     );
     let mut input = transport::parse_head(head.as_bytes(), authority, None, route_body_limit)?;
     input.authorization = authorization.to_vec();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let context = open_connection(15);
     dispatch_muse(
         state,
         authority,
         &input,
         body,
-        (MAX_MUSE_ENVELOPE, deadline),
+        (MAX_MUSE_ENVELOPE, &context),
     )
+}
+
+/// The context of a request whose client keeps its connection.
+fn open_connection(seconds: u64) -> Context<'static> {
+    Context::new(Instant::now() + Duration::from_secs(seconds), &|| false)
 }
 
 fn tool_text(response: &Value) -> Value {
@@ -634,7 +643,7 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
     thread::scope(|scope| {
         let worker = scope.spawn(|| request(state, auth, wait, STANDARD_HEADERS));
         let until = Instant::now() + Duration::from_secs(2);
-        while !state.waiting.load(Ordering::Acquire) {
+        while state.waits.active() == 0 {
             assert!(Instant::now() < until, "wait did not start");
             thread::sleep(Duration::from_millis(5));
         }
@@ -656,13 +665,14 @@ fn muse_sdk_cancels_an_active_wait_only_after_acceptance() {
             worker.join().unwrap().unwrap_err(),
             (499, "request_cancelled")
         );
-        assert!(!state.waiting.load(Ordering::Acquire));
+        assert_eq!(state.waits.active(), 0);
         assert!(state.active.lock().unwrap().is_empty());
     });
 }
 
 #[test]
 fn muse_continuation_rechecks_current_authority_inside_the_write() {
+    let context = open_connection(120);
     let f = Fixture::new("muse");
     let state = f.state();
     let authorization = Fixture::auth();
@@ -683,59 +693,56 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
         "other":{"mailbox":"other","revoked":false}
     });
 
+    // The start of the call, before the queue opens, before the lock, under it and before
+    // the commit.
     for (checkpoint, change, expected) in [
-        (2, "recipient", (403, "forbidden")),
-        (3, "other", (403, "thread_scope_changed")),
-        (3, "operation", (403, "forbidden")),
-        (3, "expiry", (401, "unauthorized")),
-        (3, "cancel", (499, "request_cancelled")),
+        (4, "recipient", (403, "forbidden")),
+        (5, "other", (403, "thread_scope_changed")),
+        (5, "operation", (403, "forbidden")),
+        (5, "expiry", (401, "unauthorized")),
+        (5, "cancel", (499, "request_cancelled")),
     ] {
         private(&f.policy, &policy);
         private(&f.registry, &registry);
         active.cancelled.store(false, Ordering::Release);
-        let mut seen = 0;
-        let result = send_registered(
+        let revoke = |peer: &str| {
+            let mut registry = registry.clone();
+            registry[peer]["revoked"] = json!(true);
+            private(&f.registry, &registry);
+        };
+        let set = |field: &str, value: Value| {
+            let mut policy = policy.clone();
+            policy[field] = value;
+            private(&f.policy, &policy);
+        };
+        let adapter = Changing {
+            route: MuseRoute {
+                state: &state,
+                authorization: &authorization,
+                active: &active,
+                context: &context,
+            },
+            seen: Cell::new(0),
+            at: checkpoint,
+            change: &|| match change {
+                "recipient" => revoke("dot"),
+                "other" => revoke("other"),
+                "operation" => set("operations", json!(["send"])),
+                "expiry" => set("expires_at_ms", json!(0)),
+                "cancel" => active.cancelled.store(true, Ordering::Release),
+                _ => unreachable!(),
+            },
+        };
+        let result = engine::call(
+            &adapter,
+            &muse_mailbox::profile(),
             &f.db,
-            "muse",
-            muse_mailbox::MAX_REQUEST_BYTES as i64,
-            &arguments,
-            || {
-                state
-                    .scope(&authorization, auth::MuseOperation::Read, &active, deadline)
-                    .map(|scope| scope.allowed_senders)
-            },
-            |recipient, peers| {
-                seen += 1;
-                if seen == checkpoint {
-                    match change {
-                        "recipient" | "other" => {
-                            let mut registry = registry.clone();
-                            let peer = if change == "recipient" {
-                                "dot"
-                            } else {
-                                "other"
-                            };
-                            registry[peer]["revoked"] = json!(true);
-                            private(&f.registry, &registry);
-                        }
-                        "operation" | "expiry" => {
-                            let mut policy = policy.clone();
-                            if change == "operation" {
-                                policy["operations"] = json!(["send"]);
-                            } else {
-                                policy["expires_at_ms"] = json!(0);
-                            }
-                            private(&f.policy, &policy);
-                        }
-                        "cancel" => active.cancelled.store(true, Ordering::Release),
-                        _ => unreachable!(),
-                    }
-                }
-                state.send_checkpoint(&authorization, &active, deadline, recipient, peers)
-            },
+            deadline,
+            "p-999k_send",
+            arguments.clone(),
         );
         assert_eq!(result, Err(expected), "{change}");
-        assert_eq!(seen, checkpoint, "{change}");
+        assert_eq!(adapter.seen.get(), checkpoint, "{change}");
         let n: i64 = rusqlite::Connection::open(&f.db)
             .unwrap()
             .query_row(
@@ -746,4 +753,35 @@ fn muse_continuation_rechecks_current_authority_inside_the_write() {
             .unwrap();
         assert_eq!(n, 0, "{change}");
     }
+}
+
+#[test]
+fn a_peer_that_is_revoked_during_a_reply_changes_nothing() {
+    let context = open_connection(120);
+    let f = Fixture::new("muse");
+    let state = f.state();
+    let authorization = Fixture::auth();
+    let active = state
+        .begin(RequestId::String("revoked-fixture".into()))
+        .unwrap();
+    revoke_during_a_reply(
+        &f.db,
+        "muse",
+        &muse_mailbox::profile(),
+        &|revoked| {
+            private(
+                &f.registry,
+                &json!({
+                    "muse":{"mailbox":"muse","revoked":false},
+                    "hermes":{"mailbox":"hermes","revoked":revoked}
+                }),
+            );
+        },
+        |_| MuseRoute {
+            state: &state,
+            authorization: &authorization,
+            active: &active,
+            context: &context,
+        },
+    );
 }

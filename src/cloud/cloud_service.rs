@@ -76,10 +76,9 @@ struct Args {
 }
 
 fn queue_identity(a: &Args) -> Result<(u64, u64), &'static str> {
-    let queue = private(&file(&a.home, QUEUE))?
-        .metadata()
-        .map_err(|_| "queue_identity_unavailable")?;
-    Ok((queue.dev(), queue.ino()))
+    let queue = p_999k::private_file::check_private_file_without_open(&file(&a.home, QUEUE))
+        .map_err(|_| "unsafe_private_path")?;
+    Ok((queue.dev, queue.ino))
 }
 
 fn private(path: &Path) -> Result<fs::File, &'static str> {
@@ -237,7 +236,9 @@ fn host_exited(host: &mut Child, stage: &'static str) -> bool {
 
 async fn preflight(a: &Args) -> Result<(), &'static str> {
     let queue = file(&a.home, QUEUE);
-    private(&queue)?;
+    // Not `private`: the operator health scan of this process can hold a lock on the queue.
+    p_999k::private_file::check_private_file_without_open(&queue)
+        .map_err(|_| "unsafe_private_path")?;
     let bindings = mailbox_startup::bindings(&a.home, a.manifest.as_ref());
     if bindings.is_empty() {
         return Err("cloud_adapter_policy_required");
@@ -342,6 +343,19 @@ async fn preflight(a: &Args) -> Result<(), &'static str> {
     }
     Ok(())
 }
+/// What the running host serves and delivers, for the state file. Doctor reads it.
+pub(crate) fn delivery_enabled(readiness: &Value) -> Value {
+    let mut enabled = json!({
+        "grok_wake": readiness["grok_wake_enabled"].as_bool(),
+        "dot_events": readiness["dot_events_enabled"].as_bool(),
+        "codex_events": readiness["codex_events_enabled"].as_bool(),
+    });
+    for profile in catalog::http_profiles() {
+        enabled[profile.enabled_key] = json!(readiness[profile.enabled_key].as_bool());
+    }
+    enabled
+}
+
 fn public_health_paths(a: &Args, readiness: &Value) -> Value {
     let mut paths = serde_json::Map::new();
     for entry in catalog::http_profiles() {
@@ -721,11 +735,7 @@ async fn run_with(
                     .map_err(|_| "transient_host_start")?;
             }
             Ok((
-                json!({
-                    "grok_wake": readiness["grok_wake_enabled"].as_bool(),
-                    "dot_events": readiness["dot_events_enabled"].as_bool(),
-                    "codex_events": readiness["codex_events_enabled"].as_bool(),
-                }),
+                delivery_enabled(&readiness),
                 public_health_paths(&a, &readiness),
             ))
         };

@@ -1,0 +1,1296 @@
+== arguments, all grants, empty queue
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+inbox {"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+inbox {"_meta":{}} -> rpc {"code":-32602,"message":"invalid_fields"}
+inbox {"scope":"other"} -> error {"error":"invalid_scope"}
+inbox {"scope":1} -> error {"error":"invalid_scope"}
+inbox {"order":"up"} -> error {"error":"invalid_order"}
+inbox {"limit":0} -> error {"error":"invalid_limit"}
+inbox {"limit":51} -> error {"error":"invalid_limit"}
+inbox {"limit":null} -> error {"error":"invalid_limit"}
+inbox {"query":""} -> error {"error":"invalid_query"}
+inbox {"query":"<257 bytes>"} -> error {"error":"invalid_query"}
+inbox {"continuation":"next"} -> error {"error":"invalid_continuation"}
+inbox {"continuation":7} -> error {"error":"invalid_continuation"}
+read {} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"_meta":{},"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"unknown"} -> error {"error":"message_not_available"}
+read {"message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"bad id"} -> error {"error":"message_not_available"}
+read {"message_id":"<128 bytes>"} -> error {"error":"message_not_available"}
+read {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"unknown"} -> ok {"messages":[],"next_cursor":null}
+read_thread {"conversation_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"bad id"} -> ok {"messages":[],"next_cursor":null}
+read_thread {"conversation_id":"<128 bytes>"} -> ok {"messages":[],"next_cursor":null}
+read_thread {"conversation_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"unknown","cursor":"unknown"} -> error {"error":"invalid_thread_cursor"}
+read_thread {"conversation_id":"unknown","cursor":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"timeout_ms":0.0} -> ok {"message":null,"state":"timeout"}
+wait {"timeout_ms":1.5} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":-1} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":10001} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":"1"} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":null} -> error {"error":"invalid_timeout"}
+wait {} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"unknown"} -> error {"error":"message_not_available"}
+wait {"timeout_ms":0,"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"","timeout_ms":-1} -> error {"error":"invalid_timeout"}
+wait {"in_reply_to":"unknown","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":" ","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"\u001c","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"bad id","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"<128 bytes>","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":7,"timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":null,"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+confirm_terminal {} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"unknown"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"unknown"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"bad id"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"bad id"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"<128 bytes>"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"<128 bytes>"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":" ","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":"\u001c","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":"<16384 bytes>","message_id":"unknown"} -> error {"error":"message_not_available"}
+reply {"body":"<16385 bytes>","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":7,"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":null,"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"","message_id":"bad id"} -> error {"error":"invalid_body"}
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+recipients {"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"stranger"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"revoked"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"project-cli"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"bad name"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,stranger"} -> error {"error":"subset_recipient_not_authorized"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,revoked"} -> error {"error":"subset_recipient_not_authorized"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,project-cli"} -> error {"error":"subset_recipient_not_authorized"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,,other"} -> error {"error":"invalid_subset_or_idempotency_key"}
+send {"body":"hello","idempotency_key":"key","recipient":","} -> error {"error":"invalid_subset_or_idempotency_key"}
+send {"body":"","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":" ","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":"\u001c","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer,other"} -> ok {"accepted":0,"recipients":[{"code":400,"error":"invalid_body","recipient":"peer","state":"rejected"},{"code":400,"error":"invalid_body","recipient":"other","state":"rejected"}],"state":"submission_results"}
+send {"body":"hello","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":" ","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"<129 bytes>","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":7,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":null,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer,other"} -> ok {"accepted":0,"recipients":[{"code":400,"error":"invalid_fields","recipient":"peer","state":"rejected"},{"code":400,"error":"invalid_fields","recipient":"other","state":"rejected"}],"state":"submission_results"}
+send {"body":"hello","correlation_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":null,"idempotency_key":"key","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"key","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer"} -> error {"error":"message_not_available"}
+send {"body":"hello","continue_from_message_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"bad id","idempotency_key":"key","recipient":"peer"} -> error {"error":"message_not_available"}
+send {"body":"hello","continue_from_message_id":"<128 bytes>","idempotency_key":"key","recipient":"peer"} -> error {"error":"message_not_available"}
+send {"body":"hello","continue_from_message_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":null,"idempotency_key":"key","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":true,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"key","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer,other"} -> ok {"accepted":0,"recipients":[{"code":404,"error":"message_not_available","recipient":"peer","state":"uncertain"},{"code":404,"error":"message_not_available","recipient":"other","state":"uncertain"}],"state":"submission_results"}
+send {"body":"","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"stranger"} -> error {"error":"forbidden"}
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+== arguments, no read grant, empty queue
+inbox {} -> error {"error":"forbidden"}
+inbox {"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+inbox {"_meta":{}} -> rpc {"code":-32602,"message":"invalid_fields"}
+inbox {"scope":"other"} -> error {"error":"invalid_scope"}
+inbox {"scope":1} -> error {"error":"invalid_scope"}
+inbox {"order":"up"} -> error {"error":"invalid_order"}
+inbox {"limit":0} -> error {"error":"invalid_limit"}
+inbox {"limit":51} -> error {"error":"invalid_limit"}
+inbox {"limit":null} -> error {"error":"invalid_limit"}
+inbox {"query":""} -> error {"error":"invalid_query"}
+inbox {"query":"<257 bytes>"} -> error {"error":"invalid_query"}
+inbox {"continuation":"next"} -> error {"error":"forbidden"}
+inbox {"continuation":7} -> error {"error":"invalid_continuation"}
+read {} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"_meta":{},"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"unknown"} -> error {"error":"forbidden"}
+read {"message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":"bad id"} -> error {"error":"forbidden"}
+read {"message_id":"<128 bytes>"} -> error {"error":"forbidden"}
+read {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+read {"message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"unknown"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":""} -> error {"error":"forbidden"}
+read_thread {"conversation_id":" "} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"\u001c"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"bad id"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"<128 bytes>"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"<129 bytes>"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+read_thread {"conversation_id":"unknown","cursor":"unknown"} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"unknown","cursor":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+== arguments, no wait grant, empty queue
+wait {"timeout_ms":0} -> error {"error":"forbidden"}
+wait {"timeout_ms":0.0} -> error {"error":"forbidden"}
+wait {"timeout_ms":1.5} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":-1} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":10001} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":"1"} -> error {"error":"invalid_timeout"}
+wait {"timeout_ms":null} -> error {"error":"invalid_timeout"}
+wait {} -> error {"error":"forbidden"}
+wait {"in_reply_to":"unknown"} -> error {"error":"forbidden"}
+wait {"timeout_ms":0,"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"cursor":"unknown","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"","timeout_ms":-1} -> error {"error":"invalid_timeout"}
+wait {"in_reply_to":"unknown","timeout_ms":0} -> error {"error":"forbidden"}
+wait {"in_reply_to":"","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":" ","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"\u001c","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":"bad id","timeout_ms":0} -> error {"error":"forbidden"}
+wait {"in_reply_to":"<128 bytes>","timeout_ms":0} -> error {"error":"forbidden"}
+wait {"in_reply_to":"<129 bytes>","timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":7,"timeout_ms":0} -> rpc {"code":-32602,"message":"invalid_fields"}
+wait {"in_reply_to":null,"timeout_ms":0} -> error {"error":"forbidden"}
+== arguments, no reply grant, empty queue
+confirm_terminal {} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"unknown","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"unknown"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"unknown"} -> error {"error":"forbidden"}
+confirm_terminal {"message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"\u001c"} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":"bad id"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"bad id"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"<128 bytes>"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"<128 bytes>"} -> error {"error":"forbidden"}
+confirm_terminal {"message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+confirm_terminal {"message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"done","message_id":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":" ","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":"\u001c","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":"<16384 bytes>","message_id":"unknown"} -> error {"error":"forbidden"}
+reply {"body":"<16385 bytes>","message_id":"unknown"} -> error {"error":"invalid_body"}
+reply {"body":7,"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":null,"message_id":"unknown"} -> rpc {"code":-32602,"message":"invalid_fields"}
+reply {"body":"","message_id":"bad id"} -> error {"error":"invalid_body"}
+== arguments, no send grant, empty queue
+recipients {} -> error {"error":"forbidden"}
+recipients {"x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer","x":1} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":""} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":" "} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"stranger"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"revoked"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"project-cli"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"<129 bytes>"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"bad name"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":7} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":null} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,stranger"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,revoked"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,project-cli"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"key","recipient":"peer,,other"} -> error {"error":"invalid_subset_or_idempotency_key"}
+send {"body":"hello","idempotency_key":"key","recipient":","} -> error {"error":"invalid_subset_or_idempotency_key"}
+send {"body":"","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":" ","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":"\u001c","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer"} -> error {"error":"invalid_body"}
+send {"body":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":null,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"<8193 bytes>","idempotency_key":"key","recipient":"peer,other"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":" ","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"\u001c","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"<129 bytes>","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":7,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":null,"recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","idempotency_key":"a\u0001","recipient":"peer,other"} -> error {"error":"forbidden"}
+send {"body":"hello","correlation_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":null,"idempotency_key":"key","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":" ","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"\u001c","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"bad id","idempotency_key":"key","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"<128 bytes>","idempotency_key":"key","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"<129 bytes>","idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":7,"idempotency_key":"key","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":null,"idempotency_key":"key","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"peer,other"} -> error {"error":"forbidden"}
+send {"body":"","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"","recipient":"peer"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","correlation_id":"bad id","idempotency_key":"key","recipient":"stranger"} -> rpc {"code":-32602,"message":"invalid_fields"}
+send {"body":"hello","continue_from_message_id":"unknown","idempotency_key":"key","recipient":"stranger"} -> error {"error":"forbidden"}
+== good calls, no read grant
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"request"} -> error {"error":"forbidden"}
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"request"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 2>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 2>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 4>","state":"replied"}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 4>
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease open not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 2> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} other NULL NULL 0 no receipt no lease open not bound
+   row <id 4> {me} peer request request 0 no receipt no lease open not bound
+== good calls, no wait grant
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> error {"error":"forbidden"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"forbidden"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> ok {"conversation_id":"request","duplicate":false,"message":{"body":"hello","conversation_id":"request","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 5>","state":"replied"}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 5>
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease ack not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 2> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 4> {me} other NULL NULL 0 no receipt no lease open not bound
+   row <id 5> {me} peer request request 0 no receipt no lease open not bound
+== good calls, no reply grant
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> ok {"conversation_id":"request","duplicate":false,"message":{"body":"hello","conversation_id":"request","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"request"} -> error {"error":"forbidden"}
+   row request peer {me} NULL NULL 0 no receipt no lease open not bound
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease open not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 2> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 4> {me} other NULL NULL 0 no receipt no lease open not bound
+== good calls, no send grant
+recipients {} -> error {"error":"forbidden"}
+inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> error {"error":"forbidden"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease ack not bound
+   row <id 1> {me} peer request request 0 no receipt no lease open not bound
+== one open request
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> ok {"conversation_id":"request","duplicate":false,"message":{"body":"hello","conversation_id":"request","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 5>","state":"replied"}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 5>
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease ack not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 2> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 4> {me} other NULL NULL 0 no receipt no lease open not bound
+   row <id 5> {me} peer request request 0 no receipt no lease open not bound
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+inbox {} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 5>","sender":"peer","state":"replied"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 5>","sender":"peer","state":"replied"},{"conversation_id":"one-question","correlation_id":null,"id":"one-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"<id 1>","correlation_id":null,"id":"<id 1>","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"request","correlation_id":null,"id":"<id 2>","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"<id 3>","correlation_id":null,"id":"<id 3>","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"<id 4>","correlation_id":null,"id":"<id 4>","in_reply_to":null,"recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"request","correlation_id":"request","id":"<id 5>","in_reply_to":"request","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+== a reply, its repeat and a changed reply
+wait {"timeout_ms":0} -> ok {"message":{"body":"Größe 🕊","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+inbox {} -> ok {"messages":[{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+wait {"timeout_ms":1} -> ok {"message":{"body":"Größe 🕊","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"Größe 🕊","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+reply {"body":"answer 🕊","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+reply {"body":"answer 🕊","message_id":"request"} -> ok {"duplicate":true,"reply_id":"<id 1>","state":"replied"}
+reply {"body":"changed","message_id":"request"} -> error {"error":"reply_conflict"}
+reply {"body":"answer 🕊","message_id":"request"} -> ok {"duplicate":true,"reply_id":"<id 1>","state":"replied"}
+read {"message_id":"request"} -> ok {"body":"Größe 🕊","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> error {"error":"reply_conflict"}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"Größe 🕊","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"},{"body":"answer 🕊","conversation_id":"request","in_reply_to":"request","message_id":"<id 1>","recipient":"peer","sender":"{me}"}],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"with-correlation","correlation_id":"topic","created_at_ms":1700000000000,"id":"with-correlation","in_reply_to":null,"message_id":"with-correlation","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+inbox {} -> ok {"messages":[{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"},{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"request","correlation_id":"request","id":"<id 1>","in_reply_to":"request","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+reply {"body":"answer 🕊","message_id":"with-correlation"} -> ok {"duplicate":false,"reply_id":"<id 2>","state":"replied"}
+reply {"body":"answer 🕊","message_id":"with-correlation"} -> ok {"duplicate":true,"reply_id":"<id 2>","state":"replied"}
+reply {"body":"changed","message_id":"with-correlation"} -> error {"error":"reply_conflict"}
+reply {"body":"answer 🕊","message_id":"with-correlation"} -> ok {"duplicate":true,"reply_id":"<id 2>","state":"replied"}
+read {"message_id":"with-correlation"} -> ok {"body":"synthetic","conversation_id":"with-correlation","correlation_id":"topic","created_at_ms":1700000000000,"id":"with-correlation","in_reply_to":null,"message_id":"with-correlation","recipient":"{me}","reply_id":"<id 2>","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"with-correlation"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"with-correlation"} -> error {"error":"reply_conflict"}
+read_thread {"conversation_id":"with-correlation"} -> ok {"messages":[{"body":"synthetic","conversation_id":"with-correlation","in_reply_to":null,"message_id":"with-correlation","recipient":"{me}","sender":"peer"},{"body":"answer 🕊","conversation_id":"with-correlation","in_reply_to":"with-correlation","message_id":"<id 2>","recipient":"peer","sender":"{me}"}],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+inbox {} -> ok {"messages":[{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"<id 2>","sender":"peer","state":"replied"},{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"request","correlation_id":"request","id":"request","in_reply_to":null,"recipient":"{me}","reply_id":"<id 1>","sender":"peer","state":"replied"},{"conversation_id":"with-correlation","correlation_id":"topic","id":"with-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"<id 2>","sender":"peer","state":"replied"},{"conversation_id":"request","correlation_id":"request","id":"<id 1>","in_reply_to":"request","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"},{"conversation_id":"with-correlation","correlation_id":"topic","id":"<id 2>","in_reply_to":"with-correlation","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row with-correlation peer {me} NULL topic 1 receipt lease ack+1000 ack bound to <id 2>
+   row <id 1> {me} peer request request 0 no receipt no lease open not bound
+   row <id 2> {me} peer with-correlation topic 0 no receipt no lease open not bound
+-- the peer is revoked
+reply {"body":"answer 🕊","message_id":"request"} -> error {"error":"message_not_available"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+   row request peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row with-correlation peer {me} NULL topic 1 receipt lease ack+1000 ack bound to <id 2>
+   row <id 1> {me} peer request request 0 no receipt no lease open not bound
+   row <id 2> {me} peer with-correlation topic 0 no receipt no lease open not bound
+== unconfirmed answers
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+inbox {} -> ok {"messages":[{"conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"one-question","correlation_id":null,"id":"one-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"one-question","correlation_id":"one-question","id":"one-answer","in_reply_to":"one-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"two-question","correlation_id":null,"id":"two-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"two-question","correlation_id":"two-question","id":"two-answer","in_reply_to":"two-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+wait {"in_reply_to":"two-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"two-question","correlation_id":"two-question","created_at_ms":1700000000000,"id":"two-answer","in_reply_to":"two-question","message_id":"two-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+wait {"in_reply_to":"two-answer","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"unknown","timeout_ms":1} -> error {"error":"message_not_available"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":true,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+send {"body":"more","continue_from_message_id":"one-answer","idempotency_key":"more","recipient":"peer"} -> ok {"conversation_id":"one-question","duplicate":false,"message":{"body":"more","conversation_id":"one-question","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"more","correlation_id":null,"idempotency_key":"more","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease ack not bound
+   row two-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row two-answer peer {me} two-question two-question 0 no receipt no lease open not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+-- a request arrives
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+wait {"in_reply_to":"two-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"two-question","correlation_id":"two-question","created_at_ms":1700000000000,"id":"two-answer","in_reply_to":"two-question","message_id":"two-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+== claimed and closed requests
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"old-lease","correlation_id":"old-lease","created_at_ms":1700000000000,"id":"old-lease","in_reply_to":null,"message_id":"old-lease","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+inbox {} -> ok {"messages":[{"conversation_id":"claimed-question","correlation_id":"claimed-question","id":"claimed-answer","in_reply_to":"claimed-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"handled","correlation_id":"handled","id":"handled","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"only-ack","correlation_id":"only-ack","id":"only-ack","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"old-lease","correlation_id":"old-lease","id":"old-lease","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"only-lease","correlation_id":"only-lease","id":"only-lease","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"only-receipt","correlation_id":"only-receipt","id":"only-receipt","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"old-claim","correlation_id":"old-claim","id":"old-claim","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"live-claim","correlation_id":"live-claim","id":"live-claim","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"live-claim","correlation_id":"live-claim","id":"live-claim","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"old-claim","correlation_id":"old-claim","id":"old-claim","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"only-receipt","correlation_id":"only-receipt","id":"only-receipt","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"only-lease","correlation_id":"only-lease","id":"only-lease","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"old-lease","correlation_id":"old-lease","id":"old-lease","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"only-ack","correlation_id":"only-ack","id":"only-ack","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"handled","correlation_id":"handled","id":"handled","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"claimed-question","correlation_id":null,"id":"claimed-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"},{"conversation_id":"claimed-question","correlation_id":"claimed-question","id":"claimed-answer","in_reply_to":"claimed-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}],"metadata_only":true,"next_continuation":null}
+read {"message_id":"live-claim"} -> ok {"body":"synthetic","conversation_id":"live-claim","correlation_id":"live-claim","created_at_ms":1700000000000,"id":"live-claim","in_reply_to":null,"message_id":"live-claim","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"live-claim"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"live-claim"} -> error {"error":"reconciliation_required"}
+read {"message_id":"old-claim"} -> ok {"body":"synthetic","conversation_id":"old-claim","correlation_id":"old-claim","created_at_ms":1700000000000,"id":"old-claim","in_reply_to":null,"message_id":"old-claim","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"old-claim"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"old-claim"} -> error {"error":"reconciliation_required"}
+read {"message_id":"only-receipt"} -> ok {"body":"synthetic","conversation_id":"only-receipt","correlation_id":"only-receipt","created_at_ms":1700000000000,"id":"only-receipt","in_reply_to":null,"message_id":"only-receipt","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"only-receipt"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"only-receipt"} -> error {"error":"reconciliation_required"}
+read {"message_id":"only-lease"} -> ok {"body":"synthetic","conversation_id":"only-lease","correlation_id":"only-lease","created_at_ms":1700000000000,"id":"only-lease","in_reply_to":null,"message_id":"only-lease","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"only-lease"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"only-lease"} -> error {"error":"reconciliation_required"}
+read {"message_id":"old-lease"} -> ok {"body":"synthetic","conversation_id":"old-lease","correlation_id":"old-lease","created_at_ms":1700000000000,"id":"old-lease","in_reply_to":null,"message_id":"old-lease","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"old-lease"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"old-lease"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+read {"message_id":"only-ack"} -> ok {"body":"synthetic","conversation_id":"only-ack","correlation_id":"only-ack","created_at_ms":1700000000000,"id":"only-ack","in_reply_to":null,"message_id":"only-ack","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"only-ack"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"only-ack"} -> error {"error":"reconciliation_required"}
+read {"message_id":"handled"} -> ok {"body":"synthetic","conversation_id":"handled","correlation_id":"handled","created_at_ms":1700000000000,"id":"handled","in_reply_to":null,"message_id":"handled","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"handled"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"handled"} -> error {"error":"reconciliation_required"}
+read {"message_id":"dead"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"dead"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"dead"} -> error {"error":"message_not_available"}
+read {"message_id":"claimed-answer"} -> ok {"body":"synthetic","conversation_id":"claimed-question","correlation_id":"claimed-question","created_at_ms":1700000000000,"id":"claimed-answer","in_reply_to":"claimed-question","message_id":"claimed-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"claimed-answer"} -> error {"error":"reconciliation_required"}
+reply {"body":"done","message_id":"claimed-answer"} -> error {"error":"reply_is_terminal"}
+   row live-claim peer {me} NULL NULL 1 receipt lease open not bound
+   row old-claim peer {me} NULL NULL 1 receipt lease open not bound
+   row only-receipt peer {me} NULL NULL 0 receipt no lease open not bound
+   row only-lease peer {me} NULL NULL 0 no receipt lease open not bound
+   row old-lease peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row only-ack peer {me} NULL NULL 0 no receipt no lease ack not bound
+   row handled peer {me} NULL NULL 1 receipt no lease ack not bound
+   row dead peer {me} NULL NULL 0 no receipt no lease open not bound
+   row claimed-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row claimed-answer peer {me} claimed-question claimed-question 1 no receipt no lease open not bound
+   row <id 1> {me} peer old-lease old-lease 0 no receipt no lease open not bound
+== replies that need reconciliation
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"damaged-binding","correlation_id":"damaged-binding","created_at_ms":1700000000000,"id":"damaged-binding","in_reply_to":null,"message_id":"damaged-binding","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+inbox {} -> ok {"messages":[{"conversation_id":"damaged-binding","correlation_id":"damaged-binding","id":"damaged-binding","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","in_reply_to":null,"recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"},{"conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","id":"bound-no-ack","in_reply_to":null,"recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere","in_reply_to":null,"recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"no-key","correlation_id":"no-key","id":"no-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"no-key","correlation_id":"no-key","id":"no-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound-reply","in_reply_to":"not-bound","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere","in_reply_to":null,"recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere-reply","in_reply_to":"bound-elsewhere","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"},{"conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","id":"bound-no-ack","in_reply_to":null,"recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","in_reply_to":null,"recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"},{"conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"},{"conversation_id":"damaged-binding","correlation_id":"damaged-binding","id":"damaged-binding","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}],"metadata_only":true,"next_continuation":null}
+read {"message_id":"no-key"} -> ok {"body":"synthetic","conversation_id":"no-key","correlation_id":"no-key","created_at_ms":1700000000000,"id":"no-key","in_reply_to":null,"message_id":"no-key","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"no-key"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"no-key"} -> error {"error":"reconciliation_required"}
+read {"message_id":"not-bound"} -> ok {"body":"synthetic","conversation_id":"not-bound","correlation_id":"not-bound","created_at_ms":1700000000000,"id":"not-bound","in_reply_to":null,"message_id":"not-bound","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"not-bound"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"not-bound"} -> error {"error":"reconciliation_required"}
+read {"message_id":"bound-elsewhere"} -> ok {"body":"synthetic","conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","created_at_ms":1700000000000,"id":"bound-elsewhere","in_reply_to":null,"message_id":"bound-elsewhere","recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"bound-elsewhere"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"bound-elsewhere"} -> error {"error":"reconciliation_required"}
+read {"message_id":"bound-no-ack"} -> ok {"body":"synthetic","conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","created_at_ms":1700000000000,"id":"bound-no-ack","in_reply_to":null,"message_id":"bound-no-ack","recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"bound-no-ack"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"bound-no-ack"} -> error {"error":"reconciliation_required"}
+read {"message_id":"bound-to-nothing"} -> ok {"body":"synthetic","conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","created_at_ms":1700000000000,"id":"bound-to-nothing","in_reply_to":null,"message_id":"bound-to-nothing","recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"bound-to-nothing"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"bound-to-nothing"} -> error {"error":"reconciliation_required"}
+read {"message_id":"other-correlation"} -> ok {"body":"synthetic","conversation_id":"other-correlation","correlation_id":"other-correlation","created_at_ms":1700000000000,"id":"other-correlation","in_reply_to":null,"message_id":"other-correlation","recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"}
+confirm_terminal {"message_id":"other-correlation"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"other-correlation"} -> error {"error":"reply_conflict"}
+-- the reply table has a value that is not text
+read {"message_id":"damaged-binding"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"damaged-binding"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"damaged-binding"} -> error {"error":"storage_unavailable"}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+inbox {} -> ok {"messages":[{"conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","in_reply_to":null,"recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"},{"conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","id":"bound-no-ack","in_reply_to":null,"recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere","in_reply_to":null,"recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"no-key","correlation_id":"no-key","id":"no-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"no-key","correlation_id":"no-key","id":"no-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"not-bound","correlation_id":"not-bound","id":"not-bound-reply","in_reply_to":"not-bound","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere","in_reply_to":null,"recipient":"{me}","reply_id":"missing","sender":"peer","state":"replied"},{"conversation_id":"bound-elsewhere","correlation_id":"bound-elsewhere","id":"bound-elsewhere-reply","in_reply_to":"bound-elsewhere","recipient":"peer","reply_id":null,"sender":"{me}","state":"reply_received"},{"conversation_id":"bound-no-ack","correlation_id":"bound-no-ack","id":"bound-no-ack","in_reply_to":null,"recipient":"{me}","reply_id":"bound-no-ack-reply","sender":"peer","state":"replied"},{"conversation_id":"bound-to-nothing","correlation_id":"bound-to-nothing","id":"bound-to-nothing","in_reply_to":null,"recipient":"{me}","reply_id":"nothing","sender":"peer","state":"replied"},{"conversation_id":"other-correlation","correlation_id":"other-correlation","id":"other-correlation","in_reply_to":null,"recipient":"{me}","reply_id":"other-correlation-reply","sender":"peer","state":"replied"}],"metadata_only":true,"next_continuation":null}
+   row no-key peer {me} NULL NULL 0 no receipt no lease open not bound
+   row no-key-reply {me} peer no-key no-key 0 no receipt no lease open not bound
+   row not-bound peer {me} NULL NULL 1 receipt no lease ack not bound
+   row not-bound-reply {me} peer not-bound not-bound 0 no receipt no lease open not bound
+   row bound-elsewhere peer {me} NULL NULL 1 receipt no lease ack bound to missing
+   row bound-elsewhere-reply {me} peer bound-elsewhere bound-elsewhere 0 no receipt no lease open not bound
+   row bound-no-ack peer {me} NULL NULL 0 no receipt no lease open bound to bound-no-ack-reply
+   row bound-no-ack-reply {me} peer bound-no-ack bound-no-ack 0 no receipt no lease open not bound
+   row bound-to-nothing peer {me} NULL NULL 0 no receipt no lease open bound to nothing
+   row other-correlation peer {me} NULL NULL 1 receipt no lease ack bound to other-correlation-reply
+   row other-correlation-reply {me} peer other-correlation wrong 0 no receipt no lease open not bound
+   row damaged-binding peer {me} NULL NULL 0 no receipt no lease open bound to X'FF00
+== mail that this mailbox cannot use
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"from-project-cli","correlation_id":"from-project-cli","created_at_ms":1700000000000,"id":"from-project-cli","in_reply_to":null,"message_id":"from-project-cli","recipient":"{me}","reply_id":null,"sender":"project-cli","state":"pending"},"state":"message"}
+inbox {} -> ok {"messages":[{"conversation_id":"early-question","correlation_id":"early-question","id":"early-answer","in_reply_to":"early-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"no-ack-question","correlation_id":"no-ack-question","id":"no-ack-answer","in_reply_to":"no-ack-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"long-key","correlation_id":"long-key","id":"long-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"largest","correlation_id":"largest","id":"largest","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"from-project-cli","correlation_id":"from-project-cli","id":"from-project-cli","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"project-cli","state":"pending"}],"metadata_only":true,"next_continuation":null}
+inbox {"order":"oldest","scope":"all"} -> ok {"messages":[{"conversation_id":"from-project-cli","correlation_id":"from-project-cli","id":"from-project-cli","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"project-cli","state":"pending"},{"conversation_id":"sent","correlation_id":null,"id":"sent","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"largest","correlation_id":"largest","id":"largest","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"long-key","correlation_id":"long-key","id":"long-key","in_reply_to":null,"recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},{"conversation_id":"no-ack-question","correlation_id":null,"id":"no-ack-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"reconciliation_required"},{"conversation_id":"no-ack-question","correlation_id":"no-ack-question","id":"no-ack-answer","in_reply_to":"no-ack-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"},{"conversation_id":"early-question","correlation_id":"early-question","id":"early-answer","in_reply_to":"early-question","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},{"conversation_id":"early-question","correlation_id":null,"id":"early-question","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"acknowledged"}],"metadata_only":true,"next_continuation":null}
+read {"message_id":"from-revoked"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"from-revoked"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"from-revoked"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"from-revoked","idempotency_key":"next from-revoked","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"from-stranger"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"from-stranger"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"from-stranger"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"from-stranger","idempotency_key":"next from-stranger","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"from-me"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"from-me"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"from-me"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"from-me","idempotency_key":"next from-me","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"from-project-cli"} -> ok {"body":"synthetic","conversation_id":"from-project-cli","correlation_id":"from-project-cli","created_at_ms":1700000000000,"id":"from-project-cli","in_reply_to":null,"message_id":"from-project-cli","recipient":"{me}","reply_id":null,"sender":"project-cli","state":"pending"}
+confirm_terminal {"message_id":"from-project-cli"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"from-project-cli"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+send {"body":"next","continue_from_message_id":"from-project-cli","idempotency_key":"next from-project-cli","recipient":"peer"} -> ok {"conversation_id":"from-project-cli","duplicate":false,"message":{"body":"next","conversation_id":"from-project-cli","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next from-project-cli","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+read {"message_id":"foreign"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"foreign"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"foreign"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"foreign","idempotency_key":"next foreign","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"sent"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"sent"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"sent"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"sent","idempotency_key":"next sent","recipient":"peer"} -> ok {"conversation_id":"sent","duplicate":false,"message":{"body":"next","conversation_id":"sent","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next sent","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"}
+read {"message_id":"rpc"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"rpc"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"rpc"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"rpc","idempotency_key":"next rpc","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"to-nothing"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"to-nothing"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"to-nothing"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"to-nothing","idempotency_key":"next to-nothing","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"too-large"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"too-large"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"too-large"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"too-large","idempotency_key":"next too-large","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"largest"} -> ok {"body":"<16384 bytes>","conversation_id":"largest","correlation_id":"largest","created_at_ms":1700000000000,"id":"largest","in_reply_to":null,"message_id":"largest","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"largest"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"largest"} -> ok {"duplicate":false,"reply_id":"<id 4>","state":"replied"}
+send {"body":"next","continue_from_message_id":"largest","idempotency_key":"next largest","recipient":"peer"} -> ok {"conversation_id":"largest","duplicate":false,"message":{"body":"next","conversation_id":"largest","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next largest","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 5>","in_reply_to":null,"message_id":"<id 5>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 5>","state":"queued"}
+read {"message_id":"blank"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"blank"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"blank"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"blank","idempotency_key":"next blank","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"bad-correlation"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"bad-correlation"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"bad-correlation"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"bad-correlation","idempotency_key":"next bad-correlation","recipient":"peer"} -> ok {"conversation_id":"bad-correlation","duplicate":false,"message":{"body":"next","conversation_id":"bad-correlation","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next bad-correlation","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 6>","in_reply_to":null,"message_id":"<id 6>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 6>","state":"queued"}
+read {"message_id":"bad id"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"bad id"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"bad id"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"bad id","idempotency_key":"next bad id","recipient":"peer"} -> ok {"conversation_id":"bad id","duplicate":false,"message":{"body":"next","conversation_id":"bad id","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next bad id","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 7>","in_reply_to":null,"message_id":"<id 7>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 7>","state":"queued"}
+read {"message_id":"long-key"} -> ok {"body":"synthetic","conversation_id":"long-key","correlation_id":"long-key","created_at_ms":1700000000000,"id":"long-key","in_reply_to":null,"message_id":"long-key","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"long-key"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"long-key"} -> ok {"duplicate":false,"reply_id":"<id 8>","state":"replied"}
+send {"body":"next","continue_from_message_id":"long-key","idempotency_key":"next long-key","recipient":"peer"} -> ok {"conversation_id":"long-key","duplicate":false,"message":{"body":"next","conversation_id":"long-key","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next long-key","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 9>","in_reply_to":null,"message_id":"<id 9>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 9>","state":"queued"}
+read {"message_id":"revoked-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"revoked-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"revoked-answer"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"revoked-answer","idempotency_key":"next revoked-answer","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"stranger-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"stranger-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"stranger-answer"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"stranger-answer","idempotency_key":"next stranger-answer","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"large-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"large-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"large-answer"} -> error {"error":"message_not_available"}
+send {"body":"next","continue_from_message_id":"large-answer","idempotency_key":"next large-answer","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"no-ack-answer"} -> ok {"body":"synthetic","conversation_id":"no-ack-question","correlation_id":"no-ack-question","created_at_ms":1700000000000,"id":"no-ack-answer","in_reply_to":"no-ack-question","message_id":"no-ack-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"no-ack-answer"} -> error {"error":"reconciliation_required"}
+reply {"body":"done","message_id":"no-ack-answer"} -> error {"error":"reply_is_terminal"}
+send {"body":"next","continue_from_message_id":"no-ack-answer","idempotency_key":"next no-ack-answer","recipient":"peer"} -> error {"error":"message_not_available"}
+read {"message_id":"early-answer"} -> ok {"body":"synthetic","conversation_id":"early-question","correlation_id":"early-question","created_at_ms":1700000000000,"id":"early-answer","in_reply_to":"early-question","message_id":"early-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"early-answer"} -> ok {"duplicate":false,"message_id":"early-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"early-answer"} -> error {"error":"reply_is_terminal"}
+send {"body":"next","continue_from_message_id":"early-answer","idempotency_key":"next early-answer","recipient":"peer"} -> ok {"conversation_id":"early-question","duplicate":false,"message":{"body":"next","conversation_id":"early-question","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"next","correlation_id":null,"idempotency_key":"next early-answer","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 10>","in_reply_to":null,"message_id":"<id 10>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 10>","state":"queued"}
+wait {"in_reply_to":"foreign","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"sent","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"sent-to-revoked","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"revoked-question","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"stranger-question","timeout_ms":0} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"large-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+wait {"in_reply_to":"no-ack-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"early-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+   row from-revoked revoked {me} NULL NULL 0 no receipt no lease open not bound
+   row from-stranger stranger {me} NULL NULL 0 no receipt no lease open not bound
+   row from-me {me} {me} NULL NULL 0 no receipt no lease open not bound
+   row from-project-cli project-cli {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 1>
+   row foreign peer other NULL NULL 0 no receipt no lease open not bound
+   row sent {me} peer NULL NULL 0 no receipt no lease open not bound
+   row sent-to-revoked {me} revoked NULL NULL 0 no receipt no lease open not bound
+   row rpc peer {me} NULL NULL 0 no receipt no lease open not bound
+   row to-nothing peer {me} missing missing 0 no receipt no lease open not bound
+   row too-large peer {me} NULL NULL 0 no receipt no lease open not bound
+   row largest peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 4>
+   row blank peer {me} NULL NULL 0 no receipt no lease open not bound
+   row bad-correlation peer {me} NULL bad id 0 no receipt no lease open not bound
+   row bad id peer {me} NULL NULL 0 no receipt no lease open not bound
+   row long-key peer {me} NULL NULL 1 receipt lease ack+1000 ack bound to <id 8>
+   row revoked-question {me} revoked NULL NULL 1 receipt no lease ack not bound
+   row revoked-answer revoked {me} revoked-question revoked-question 0 no receipt no lease open not bound
+   row stranger-question {me} stranger NULL NULL 1 receipt no lease ack not bound
+   row stranger-answer stranger {me} stranger-question stranger-question 0 no receipt no lease open not bound
+   row large-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row large-answer peer {me} large-question large-question 0 no receipt no lease open not bound
+   row no-ack-question {me} peer NULL NULL 1 receipt no lease open not bound
+   row no-ack-answer peer {me} no-ack-question no-ack-question 0 no receipt no lease open not bound
+   row early-answer peer {me} early-question early-question 0 no receipt no lease ack not bound
+   row early-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row <id 1> {me} project-cli from-project-cli from-project-cli 0 no receipt no lease open not bound
+   row <id 2> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 4> {me} peer largest largest 0 no receipt no lease open not bound
+   row <id 5> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 6> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 7> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 8> {me} peer long-key long-key 0 no receipt no lease open not bound
+   row <id 9> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 10> {me} peer NULL NULL 0 no receipt no lease open not bound
+== a request with body=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with body=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with body=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with body=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with body=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with body=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with body=''
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== one-answer with body=''
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with body=''
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with body=printf('%.*c',16385,'x')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== one-answer with body=printf('%.*c',16385,'x')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with body=printf('%.*c',16385,'x')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with sender=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+== one-answer with sender=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with sender=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"message_not_available"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== a request with correlation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with correlation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with correlation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== a request with correlation_id=printf('%.*c',130,'c')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== one-answer with correlation_id=printf('%.*c',130,'c')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with correlation_id=printf('%.*c',130,'c')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== a request with in_reply_to=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== one-answer with in_reply_to=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with in_reply_to=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== a request with idempotency_key=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+== one-answer with idempotency_key=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== one-question with idempotency_key=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with idempotency_key=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+== one-answer with idempotency_key=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== one-question with idempotency_key=CAST(X'ff' AS TEXT)
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with idempotency_key=printf('%.*c',130,'k')
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":1700000000000,"id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+== one-answer with idempotency_key=printf('%.*c',130,'k')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== one-question with idempotency_key=printf('%.*c',130,'k')
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with created_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":"<now>","id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":"<now>","id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+== one-answer with created_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":"<now>","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":"<now>","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== one-question with created_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with created_at_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":"<now>","id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"},"state":"message"}
+read {"message_id":"request"} -> ok {"body":"synthetic","conversation_id":"request","correlation_id":"request","created_at_ms":"<now>","id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","reply_id":null,"sender":"peer","state":"pending"}
+confirm_terminal {"message_id":"request"} -> error {"error":"terminal_answer_required"}
+reply {"body":"done","message_id":"request"} -> ok {"duplicate":false,"reply_id":"<id 1>","state":"replied"}
+== one-answer with created_at_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":"<now>","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":"<now>","id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== one-question with created_at_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with conversation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with conversation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with conversation_id=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reconciliation_required"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"reconciliation_required"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with receipt=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with receipt=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with receipt=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with lease_until_ms=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with lease_until_ms=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with lease_until_ms=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with lease_until_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with lease_until_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with lease_until_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with lease_until_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with lease_until_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with lease_until_ms=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with attempts=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with attempts=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with attempts=0.5
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with attempts='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with attempts='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with attempts='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with attempts=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with attempts=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with attempts=X'ff00'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with acknowledged_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"request"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== one-answer with acknowledged_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+== one-question with acknowledged_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== a request with dead_lettered_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"request"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== one-answer with dead_lettered_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+read {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"message_not_available"}
+== one-question with dead_lettered_at_ms='damaged'
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> ok {"message":{"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"},"state":"message"}
+read {"message_id":"one-answer"} -> ok {"body":"synthetic","conversation_id":"one-question","correlation_id":"one-question","created_at_ms":1700000000000,"id":"one-answer","in_reply_to":"one-question","message_id":"one-answer","recipient":"{me}","reply_id":null,"sender":"peer","state":"reply_received"}
+confirm_terminal {"message_id":"one-answer"} -> ok {"duplicate":false,"message_id":"one-answer","state":"acknowledged"}
+reply {"body":"done","message_id":"one-answer"} -> error {"error":"reply_is_terminal"}
+== requests that this mailbox sends
+send {"body":"<8192 bytes>","idempotency_key":"largest","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"<8192 bytes>","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"<8192 bytes>","correlation_id":null,"idempotency_key":"largest","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"<8192 bytes>","idempotency_key":"largest","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":true,"message":{"body":"<8192 bytes>","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"<8192 bytes>","correlation_id":null,"idempotency_key":"largest","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"<8191 bytes>","idempotency_key":"largest","recipient":"peer"} -> error {"error":"conflict"}
+send {"body":"<16384 bytes>","idempotency_key":"largest","recipient":"{16k peer}"} -> ok {"conversation_id":"<id 2>","duplicate":false,"message":{"body":"<16384 bytes>","conversation_id":"<id 2>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"<16384 bytes>","correlation_id":null,"idempotency_key":"largest","in_reply_to":null,"recipient":"{16k peer}","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"{16k peer}","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"<16385 bytes>","idempotency_key":"too large","recipient":"{16k peer}"} -> error {"error":"invalid_body"}
+send {"body":"<16384 bytes>","idempotency_key":"to me","recipient":"{me}"} -> error {"error":"forbidden"}
+send {"body":"next","continue_from_message_id":"one-answer","correlation_id":"topic","idempotency_key":"next","recipient":"peer"} -> ok {"conversation_id":"one-question","duplicate":false,"message":{"body":"next","conversation_id":"one-question","correlation_id":"topic","created_at_ms":"<now>","envelope":{"body":"next","correlation_id":"topic","idempotency_key":"next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"}
+send {"body":"next","continue_from_message_id":"one-answer","correlation_id":"topic","idempotency_key":"next","recipient":"peer"} -> ok {"conversation_id":"one-question","duplicate":true,"message":{"body":"next","conversation_id":"one-question","correlation_id":"topic","created_at_ms":"<now>","envelope":{"body":"next","correlation_id":"topic","idempotency_key":"next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"}
+send {"body":"next","continue_from_message_id":"request","correlation_id":"topic","idempotency_key":"next","recipient":"peer"} -> error {"error":"conflict"}
+send {"body":"two","idempotency_key":"two","recipient":"peer, other,peer"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"two","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"two","correlation_id":null,"idempotency_key":"two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 5>","duplicate":false,"message":{"body":"two","conversation_id":"<id 5>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"two","correlation_id":null,"idempotency_key":"two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 5>","in_reply_to":null,"message_id":"<id 5>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 5>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+send {"body":"changed","idempotency_key":"two","recipient":"peer,other"} -> ok {"accepted":0,"recipients":[{"code":409,"error":"conflict","recipient":"peer","state":"rejected"},{"code":409,"error":"conflict","recipient":"other","state":"rejected"}],"state":"submission_results"}
+inbox {"limit":2,"scope":"all"} -> ok {"messages":[{"conversation_id":"<id 5>","correlation_id":null,"id":"<id 5>","in_reply_to":null,"recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},{"conversation_id":"<id 4>","correlation_id":null,"id":"<id 4>","in_reply_to":null,"recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"}],"metadata_only":true,"next_continuation":"v1:<scope>:2:8"}
+inbox {"query":"HELLO","scope":"all"} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+   row request peer {me} NULL NULL 0 no receipt no lease open not bound
+   row one-question {me} peer NULL NULL 1 receipt no lease ack not bound
+   row one-answer peer {me} one-question one-question 0 no receipt no lease open not bound
+   row <id 1> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 2> {me} {16k peer} NULL NULL 0 no receipt no lease open not bound
+   row <id 3> {me} peer NULL topic 0 no receipt no lease open not bound
+   row <id 4> {me} peer NULL NULL 0 no receipt no lease open not bound
+   row <id 5> {me} other NULL NULL 0 no receipt no lease open not bound
+== a disabled policy
+recipients {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+inbox {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read_thread {"conversation_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read {"message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+reply {"body":"done","message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+== an expired policy
+recipients {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+inbox {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read_thread {"conversation_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read {"message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+reply {"body":"done","message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+== a different token
+recipients {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+inbox {} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read_thread {"conversation_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 401 {"error":{"code":"unauthorized"}}
+read {"message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+reply {"body":"done","message_id":"request"} -> HTTP 401 {"error":{"code":"unauthorized"}}
+== a policy with an unknown field
+recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+== a policy without a registration
+[grok-bot] recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] recipients {} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] inbox {} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] read {"message_id":"request"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+[grok-bot] reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+[muse] reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"registration_unavailable"}}
+== a relative registration path
+recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+== a damaged registry
+recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+== no registry
+recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+== a revoked mailbox
+recipients {} -> error {"error":"forbidden"}
+inbox {} -> error {"error":"forbidden"}
+read_thread {"conversation_id":"request"} -> error {"error":"forbidden"}
+wait {"timeout_ms":0} -> error {"error":"forbidden"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"forbidden"}
+read {"message_id":"request"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> error {"error":"forbidden"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"forbidden"}
+reply {"body":"done","message_id":"request"} -> error {"error":"forbidden"}
+== a revoked peer
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other"]}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"message_not_available"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> error {"error":"subset_recipient_not_authorized"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== an unregistered peer
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other"]}
+inbox {} -> ok {"messages":[],"metadata_only":true,"next_continuation":null}
+read_thread {"conversation_id":"request"} -> ok {"messages":[],"next_cursor":null}
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"message_not_available"}
+read {"message_id":"request"} -> error {"error":"message_not_available"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> error {"error":"forbidden"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> error {"error":"subset_recipient_not_authorized"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"request"} -> error {"error":"message_not_available"}
+== no reply table
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> error {"error":"storage_unavailable"}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> error {"error":"storage_unavailable"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> ok {"conversation_id":"request","duplicate":false,"message":{"body":"hello","conversation_id":"request","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+wait {"timeout_ms":1} -> error {"error":"storage_unavailable"}
+read {"message_id":"unknown"} -> error {"error":"storage_unavailable"}
+confirm_terminal {"message_id":"unknown"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"unknown"} -> error {"error":"storage_unavailable"}
+read {"message_id":"bad id"} -> error {"error":"message_not_available"}
+confirm_terminal {"message_id":"bad id"} -> error {"error":"message_not_available"}
+reply {"body":"done","message_id":"bad id"} -> error {"error":"message_not_available"}
+== a queue file that others can read
+recipients {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"auth_unavailable"}}
+== a reply table with other columns
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+inbox {} -> error {"error":"storage_unavailable"}
+read_thread {"conversation_id":"request"} -> ok {"messages":[{"body":"synthetic","conversation_id":"request","in_reply_to":null,"message_id":"request","recipient":"{me}","sender":"peer"}],"next_cursor":null}
+wait {"timeout_ms":0} -> error {"error":"storage_unavailable"}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> error {"error":"storage_unavailable"}
+read {"message_id":"request"} -> error {"error":"storage_unavailable"}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> ok {"conversation_id":"<id 1>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 1>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 1>","in_reply_to":null,"message_id":"<id 1>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 1>","state":"queued"}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> ok {"conversation_id":"request","duplicate":false,"message":{"body":"hello","conversation_id":"request","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-next","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 2>","in_reply_to":null,"message_id":"<id 2>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 2>","state":"queued"}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> ok {"accepted":2,"recipients":[{"recipient":"peer","result":{"conversation_id":"<id 3>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 3>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"peer","sender":"{me}"},"id":"<id 3>","in_reply_to":null,"message_id":"<id 3>","recipient":"peer","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 3>","state":"queued"},"state":"accepted"},{"recipient":"other","result":{"conversation_id":"<id 4>","duplicate":false,"message":{"body":"hello","conversation_id":"<id 4>","correlation_id":null,"created_at_ms":"<now>","envelope":{"body":"hello","correlation_id":null,"idempotency_key":"each-two","in_reply_to":null,"recipient":"other","sender":"{me}"},"id":"<id 4>","in_reply_to":null,"message_id":"<id 4>","recipient":"other","reply_id":null,"sender":"{me}","state":"pending"},"message_id":"<id 4>","state":"queued"},"state":"accepted"}],"state":"submission_results"}
+confirm_terminal {"message_id":"one-answer"} -> error {"error":"storage_unavailable"}
+reply {"body":"done","message_id":"request"} -> error {"error":"storage_unavailable"}
+== a queue of a different version
+recipients {} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+inbox {} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+read_thread {"conversation_id":"request"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+wait {"timeout_ms":0} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+wait {"in_reply_to":"one-question","timeout_ms":0} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+read {"message_id":"request"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+send {"body":"hello","idempotency_key":"each","recipient":"peer"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+send {"body":"hello","continue_from_message_id":"request","idempotency_key":"each-next","recipient":"peer"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+send {"body":"hello","idempotency_key":"each-two","recipient":"peer,other"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+confirm_terminal {"message_id":"one-answer"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+reply {"body":"done","message_id":"request"} -> HTTP 503 {"error":{"code":"mailbox_generation_unavailable"}}
+== calls during a blocking wait
+wait {"timeout_ms":0} -> ok {"message":null,"state":"timeout"}
+wait {"timeout_ms":1} -> error {"error":"wait_busy"}
+wait {"in_reply_to":"unknown","timeout_ms":1} -> error {"error":"message_not_available"}
+wait {"in_reply_to":"bad id","timeout_ms":1} -> error {"error":"message_not_available"}
+wait {"timeout_ms":-1} -> error {"error":"invalid_timeout"}
+recipients {} -> ok {"connection_status":"unknown","recipients":["{16k peer}","other","peer"]}
+-- the ID of the wait again
+wait {"timeout_ms":10000} -> HTTP 409 {"error":{"code":"request_already_active"}}
+-- a cancellation
+-- different: HTTP 202 ""
+-- blocking: HTTP 202 ""
+wait {"timeout_ms":10000} -> HTTP 499 {"error":{"code":"request_cancelled"}}
+wait {"timeout_ms":1} -> ok {"message":null,"state":"timeout"}
+== during a blocking wait, the grant is revoked
+wait {"timeout_ms":10000} -> error {"error":"forbidden"}
+== during a blocking wait, the mailbox is revoked
+wait {"timeout_ms":10000} -> error {"error":"forbidden"}
+== during a blocking wait, the policy is disabled
+wait {"timeout_ms":10000} -> HTTP 401 {"error":{"code":"unauthorized"}}
+== end

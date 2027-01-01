@@ -74,13 +74,20 @@ impl<'de> Deserialize<'de> for Registrations {
 
 /// Current central peers for an authenticated mailbox. No adapter-specific list.
 pub fn active_peers(registration_path: &Path, mailbox: &str) -> Result<Vec<String>, Fault> {
-    active_peers_matching(registration_path, mailbox, |id| {
-        !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-    })
+    active_peers_matching(registration_path, mailbox, addressable)
+}
+
+/// Whether [`active_peers`] of `mailbox` lists `peer` when both are active.
+pub(crate) fn is_peer(mailbox: &str, peer: &str) -> bool {
+    peer != mailbox && addressable(peer)
+}
+
+fn addressable(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
 /// Active peers whose identifiers the caller's wire format can address.

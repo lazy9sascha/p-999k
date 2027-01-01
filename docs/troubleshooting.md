@@ -9,6 +9,8 @@ Read these fields together.
 - `healthy` reports whether the local hub and its required components are ready, including managed peer routes.
 - `peers.disabled_routes` lists managed routes whose policies failed to load on macOS. Any entry makes `healthy` false, even when the hub can serve other peers. Repair the listed policy and restart the managed hub.
 - `peers.by_peer` shows wake status, unclaimed backlog, and recent acknowledgment age where doctor can assess them. Top-level `warnings` gives recovery hints for peer liveness, unreadable diagnostic files, and retired files from earlier releases. These warnings alone do not change `healthy`. If the queue cannot be inspected, doctor omits peer liveness reports and adds a queue warning.
+- `peers.storage_checks` shows a read-only check of the stored mail for each registered mailbox. [Read the storage checks](#read-the-storage-checks).
+- `hub.tool_failures` shows the failed calls of each mailbox and tool, and `peers.unacknowledged_links` counts the answers that did not acknowledge their request. [Read the failure counts](#read-the-failure-counts).
 
 Before returning to 0.3.12, repair any disabled peer policies. That version refuses to start the managed hub if an active peer's policy is invalid.
 
@@ -79,14 +81,21 @@ If it reports `2`, do not edit the version number. This release has no supported
 | Status / error | Meaning |
 | --- | --- |
 | `401` | Missing or wrong Bearer token, or token revoked |
-| `403` | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For a protected Dot or Codex route, also verify the Cloudflare Access assertion and binding. |
+| `403` | The route refused the request before the tool ran. For a protected Dot or Codex route, also verify the Cloudflare Access assertion and binding. |
 | `404 profile_disabled` | That app's policy file isn't loaded. Restart `run` after adding it. |
 | `404 route_not_found` | Wrong path. Use the selected profile's `/muse/mcp`, `/grok/mcp`, `/dot/mcp`, or `/codex/mcp`. |
 | `405 post_required` | Only POST is accepted (a browser GET gets this) |
 | `406` on a Streamable HTTP endpoint | Send `Accept: application/json, text/event-stream`. |
 | `409 request_already_active` | A Muse or Grok tool request with that ID is already in flight, or too many are active. |
 | `413 body_too_large` | Request over the route's size limit |
-| `reply_conflict` | Already answered with a different reply. Don't reply again. |
+| `forbidden` in a tool result (HTTP 200) | Check the mailbox grant and the selected operation. `p-999k_recipients` needs `send`. For `p-999k_send`, also check that the recipient is registered and active. |
+| `message_not_available` | The message ID is unknown, belongs to another mailbox, or has a revoked or unregistered peer. A dead letter gives this error too. A message with a blank body gives it for a read, a new reply, a new confirmation of an answer and a new send with `continue_from_message_id`. Check the ID with `p-999k_inbox` and the peer with `p-999k_recipients`. |
+| `check_incomplete` | The request ended before the mail check or the wait was complete. This is not an empty mailbox. Call the tool again. `999k ask` does this itself until its `--timeout-secs` ends. Then it gives `pending`. |
+| `wait_busy` | This mailbox already has a blocking wait without `in_reply_to`, or the hub has 8 blocking waits. This is not an empty mailbox. Call the tool again after a short time, or use `timeout_ms: 0`. `999k ask` does this itself until its `--timeout-secs` ends. |
+| `reconciliation_required` in `p-999k_wait` | The question has two linked answers. The hub does not select one. Read both with `p-999k_inbox` and `p-999k_read`, and ask the peer which one is correct. |
+| `reconciliation_required` in `p-999k_reply` or `p-999k_confirm_terminal` | A worker holds the message, or a message from a different path already answers it. Nothing was stored. Do not send the reply again. Use `999k trace --id ID` on the hub to see its state. |
+| `conflict` in `p-999k_send` | The idempotency key already belongs to a different message. Use the original text, or a new key for a new message. |
+| `reply_conflict` | Already answered with a different reply. Don't reply again. Hubs through 0.3.19 call it `conflict` for Codex, Cue and Instinct. |
 
 ## Through the tunnel
 
@@ -201,7 +210,12 @@ Upgrade Orca if `agent send` lacks JSON support. The connector also
 refuses new questions from an Orca CLI older than 1.4.314. A refusal that
 explicitly says nothing changed gets up to three attempts. An unknown
 result goes to review immediately. A wake or claim without confirmation
-goes to review after ten minutes. The inbox check reads the run recorded
+goes to review after ten minutes. If the bot gets a hub error or a busy hub
+after a wake, the hub wakes it again, up to three wakes for each question. Then the question
+goes to review with the name of the error. A claimed answer stays claimed
+during a hub error, and a later sweep checks its delivery. An old
+error name can stay on a claimed answer until that check. The inbox check
+reads the run recorded
 with the question and narrows its statuses through concise previews (type
 and both handles) before fetching full rows. It needs the original question
 and reply within the latest 1024 rows of their inboxes, and a duplicate
@@ -254,7 +268,7 @@ the app’s tool list before creating another connector.
    `scope`, `query`, and `order` when testing inbox search. If the serving hub
    lists an older schema, check the binary and home before you refresh the app.
 2. In the intended ChatGPT account or workspace, open the saved app and
-   choose **Refresh** if offered. If an upgrade changes the event name, refresh the Dot app and recreate its Watch task for the current name (`p-999k.message.created` since 0.3.14).
+   choose **Refresh** if offered. If an upgrade changes the event name, refresh the Dot app and recreate its Watch for the current name (`p-999k.message.created` since 0.3.14) [in your Dot chat](orca.md#keep-the-watch-in-your-dot-chat).
 3. In the original conversation, call the tool with a synthetic test message.
    If the conversation still uses an older schema, retry with the same app in
    a new conversation.
@@ -278,9 +292,73 @@ acceptance and the mailbox for a linked reply.
 Dot's pending and stopped callback counts cover the current Watch.
 Refreshing an active Watch keeps its counts. Reconnecting after expiry or
 unsubscribe starts a new interval. Older callback records stay in the queue.
+So a request from before the reconnection can still be open while the pending
+count is 0. Doctor warns when such a request is older than 5 minutes. Ask Dot
+to drain its inbox once. The new Watch does not wake Dot for that request.
 If `invalid_active_cutoffs` is positive, the hub cannot verify the start of
 one or more active Watches. It blocks those callbacks and excludes them
 from the counts. Reconnect the Watch and check Dot's mailbox for missed requests.
+
+## Read the storage checks
+
+`peers.storage_checks.by_mailbox` has one entry for each registered mailbox
+of the built-in profiles. It runs the same check as `p-999k_wait`, and it
+changes nothing. It proves that the stored mail can be read. It does not
+prove that a peer can call the hub. The output has counts only, and it does
+not change `healthy`.
+
+The reply table of an enabled mailbox is necessary. Doctor finds the enabled
+mailboxes in the first of these sources that applies:
+
+1. The manifest of `999k doctor --home DIR --profiles-file PATH`. Use this
+   option when you start the hub with a
+   [profile manifest](configuration.md#select-existing-hub-profiles). PATH is
+   absolute. If doctor cannot use the manifest, `state` is `unavailable` and
+   `warnings` has one entry for it.
+2. The active profiles of a managed home. If doctor cannot read them, it gives
+   a warning and handles each registered mailbox as enabled.
+3. The last state of a foreground hub and the conventional policy files.
+
+The same source gives the registration: the `registration` of the manifest,
+the registration of the managed home, or `999k-cloud-registration.json` in the
+hub home. When the policy of Muse, Grok Bot or Dot has a `registration` path,
+doctor uses that file for the mailbox. If only a manifest names the
+registration, doctor cannot find it without `--profiles-file`.
+
+Staged local mailboxes (`init <agent>`, `serve-hub --mailbox-home`) are not
+in this check. Test one with a `p-999k_wait` call on its own route.
+
+| Field | Meaning | Action |
+| --- | --- | --- |
+| `state: failed` | The check stopped. `error` gives the reason. A wait of this peer can fail in the same way. `mailbox_not_prepared` means that the reply table of an enabled mailbox is absent. `registration_unavailable` means that doctor cannot read the policy or the registration of an enabled mailbox. | Check the queue database. For `registration_unavailable`, check that the policy and the registration exist, are private and are valid. Run doctor again. |
+| `state: unavailable` | No mailbox was checked. This is the state of all storage checks, not of one mailbox. Doctor cannot use the manifest, the registration or the queue. | Read `warnings` and `queue.state`. Correct the file and run doctor again. |
+| `state: not_prepared` | The mailbox is registered, but doctor did not find it enabled, and it has no reply table. Nothing was checked. | None, if you do not use this mailbox. If the hub uses a manifest, run doctor with `--profiles-file`. |
+| `damaged` | Open messages that cannot be read. A wait skips them. | Ask the senders to send them again. |
+| `unconfirmed_answers` | Answers older than 5 minutes that Muse, Grok Bot or Dot did not confirm. Doctor counts an answer only when `p-999k_confirm_terminal` can accept it: its question has an ACK, and the conversation and the correlation match. The inbox shows a linked message with a different conversation as `reconciliation_required`. It does not show one with a different correlation. Use `999k trace --id ID` with the ID of the question to find it. Other mailboxes do not have this field. | Ask the peer to find each answer with `p-999k_inbox`, to read it and to call `p-999k_confirm_terminal` for it. A wait returns an answer only for the ID of its question. |
+
+## Read the failure counts
+
+`hub.tool_failures.by_mailbox` has one entry for each tool that failed since the
+hub started. `failures` counts all failed calls. `consecutive` counts the failed
+calls after the last call that succeeded. The counts contain no message data.
+
+| Result | Meaning | Fix |
+| --- | --- | --- |
+| Warning: `The last 3 calls of p-999k_read failed` | The last three calls or more of this tool failed for the mailbox in `peer`. | Read the error that this client got. Then check its arguments, its grant and the queue. The warning ends when a call succeeds or when the hub restarts. |
+| Tool name `unknown` | The client called a tool that does not exist. | Reload the tool list of the client. |
+| `state: unavailable` | Doctor could not read the counts. The hub has no private MCP socket, does not run, or is an older version. | None, if you do not use the private socket. This does not change `healthy`. |
+
+`peers.unacknowledged_links.count` is the number of answers whose request has no
+ACK. `p-999k_reply` stores the answer and the ACK together, so such an answer
+came from a different path, for example from a send with `in_reply_to`. A plain
+`p-999k_wait` skips the request, and `p-999k_reply` refuses it with
+`reconciliation_required`. A wait with `in_reply_to` does not return such an
+answer.
+
+1. Inspect each request with `999k trace --id ID`. In `p-999k_inbox` of its
+   recipient, the request has the state `reconciliation_required`.
+2. Tell the peers to answer with `p-999k_reply`, not with a send.
+3. If the sender still needs an answer, ask the sender to send a new request.
 
 ## External platform limits
 
@@ -298,6 +376,6 @@ A hub started with `serve-hub --mailbox-home` and `--stdio-socket` can reuse
 its private socket files after shutdown. If you roll back to 0.3.17, that
 version can reject the same files as unexpected mailbox entries. Stop the hub
 and confirm that no process uses the mailbox home. Move only `mcp.sock`,
-`stdio-mcp.json` and `stdio-mcp.lock` from `local-mailboxes` into a separate
+`stdio-mcp.json` and, if it exists, `stdio-mcp.lock` from `local-mailboxes` into a separate
 private backup directory before restarting the older CLI. Keep the queue
 and all mailbox directories in place.

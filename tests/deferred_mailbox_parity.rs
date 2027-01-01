@@ -1,4 +1,5 @@
-//! Shared-engine characterization through the existing adapter APIs.
+//! Muse and GrokBot use one queue and one reply transaction, each with its own table.
+mod engine_route;
 use p_999k::{Envelope, Queue, grok_mailbox as grok, muse_mailbox as muse};
 use serde_json::Value;
 use std::path::Path;
@@ -11,51 +12,15 @@ fn prepare(db: &Path, mailbox: &str) {
     }
 }
 fn read(db: &Path, mailbox: &str, id: &str) -> Result<Value, &'static str> {
-    if mailbox == "muse" {
-        muse::read(
-            db,
-            id,
-            &muse::MuseScope {
-                allowed_senders: vec!["peer".into()],
-            },
-        )
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    } else {
-        grok::read(
-            db,
-            id,
-            &grok::GrokScope {
-                allowed_senders: vec!["peer".into()],
-            },
-        )
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    }
+    engine_route::read(mailbox, db, id, &["peer".into()])
 }
 fn reply(
     db: &Path,
     mailbox: &str,
     id: &str,
-    mut authorize: impl FnMut() -> Result<Vec<String>, &'static str>,
+    authorize: impl FnMut() -> Result<Vec<String>, &'static str>,
 ) -> Result<Value, &'static str> {
-    if mailbox == "muse" {
-        muse::reply(db, id, "answer", || {
-            authorize()
-                .map(|allowed_senders| muse::MuseScope { allowed_senders })
-                .map_err(muse::MailboxError::new)
-        })
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    } else {
-        grok::reply(db, id, "answer", || {
-            authorize()
-                .map(|allowed_senders| grok::GrokScope { allowed_senders })
-                .map_err(grok::MailboxError::new)
-        })
-        .map(|value| serde_json::to_value(value).unwrap())
-        .map_err(|e| e.reason)
-    }
+    engine_route::reply(mailbox, db, id, "answer", authorize)
 }
 fn send(queue: &mut Queue, recipient: &str) -> String {
     queue
@@ -77,6 +42,7 @@ fn agents_share_queue_but_not_messages_or_reply_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("queue.db");
     let mut queue = Queue::open(&db).unwrap();
+    engine_route::private(&db);
     for mailbox in ["muse", "grok-bot"] {
         prepare(&db, mailbox);
     }
@@ -112,55 +78,33 @@ fn agents_share_queue_but_not_messages_or_reply_bindings() {
     assert_eq!(grok_bound, grok_id);
 }
 
+fn deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 #[test]
-fn existing_scope_differences_and_unbounded_peer_counts_remain() {
+fn a_mailbox_is_not_its_own_peer_and_the_number_of_peers_has_no_limit() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("queue.db");
     drop(Queue::open(&db).unwrap());
+    engine_route::private(&db);
     for mailbox in ["muse", "grok-bot"] {
         prepare(&db, mailbox);
+        assert_eq!(
+            engine_route::check(mailbox, &db, &[mailbox.into()], None, deadline()).unwrap_err(),
+            "forbidden"
+        );
     }
-    assert_eq!(
-        muse::scan(
-            &db,
-            &muse::MuseScope {
-                allowed_senders: vec!["muse".into()]
-            }
-        )
-        .unwrap_err()
-        .reason,
-        "forbidden"
-    );
-    assert!(
-        grok::scan(
-            &db,
-            &grok::GrokScope {
-                allowed_senders: vec!["grok-bot".into()]
-            }
-        )
-        .unwrap()
-        .is_none()
-    );
     for peers in [vec![], (0..64).map(|i| format!("peer-{i}")).collect()] {
         assert!(
-            muse::scan(
-                &db,
-                &muse::MuseScope {
-                    allowed_senders: peers.clone()
-                }
-            )
-            .unwrap()
-            .is_none()
+            engine_route::check("muse", &db, &peers, None, deadline())
+                .unwrap()
+                .is_none()
         );
         assert!(
-            grok::scan(
-                &db,
-                &grok::GrokScope {
-                    allowed_senders: peers
-                }
-            )
-            .unwrap()
-            .is_none()
+            engine_route::check("grok-bot", &db, &peers, None, deadline())
+                .unwrap()
+                .is_none()
         );
     }
 }
@@ -171,6 +115,7 @@ fn both_agents_roll_back_reply_and_ack_on_final_authority_failure() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("queue.db");
         let mut queue = Queue::open(&db).unwrap();
+        engine_route::private(&db);
         prepare(&db, mailbox);
         let id = send(&mut queue, mailbox);
         let mut checks = 0;
@@ -202,27 +147,4 @@ fn both_agents_roll_back_reply_and_ack_on_final_authority_failure() {
             false
         );
     }
-}
-
-// These distinct implementations fail to compile if adapter types become aliases.
-trait AdapterOwned {}
-impl AdapterOwned for muse::MailboxError {}
-impl AdapterOwned for grok::MailboxError {}
-impl AdapterOwned for muse::ObservedMessage {}
-impl AdapterOwned for grok::ObservedMessage {}
-impl AdapterOwned for muse::Completion {}
-impl AdapterOwned for grok::Completion {}
-impl AdapterOwned for muse::ScanPage {}
-impl AdapterOwned for grok::ScanPage {}
-#[test]
-fn each_adapter_keeps_its_nominal_public_types() {
-    fn accepts<T: AdapterOwned>() {}
-    accepts::<muse::MailboxError>();
-    accepts::<grok::MailboxError>();
-    accepts::<muse::ObservedMessage>();
-    accepts::<grok::ObservedMessage>();
-    accepts::<muse::Completion>();
-    accepts::<grok::Completion>();
-    accepts::<muse::ScanPage>();
-    accepts::<grok::ScanPage>();
 }

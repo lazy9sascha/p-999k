@@ -2,7 +2,7 @@
 use crate::orca_onboard::{CLI_SENDER as SENDER, LEGACY_SENDER};
 use crate::{cloud_setup, orca_onboard, stdio_mcp};
 use p_999k::{
-    MAX_ORDINARY_REQUEST_BYTES, Queue, mailbox_generation,
+    MAX_REQUEST_WRITE_BYTES, Queue, mailbox_generation,
     mailbox_tools::common_ordinary_body_is_valid,
     old_names::{self, file},
 };
@@ -17,6 +17,9 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+/// The time between two tries when the hub has no room for the wait.
+const RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -46,7 +49,7 @@ fn read_body(path: &Path) -> Result<String> {
     };
     let mut body = String::new();
     input
-        .take(MAX_ORDINARY_REQUEST_BYTES as u64 + 1)
+        .take(MAX_REQUEST_WRITE_BYTES as u64 + 1)
         .read_to_string(&mut body)
         .map_err(|_| "invalid_body")?;
     if !common_ordinary_body_is_valid(&body) {
@@ -231,7 +234,19 @@ fn wait(
     let remaining = move || timeout.saturating_sub(start.elapsed());
     let observe = move || loop {
         let timeout_ms = remaining().as_millis().min(10_000) as u64;
-        let observed = poll(timeout_ms).map_err(|_| "wait_failed")?;
+        let observed = match poll(timeout_ms) {
+            Ok(observed) => observed,
+            // The hub is busy or it did not complete the check. That is not an answer and not
+            // a refusal, so the question stays pending.
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                std::thread::sleep(remaining().min(RETRY_INTERVAL));
+                if remaining().is_zero() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            Err(_) => return Err("wait_failed"),
+        };
         // Scope::exchange only returns messages matching peer, sender and original.
         if !observed["message"].is_null() {
             let envelope = &observed["message"]["envelope"];
@@ -295,6 +310,57 @@ pub fn run(options: &Options) -> i32 {
 mod tests {
     use super::*;
     use p_999k::{Envelope, mailbox_generation as generation};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// Run a wait whose first `busy` polls find no room. The later ones find the answer.
+    fn busy_first(timeout: Duration, busy: usize) -> (Result<Option<Answer>>, usize) {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let result = wait(timeout, move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) < busy {
+                Err(io::ErrorKind::ResourceBusy.into())
+            } else {
+                Ok(json!({"message":{"envelope":{"body":"answer","sender":"dot"}}}))
+            }
+        });
+        (result, polls.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_busy_hub_does_not_end_the_wait() {
+        let (result, polls) = busy_first(Duration::from_secs(20), 2);
+        let answer = result.unwrap().unwrap();
+        assert_eq!((answer.body.as_str(), polls), ("answer", 3));
+        assert_eq!(answer.responder, "dot");
+    }
+
+    #[test]
+    fn a_hub_that_stays_busy_gives_the_pending_result_at_the_deadline() {
+        let started = Instant::now();
+        let (result, polls) = busy_first(Duration::from_millis(900), usize::MAX);
+        assert!(result.unwrap().is_none());
+        assert!((900..2000).contains(&started.elapsed().as_millis()));
+        // It waits between the tries.
+        assert!((2..=4).contains(&polls), "{polls}");
+    }
+
+    #[test]
+    fn a_single_check_of_a_busy_hub_does_not_try_again() {
+        let (result, polls) = busy_first(Duration::ZERO, usize::MAX);
+        assert!(result.unwrap().is_none());
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn another_error_ends_the_wait_without_its_text() {
+        for timeout in [Duration::ZERO, Duration::from_secs(20)] {
+            let refused = wait(timeout, |_| Err(io::Error::other("text of the hub")));
+            assert_eq!(refused.err(), Some("wait_failed"));
+        }
+    }
 
     fn send(path: &Path, sender: &str) {
         Queue::open(path)

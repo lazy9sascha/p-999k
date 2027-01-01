@@ -558,14 +558,28 @@ fn codex_registration_does_not_grant_generic_targets_even_with_the_same_policy()
         200
     );
 
-    // Authorized self traffic takes the normal enqueue and delivery paths.
-    let (is_error, own_mail) = codex(
+    // No mailbox tool sends to its own mailbox, also with a grant.
+    let (is_error, refused) = codex(
         "p-999k_send",
         json!({
             "recipient":"codex-cloud","body":"Codex note","idempotency_key":"self-note"
         }),
     );
-    assert_eq!(is_error, false);
+    assert_eq!(is_error, true);
+    assert_eq!(refused, json!({"error":"forbidden"}));
+
+    // Authorized self traffic of the generic routes takes the normal enqueue and delivery paths.
+    let (status, response) = post_body(
+        port,
+        "/messages/send",
+        token,
+        "",
+        &json!({"sender":"codex-cloud","recipient":"codex-cloud","body":"Codex note",
+            "idempotency_key":"self-note"})
+        .to_string(),
+    );
+    assert_eq!(status, 200, "{response}");
+    let own_mail: Value = serde_json::from_str(&response).unwrap();
     let own_id = own_mail["message"]["id"].as_str().unwrap();
     assert_eq!(
         codex("p-999k_read", json!({"message_id":own_id})).1["envelope"]["body"],
