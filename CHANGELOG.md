@@ -9,8 +9,8 @@ Read [Update the peers with the hub](docs/quickstart.md#update-the-peers-with-th
 - All mailboxes share one set of rules. A request stays open until its reply and ACK are stored together, and `p-999k_wait` without `in_reply_to` returns only open requests.
 - `999k ask` and `relay-wait` accept the same answer. A message from a different sender no longer blocks it, and a closed answer is not delivered again.
 - The generic send routes refuse a new message that its recipient cannot read. Exact retries of stored messages continue to work.
-- `999k doctor` shows open, damaged and unconfirmed mail for each mailbox.
-- Waits end when the client closes the connection, and one busy mailbox no longer blocks the others.
+- `999k doctor` shows damaged mail for each mailbox. For Muse, Grok Bot and Dot, it also counts answers that wait for a confirmation for more than five minutes.
+- A wait ends when the client closes the connection. Each mailbox can have one blocking wait for new requests, and the hub permits eight blocking waits in total.
 - Some error names changed. See the [list of changes](docs/quickstart.md#mailbox-changes-after-0319).
 
 ## 0.3.19 - 2026-12-20
