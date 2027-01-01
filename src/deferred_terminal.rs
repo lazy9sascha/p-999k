@@ -45,6 +45,15 @@ fn confirm(
     Ok(duplicate)
 }
 
+/// Whether a confirmation accepts the links of this open answer.
+pub(crate) fn links_confirmable(c: &Connection, id: &str, recipient: &str) -> Result<bool> {
+    match crate::runtime_admission::validate_terminal(c, id, recipient) {
+        Ok(()) => Ok(has_completed_original(c, id)?),
+        Err(Error::Invalid(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Muse, GrokBot and Dot: refuse an answer that their `read` or their wait refuses. The creation
 /// time and the key are not in this check, because neither of them uses those values.
 fn observe_deferred(

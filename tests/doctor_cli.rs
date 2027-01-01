@@ -990,6 +990,12 @@ fn doctor_does_not_call_an_answer_unconfirmed_before_its_original_has_an_ack() {
     let original = send("muse", "peer", None);
     send("peer", "muse", Some(&original));
     let db = rusqlite::Connection::open(&db).unwrap();
+    // `p-999k_reply` stores an answer in the conversation of its question.
+    db.execute(
+        "UPDATE messages SET conversation_id=?1 WHERE in_reply_to=?1",
+        [&original],
+    )
+    .unwrap();
     // Each answer is older than the limit of the warning.
     db.execute("UPDATE messages SET created_at_ms=1", [])
         .unwrap();
@@ -1014,4 +1020,16 @@ fn doctor_does_not_call_an_answer_unconfirmed_before_its_original_has_an_ack() {
     )
     .unwrap();
     assert_eq!(check(), (counted(1), json!(0), true));
+    // `p-999k_confirm_terminal` refuses an answer of another conversation or correlation.
+    for column in ["conversation_id", "correlation_id"] {
+        let set = format!("UPDATE messages SET {column}=? WHERE in_reply_to IS NOT NULL");
+        let answer = "SELECT id FROM messages WHERE in_reply_to IS NOT NULL";
+        let id: String = db.query_row(answer, [], |row| row.get(0)).unwrap();
+        db.execute(&set, ["other"]).unwrap();
+        let refused = queue.confirm_terminal_checked("muse", &id, |_| Ok(()));
+        assert!(refused.is_err(), "{column}");
+        assert_eq!(check(), (counted(0), json!(0), false), "{column}");
+        db.execute(&set, [&original]).unwrap();
+        assert_eq!(check(), (counted(1), json!(0), true), "{column}");
+    }
 }
