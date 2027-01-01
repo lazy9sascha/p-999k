@@ -1051,6 +1051,41 @@ fn a_thread_read_does_not_wait_longer_than_the_request() {
     }
 }
 
+/// A long scan has no lock. It stops with `request_cancelled` and does not return a page.
+#[test]
+fn a_long_thread_scan_stops_at_the_deadline() {
+    let (_directory, db) = queue();
+    let conversation = "long-thread";
+    let connection = Connection::open(&db).unwrap();
+    connection.execute_batch("BEGIN").unwrap();
+    let mut insert = connection
+        .prepare(
+            "INSERT INTO main.messages(id,conversation_id,sender,recipient,body,created_at_ms)
+             VALUES (?1,?2,'stranger','other','x',1)",
+        )
+        .unwrap();
+    for id in 0..40_000 {
+        insert
+            .execute(params![format!("row-{id}"), conversation])
+            .unwrap();
+    }
+    drop(insert);
+    connection.execute_batch("COMMIT").unwrap();
+    drop(connection);
+
+    let started = Instant::now();
+    let found = call(
+        &Fake::of(ME),
+        &profile(),
+        &db,
+        started + Duration::from_millis(5),
+        "p-999k_read_thread",
+        json!({"conversation_id": conversation}),
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(found, Err((499, "request_cancelled")));
+}
+
 /// The lock wait of a page and of a wait has the time of the request, not a shorter limit.
 #[test]
 fn a_page_and_a_wait_can_wait_for_a_write_of_two_seconds() {

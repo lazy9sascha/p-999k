@@ -300,25 +300,7 @@ impl Queue {
         }
         identifier(&read.conversation_id)?;
         let peers = serde_json::to_string(scope.peers)?;
-        // Same open as `open_inspection_queue`, with this request's lock wait in place of the
-        // fixed five seconds. The first statement must already use that wait.
-        let (mut c, header) =
-            private_file::open_sqlite_header::<20>(db).map_err(|fault| match fault {
-                HeaderFault::NotPrivate => Error::Invalid("owner_private_queue_required"),
-                HeaderFault::Open(error) => Error::Database(error),
-                HeaderFault::Read => Error::Invalid("queue_header_unavailable"),
-            })?;
-        if !header.starts_with(b"SQLite format 3\0") {
-            return Err(Error::Invalid("not a SQLite database"));
-        }
-        if header[18..] != [1, 1] {
-            return Err(Error::Invalid("unsupported_queue_journal_mode"));
-        }
-        c.busy_timeout(lock_budget(deadline, crate::LOCK_LIMIT))?;
-        c.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
-        validate_schema(&c)?;
-        validate_queue_journal(&c)?;
-        crate::mailbox_generation::scope_connection(&c)?;
+        let mut c = Self::open_inspection_at(db, Some(deadline))?;
         if Instant::now() >= deadline {
             return Err(ended());
         }
@@ -749,9 +731,16 @@ impl Queue {
     }
 
     pub(crate) fn open_inspection_queue(path: &Path) -> Result<Connection> {
+        Self::open_inspection_at(path, None)
+    }
+
+    /// The header, the schema, the journal and the mailbox scope. No statement runs before the
+    /// lock wait. With `deadline`, the progress handler uses that same instant. Without it, the
+    /// lock wait stays five seconds and SQL is not stopped by the clock.
+    fn open_inspection_at(path: &Path, deadline: Option<Instant>) -> Result<Connection> {
         // SQLite can create WAL sidecars even with a read-only connection. Check the header before
         // the first statement. Bytes 18 and 19 must indicate the rollback journal format.
-        let (connection, header) =
+        let (mut connection, header) =
             private_file::open_sqlite_header::<20>(path).map_err(|fault| match fault {
                 HeaderFault::NotPrivate => Error::Invalid("owner_private_queue_required"),
                 HeaderFault::Open(error) => Error::Database(error),
@@ -763,7 +752,14 @@ impl Queue {
         if header[18..] != [1, 1] {
             return Err(Error::Invalid("unsupported_queue_journal_mode"));
         }
-        connection.busy_timeout(Duration::from_secs(5))?;
+        let wait = match deadline {
+            Some(deadline) => lock_budget(deadline, crate::LOCK_LIMIT),
+            None => Duration::from_secs(5),
+        };
+        connection.busy_timeout(wait)?;
+        if let Some(deadline) = deadline {
+            connection.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        }
         validate_schema(&connection)?;
         validate_queue_journal(&connection)?;
         crate::mailbox_generation::scope_connection(&connection)?;
