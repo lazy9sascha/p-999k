@@ -777,6 +777,8 @@ fn row_kinds(db: &Path, me: &str, sender: &str) -> [(&'static str, String); 5] {
     let dead = store(db, envelope(sender, me));
     let damaged = store(db, envelope(sender, me));
     let damaged_answer = store(db, answer);
+    complete(db, &mine, &terminal);
+    complete(db, &mine, &damaged_answer);
     let connection = Connection::open(db).unwrap();
     let set = |change: &str, id: &str| {
         let sql = format!("UPDATE messages SET {change} WHERE id=?1");
