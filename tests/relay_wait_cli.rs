@@ -396,3 +396,24 @@ fn an_answer_that_is_no_longer_open_stays_pending() {
         f.check_pending(case);
     }
 }
+
+/// A targeted `p-999k_wait` refuses a damaged original, also before an answer exists.
+#[test]
+fn a_damaged_original_is_an_error() {
+    for (case, sql) in [
+        ("blank original", "UPDATE messages SET body=' ' WHERE id=?1"),
+        (
+            "oversized original",
+            "UPDATE messages SET body=printf('%.*c',16385,'a') WHERE id=?1",
+        ),
+    ] {
+        for answered in [true, false] {
+            let mut f = Fixture::new();
+            if answered {
+                f.answer();
+            }
+            f.corrupt(sql, &f.id);
+            f.check_refused(case, "storage_unavailable");
+        }
+    }
+}

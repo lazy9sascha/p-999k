@@ -44,9 +44,7 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
         let trace = Queue::trace_message(&path, &options.original_id)
             .map_err(|_| "queue_read_unavailable")?
             .ok_or("original_message_missing")?;
-        if !trace.linked_replies.is_empty()
-            && let Some(answer) = linked_answer(&path, &options.original_id, forward)?
-        {
+        if let Some(answer) = linked_answer(&path, &trace.sender, &options.original_id, forward)? {
             break Some(answer);
         }
         let remaining = timeout.saturating_sub(start.elapsed());
@@ -75,12 +73,13 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
     Ok(if answered { 0 } else { 2 })
 }
 
-/// The accept rule of `p-999k_wait`. A candidate is a linked message between the same pair
+/// The accept rule of `p-999k_wait`. A damaged original is an error. A candidate is a linked message between the same pair
 /// as its acknowledged original. Count the candidates first and never choose between them.
 /// A sole candidate of another conversation or correlation, with a blank body, or that a wait
 /// no longer offers, is not an answer. One snapshot covers the count, the checks and the body.
 fn linked_answer(
     path: &Path,
+    sender: &str,
     original_id: &str,
     with_body: bool,
 ) -> Result<Option<(String, Option<String>)>, &'static str> {
@@ -98,6 +97,8 @@ fn linked_answer(
     .map_err(unavailable)?;
     p_999k::mailbox_generation::scope_connection(&connection).map_err(unavailable)?;
     let snapshot = connection.unchecked_transaction().map_err(unavailable)?;
+    p_999k::open_mail::check_original(&snapshot, sender, original_id)
+        .map_err(|fault| fault.reason())?;
     let replies = snapshot
         .prepare(
             "SELECT reply.id,

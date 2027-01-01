@@ -200,23 +200,7 @@ pub(crate) fn first(
             if !queue_read::sent_request_available(c, original, mailbox, senders)? {
                 return Err(Fault::NotAvailable);
             }
-            // Do not report "no answer yet" when a damaged value hides the result.
-            let adapter = adapter_of(mailbox);
-            // Its body obeys one rule on each route.
-            let readable = c
-                .query_row(
-                    &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND sender=?2"),
-                    [original, mailbox],
-                    |row| match stored_message(row, adapter) {
-                        Ok((message, _)) => Ok(has_readable_body(&message)),
-                        Err(error) if is_row_fault(&error) => Ok(false),
-                        Err(error) => Err(error),
-                    },
-                )
-                .optional()?;
-            if readable == Some(false) {
-                return Err(Fault::Damaged);
-            }
+            check_original(c, mailbox, original)?;
             if two_answers(c, mailbox, original)? {
                 return Err(Fault::TwoAnswers);
             }
@@ -227,6 +211,28 @@ pub(crate) fn first(
             }
         }
     })
+}
+
+/// Refuse a damaged original, so that a caller does not report "no answer yet" or an answer
+/// when a damaged value hides the result. The caller holds the snapshot.
+pub fn check_original(c: &Connection, mailbox: &str, original: &str) -> Result<(), Fault> {
+    let adapter = adapter_of(mailbox);
+    // Its body obeys one rule on each route.
+    let readable = c
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM messages WHERE id=?1 AND sender=?2"),
+            [original, mailbox],
+            |row| match stored_message(row, adapter) {
+                Ok((message, _)) => Ok(has_readable_body(&message)),
+                Err(error) if is_row_fault(&error) => Ok(false),
+                Err(error) => Err(error),
+            },
+        )
+        .optional()?;
+    if readable == Some(false) {
+        return Err(Fault::Damaged);
+    }
+    Ok(())
 }
 
 /// Whether a wait of `mailbox` for `original` can return its answer now. The caller holds the
