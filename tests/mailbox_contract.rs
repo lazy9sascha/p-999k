@@ -764,6 +764,76 @@ fn an_unacknowledged_link_does_not_block_the_next_request_on_every_route() {
     .finish();
 }
 
+#[test]
+fn read_inbox_and_confirm_require_a_completed_answer_on_every_route() {
+    let hub = Hub::start();
+    for case in ["no-ack", "different", "valid", "confirmed"] {
+        hub.insert(
+            routes()
+                .flat_map(|p| question_and_answer(p, case))
+                .collect(),
+        );
+        for p in routes() {
+            let question = format!("{case}-question-{}", p.id);
+            match case {
+                "no-ack" | "confirmed" => hub.damage(&question, "acknowledged_at_ms", "NULL"),
+                "different" => hub.damage(&question, "conversation_id", "'other'"),
+                _ => {}
+            }
+            if case == "confirmed" {
+                hub.damage(
+                    &format!("{case}-answer-{}", p.id),
+                    "acknowledged_at_ms",
+                    "2",
+                );
+            }
+        }
+        let before = hub.delivery_state();
+        let accepted = matches!(case, "valid" | "confirmed");
+        on_every_route(|p, failures| {
+            let id = format!("{case}-answer-{}", p.id);
+            let args = json!({"message_id":id});
+            let state = if accepted {
+                "reply_received"
+            } else {
+                "reconciliation_required"
+            };
+            let read = hub.call(p, "read", &args).value.unwrap();
+            let page = hub
+                .call(p, "inbox", &json!({"scope":"inbox"}))
+                .value
+                .unwrap();
+            for (tool, row) in [("read", &read), ("inbox", &page["messages"][0])] {
+                if row["id"] != id || row["state"] != state {
+                    failures
+                        .0
+                        .push(format!("{id} / {tool}: wanted {state}, got {row}"));
+                }
+            }
+            for repeat in [false, true] {
+                let result = hub.call(p, "confirm_terminal", &args).value;
+                let correct = if accepted {
+                    result
+                        .as_ref()
+                        .is_ok_and(|v| v["duplicate"] == (repeat || case == "confirmed"))
+                } else {
+                    result
+                        .as_ref()
+                        .is_err_and(|e| refuses(e, "reconciliation_required"))
+                };
+                if !correct {
+                    failures.0.push(format!("{id} / confirm: {result:?}"));
+                }
+            }
+        })
+        .finish();
+        if case != "valid" {
+            assert_eq!(before, hub.delivery_state(), "{case}");
+        }
+        hub.clear();
+    }
+}
+
 /// The hub does not start with a queue file that others can read, and no tool uses it later.
 #[test]
 fn a_queue_file_that_others_can_read_stops_every_route() {
