@@ -372,3 +372,27 @@ fn accepts_an_atomic_answer_with_the_original_correlation() {
     );
     f.check_call();
 }
+
+/// An answer that the mailbox no longer offers to `999k ask` is not relayed.
+#[test]
+fn an_answer_that_is_no_longer_open_stays_pending() {
+    for (case, sql) in [
+        (
+            "confirmed answer",
+            "UPDATE messages SET acknowledged_at_ms=1 WHERE id=?1",
+        ),
+        (
+            "dead-lettered answer",
+            "UPDATE messages SET dead_lettered_at_ms=1 WHERE id=?1",
+        ),
+        (
+            "claimed answer",
+            "UPDATE messages SET attempts=1 WHERE id=?1",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let reply = f.answer();
+        f.corrupt(sql, &reply);
+        f.check_pending(case);
+    }
+}

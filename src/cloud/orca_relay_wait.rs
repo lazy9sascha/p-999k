@@ -77,8 +77,8 @@ pub fn run(options: &Options) -> Result<i32, &'static str> {
 
 /// The accept rule of `p-999k_wait`. A candidate is a linked message between the same pair
 /// as its acknowledged original. Count the candidates first and never choose between them.
-/// A sole candidate of another conversation or correlation, or with a blank body, is not an
-/// answer. One snapshot covers the count, the checks and the body.
+/// A sole candidate of another conversation or correlation, with a blank body, or that a wait
+/// no longer offers, is not an answer. One snapshot covers the count, the checks and the body.
 fn linked_answer(
     path: &Path,
     original_id: &str,
@@ -104,7 +104,8 @@ fn linked_answer(
                  COALESCE(reply.conversation_id=original.conversation_id
                      AND reply.correlation_id=COALESCE(original.correlation_id,original.id), 0),
                  CASE WHEN typeof(reply.body)='text'
-                     AND length(CAST(reply.body AS BLOB))<=16384 THEN reply.body END
+                     AND length(CAST(reply.body AS BLOB))<=16384 THEN reply.body END,
+                 original.sender, original.recipient
              FROM messages reply JOIN messages original ON original.id=reply.in_reply_to
              WHERE original.id=?1 AND original.in_reply_to IS NULL
              AND original.acknowledged_at_ms IS NOT NULL
@@ -121,18 +122,24 @@ fn linked_answer(
                         row.get::<_, bool>(1)?,
                         // No text within the limit, or not UTF-8.
                         row.get_ref(2)?.as_str().ok().map(str::to_owned),
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(unavailable)?;
-    let (id, body) = match replies.as_slice() {
-        [] | [(_, false, _)] => return Ok(None),
-        [(id, true, Some(body))] => (id, body),
+    let (id, body, mailbox, peer) = match replies.as_slice() {
+        [] | [(_, false, ..)] => return Ok(None),
+        [(id, true, Some(body), mailbox, peer)] => (id, body, mailbox, peer),
         [_] => return Err("invalid_linked_reply"),
         _ => return Err("ambiguous_linked_reply"),
     };
-    if p_999k::blank(body) {
+    let peers = std::slice::from_ref(peer);
+    if p_999k::blank(body)
+        || !p_999k::open_mail::has_open_answer(&snapshot, mailbox, peers, original_id)
+            .map_err(|_| "queue_read_unavailable")?
+    {
         return Ok(None);
     }
     Ok(Some((id.clone(), with_body.then(|| body.clone()))))

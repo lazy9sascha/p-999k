@@ -228,6 +228,29 @@ pub(crate) fn first(
     })
 }
 
+/// Whether a wait of `mailbox` for `original` can return its answer now. The caller holds the
+/// snapshot, and it refuses two answers first.
+pub fn has_open_answer(
+    c: &Connection,
+    mailbox: &str,
+    senders: &[String],
+    original: &str,
+) -> Result<bool, Fault> {
+    let to = Some(original);
+    let mut open = false;
+    visit(
+        c,
+        mailbox,
+        senders,
+        Kind::Answer { to, after: 0 },
+        |_, _, row| {
+            open = matches!(row, Stored::Readable(_));
+            !open
+        },
+    )?;
+    Ok(open)
+}
+
 /// Whether the recipient of a completed request linked more than one message to it. A message
 /// that is confirmed, dead or damaged counts too, because it can still be the correct one.
 fn two_answers(c: &Connection, mailbox: &str, original: &str) -> rusqlite::Result<bool> {
